@@ -39,6 +39,8 @@ export function nodeOf(id: string, node: any): GraphNode {
     relation: relationOf(node),
     columns,
     ...(TEST_TYPES.has(type) ? { testColumn: testColumnOf(node), testOn: typeof node?.attached_node === 'string' ? node.attached_node : null } : {}),
+    // dbt writes a model's raw_code on every parse and its compiled_code only on a compile (or run, build, show).
+    ...(type === 'model' && typeof node?.raw_code === 'string' && !node?.compiled_code && !node?.compiled_sql ? { uncompiled: true as const } : {}),
   }
 }
 

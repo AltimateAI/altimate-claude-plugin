@@ -81,6 +81,8 @@ export type GraphNode = {
   testColumn?: string | null
   /** The model a test is attached to (attached_node), when dbt names it. */
   testOn?: string | null
+  /** A model the manifest has no compiled SQL for (a `dbt parse` manifest): column lineage can't be read for it. */
+  uncompiled?: true
 }
 
 export type LineageGraph = {

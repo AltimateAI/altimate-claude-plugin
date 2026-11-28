@@ -1144,6 +1144,8 @@ async function impactFirst($: EngineInterface, e: any, edited: string, deadline:
   lines.push(
     `- ${quoted(node.name)} feeds ${graph.truncated ? 'at least ' : ''}${plural(downstream, 'downstream model')} in all (${counts.direct} direct, ${counts.transitive} transitive), ${plural(counts.tests, 'test')}${counts.exposures.length ? ` and ${plural(counts.exposures.length, 'exposure')} (${listed(counts.exposures)})` : ''}.`,
   )
+  // A `dbt parse` manifest: no column of the model was found to trace, and the reason is worth Claude's offer of a compile.
+  if (node.uncompiled && !reach && !carried.length) lines.push(`- column reach unknown: the manifest has no compiled SQL for ${quoted(node.name)} (\`dbt parse\` writes none); \`dbt compile\` traces it`)
   if (unchecked.length) lines.push(`- columns not checked (over the limit, no answer in time, or not in the manifest: \`dbt compile\` adds a new one): ${listed(unchecked)}; what they reach is unknown`)
   if (stale) lines.push('- the manifest is older than this file (it changed after the last `dbt compile`), so the lineage above may be out of date; `dbt compile` gives a current answer')
   const close = 'Keep these consumers working, or tell the user which of them this edit changes.'
@@ -1771,7 +1773,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
               ))}
             </Box>
           )}
-          {columns?.note && <Text color="warning">⚠ {columns.note}</Text>}
+          {/* altimate-code's "No compiled SQL found" says what to run, not why or what then: a `dbt parse` manifest, and the reload. */}
+          {columns?.note && <Text color="warning">⚠ {/no compiled sql/i.test(columns.note) ? `no compiled SQL for ${node.name} in this manifest (\`dbt parse\` writes none), so its column lineage is unknown: run \`dbt compile\`, then press r (a compile Claude runs reloads the pane by itself)` : columns.note}</Text>}
           {sizes}
         </Box>
 
@@ -1912,7 +1915,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                 ) : null}
                 {reach.untraced.length > 0 ? (
                   <Text color="warning">
-                    {reach.untraced.length} not traced ({reach.untraced[0]!.reason}): {reach.untraced.slice(0, 4).map(one => one.name).join(', ')}
+                    {reach.untraced.length} not traced ({/no compiled sql/i.test(reach.untraced[0]!.reason) ? "no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`" : reach.untraced[0]!.reason}): {reach.untraced.slice(0, 4).map(one => one.name).join(', ')}
                   </Text>
                 ) : null}
                 {reach.models.length > 0 ? (

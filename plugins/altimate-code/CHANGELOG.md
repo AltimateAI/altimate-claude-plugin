@@ -4,6 +4,9 @@ All notable changes to this plugin will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- On a manifest from `dbt parse`, which has no compiled SQL, the plugin says why column lineage and reach are missing, and what to run. The lineage pane says "no compiled SQL for <model> in this manifest (`dbt parse` writes none), so its column lineage is unknown: run `dbt compile`, then press r (a compile Claude runs reloads the pane by itself)", in place of altimate-code's "No compiled SQL found — run `dbt compile` first", and its column box says "not traced (no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`)". The task band, the per-edit note and `/lineage-report` say "N downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)". Claude's note on an edit of a model with no compiled SQL and no column to trace adds "column reach unknown: the manifest has no compiled SQL for <model> (`dbt parse` writes none); `dbt compile` traces it", so Claude can offer the compile. The report's upstream section gives the missing compiled SQL as the reason, not "a constant, say".
+
 ## [1.8.4] — 2026-11-26
 
 ### Changed
