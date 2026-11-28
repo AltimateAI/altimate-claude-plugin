@@ -293,6 +293,9 @@ describe('a column looked up by name', () => {
     // Only an ancestor has no compiled SQL: the model's own wording stands.
     const ancestor = { ...parsed, unresolved: [{ model: 1, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }] } as ColumnAnswer
     expect(plain(upstreamWords('fct_orders', 'revenue', ancestor))[0]).toBe("`revenue` in `fct_orders` reads no column the trace could follow: a constant, say, or SQL the engine couldn't read.")
+    // An unread ancestor of the same name in another package is still an ancestor.
+    const namesake = { ...ancestor, nodes: [UP.nodes[0]!, { id: 'model.other_pkg.fct_orders', name: 'fct_orders' }, UP.nodes[2]!] } as ColumnAnswer
+    expect(plain(upstreamWords('fct_orders', 'revenue', namesake))[0]).toBe("`revenue` in `fct_orders` reads no column the trace could follow: a constant, say, or SQL the engine couldn't read.")
   })
 
   test('says where its value goes without talk of a change or a contract', () => {
