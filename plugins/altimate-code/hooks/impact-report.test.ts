@@ -290,6 +290,9 @@ describe('a column looked up by name', () => {
     // Unread for another reason: the compiled-manifest wording stands.
     const unparsed = { ...parsed, unresolved: [{ model: 0, reason: 'the SQL could not be parsed', code: 'unresolved' }] } as ColumnAnswer
     expect(plain(upstreamWords('fct_orders', 'revenue', unparsed))[0]).toBe("`revenue` in `fct_orders` reads no column the trace could follow: a constant, say, or SQL the engine couldn't read.")
+    // Only an ancestor has no compiled SQL: the model's own wording stands.
+    const ancestor = { ...parsed, unresolved: [{ model: 1, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }] } as ColumnAnswer
+    expect(plain(upstreamWords('fct_orders', 'revenue', ancestor))[0]).toBe("`revenue` in `fct_orders` reads no column the trace could follow: a constant, say, or SQL the engine couldn't read.")
   })
 
   test('says where its value goes without talk of a change or a contract', () => {

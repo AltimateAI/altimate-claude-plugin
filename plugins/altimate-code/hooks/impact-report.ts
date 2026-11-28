@@ -627,8 +627,9 @@ export function upstreamWords(model: string, column: string, up: ColumnAnswer | 
   const maybe = Array.isArray(up.may_carry) ? up.may_carry.length : 0
   const others: Words[] = maybe ? [[`${maybe} more ${maybe === 1 ? 'model' : 'models'} upstream may also be a source: the value wasn't traced from ${maybe === 1 ? 'it' : 'them'}, and nothing rules ${maybe === 1 ? 'it' : 'them'} out. \u201cWhere else it may come from\u201d below says why.`]] : []
   // On a manifest from `dbt parse` the model itself is unread: no compiled SQL, which is the reason, not a constant.
-  const uncompiled = read.length === 0 ? (up.unresolved ?? []).find(one => /no compiled sql/i.test(String(one?.reason ?? ''))) : undefined
-  if (uncompiled) return [[{ code: column }, ' in ', { code: model }, " can't be traced upstream: the manifest has no compiled SQL for ", { code: nameOf(up, uncompiled.model) }, ' (', { code: 'dbt parse' }, ' writes none). Run ', { code: 'dbt compile' }, ', then open the report again.'], ...others]
+  // Only the model's own entry counts: an unread ancestor doesn't explain an untraced column of a compiled model.
+  const uncompiled = read.length === 0 && (up.unresolved ?? []).some(one => nameOf(up, one?.model) === model && /no compiled sql/i.test(String(one?.reason ?? '')))
+  if (uncompiled) return [[{ code: column }, ' in ', { code: model }, " can't be traced upstream: the manifest has no compiled SQL for ", { code: model }, ' (', { code: 'dbt parse' }, ' writes none). Run ', { code: 'dbt compile' }, ', then open the report again.'], ...others]
   if (read.length === 0) return [[{ code: column }, ' in ', { code: model }, " reads no column the trace could follow: a constant, say, or SQL the engine couldn't read."], ...others]
   const direct = read.filter(one => one.hop === 1)
   const made = DERIVED[focusHow(up)?.glyph ?? ''] ?? 'made from'

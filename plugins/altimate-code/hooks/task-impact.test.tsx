@@ -985,11 +985,13 @@ const PARSE_ONLY_ANSWER = {
   "next": null
 }
 
-// Upstream on the same manifest, as altimate-code 0.12.12 answers it: the model itself unread, for want of its compiled SQL.
+// Upstream on the same manifest for the edited column, as altimate-code 0.12.12 answers it: the model itself unread, for want of its compiled SQL.
 const PARSE_ONLY_UP = {
   ...PARSE_ONLY_ANSWER,
+  focus: { model: 'model.shop.fct_orders', column: 'revenue' },
   direction: 'upstream',
-  nodes: [PARSE_ONLY_ANSWER.nodes[0]],
+  nodes: [{ ...PARSE_ONLY_ANSWER.nodes[0], id: 'model.shop.fct_orders', name: 'fct_orders' }],
+  columns: [{ model: 0, column: 'revenue', hop: 0, end: false, how: null, how_from: null }],
   unresolved: [{ model: 0, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved', downstream: 1 }],
   may_carry: [],
 }
@@ -1015,7 +1017,7 @@ test('a column whose downstream models have no compiled SQL is not shown as reac
   expect(report.focuses[0].down).toEqual({ hops: [], truncated: false, error: 'The reach is unknown: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`).' })
   // Upstream gives the missing compiled SQL as the reason, never "a constant".
   const upstream = JSON.stringify(report.focuses[0].upstream)
-  expect(upstream).toContain("can't be traced upstream: the manifest has no compiled SQL for ")
+  expect(upstream).toContain(`can't be traced upstream: the manifest has no compiled SQL for ",{"code":"fct_orders"}`)
   expect(upstream).not.toContain('a constant')
   await band.unmount()
 })
