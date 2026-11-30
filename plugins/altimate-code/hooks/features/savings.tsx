@@ -122,7 +122,7 @@ const FIX_KEEP_MS = 90 * DAY_MS
 const ROWS_KEPT = 200
 
 const reportsAtom = atom({ plugin: 'altimate-code', key: 'savingsReports' } as const, {} as Record<string, SavingsKept>, { shape: 'savings-reports-1' })
-const busyAtom = atom({ plugin: 'altimate-code', key: 'savingsBusy' } as const, null as { label: string; detail: string } | null)
+const busyAtom = atom({ plugin: 'altimate-code', key: 'savingsBusy' } as const, null as { label: string; detail: string; carryover?: boolean } | null)
 // A refusal about no one platform (a connection name that is neither) carries none.
 const messagesAtom = atom({ plugin: 'altimate-code', key: 'savingsMessages' } as const, [] as { platform: SavingsPlatform | null; text: string; recovery: string }[])
 const bandAtom = atom({ plugin: 'altimate-code', key: 'savingsBand' } as const, null as { text: string } | null)
@@ -159,7 +159,7 @@ let claim: Claim | null = null
 type Claim = { asked: string | null; name?: string; conversation: number; reading?: boolean }
 // What /savings or a press says while a check from before a /clear still reads the warehouse.
 const stillReading = (name = 'savings check') =>
-  `The ${name} started before the /clear is still reading your warehouse, and its answer is not kept. Run /savings again when it finishes.`
+  `The ${name} started before this conversation is still reading your warehouse, and its answer is not kept. It is stopped within 10 minutes of starting: run /savings again then.`
 /**
  * Lets go of the claim if `mine` still holds it: when its run ends, and when a step before its run fails, since no
  * run was started to let go of it then.
@@ -1019,6 +1019,13 @@ const BUSY_UNKNOWN = {
   detail: 'Read-only queries with your own connection; a stopped warehouse starts for them. Nothing is sent to Altimate.',
 }
 
+// What the pane shows after a /clear while a check from before it still reads the warehouse, in place of Run again.
+const STILL_READING_BUSY = {
+  label: 'A savings check from before this conversation is still reading your warehouse; its answer is not kept.',
+  detail: 'It is stopped within 10 minutes of starting.',
+  carryover: true,
+}
+
 /** The busy text for a run; before the connections are known it names no platform. */
 const busyOf = (asked: string | null, connections: readonly SavingsConnection[] | null) => (connections ? busyFor(targetsFor(asked, connections)) : BUSY_UNKNOWN)
 
@@ -1375,7 +1382,9 @@ async function runCheck($: EngineInterface, mine: Claim) {
     // cleared, so a run claimed next never has its flag cleared by this one, and is let go even when that write
     // or the status line fails.
     try {
-      await update($, busyAtom, now => (live() ? null : now))
+      // A run from before a /clear clears the flag the /clear left for it: no other run can start while it holds
+      // its claim.
+      await update($, busyAtom, now => (live() || now?.carryover ? null : now))
       if (live()) await drawStatus($)
     } finally {
       letGo(mine)
@@ -2006,7 +2015,8 @@ export async function sessionEnd($: EngineInterface, _e: Args<'session.end'>) {
   if (!claim?.reading) claim = null
   await update($, bandAtom, () => null)
   await update($, whatIfAtom, () => null)
-  await update($, busyAtom, () => null)
+  // The pane in the new conversation says a kept check is still reading, rather than offering Run again.
+  await update($, busyAtom, () => (claim ? STILL_READING_BUSY : null))
   await update($, messagesAtom, () => [])
   await update($, sharedAtom, () => null)
   await update($, rowsAtom, () => ({}))

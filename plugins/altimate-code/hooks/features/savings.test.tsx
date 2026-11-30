@@ -1562,7 +1562,8 @@ test('the connection list is read with telemetry off and outside the daemon', as
 test('an altimate-code too old for assessment mode is not started to list connections', async ($, on) => {
   const { atStart, statuses } = await start($, on, { list: BOTH, version: '0.12.11' })
   expect(atStart).toEqual({ versionRuns: 1, listRuns: 0, runs: 0 })
-  expect(statuses.filter(Boolean)).toEqual([])
+  // The plugin's own minimum-version notice may fill the status line; the savings entry must not.
+  expect(statuses.filter(text => text && !text.includes('this plugin needs'))).toEqual([])
 })
 
 test('the published 0.12.12, with neither savings tool nor assessment mode, is not started to list connections', async ($, on) => {
@@ -2359,7 +2360,7 @@ test('the band\'s Run button pressed twice starts one run', async ($, on) => {
 
 test('after /clear during a pressed run that reads the warehouse, Run again waits for it, then works', async ($, on) => {
   const options: Options = {}
-  const { clock, runs, toasts } = await start($, on, options)
+  const { clock, runs } = await start($, on, options)
   await savings($)
   await clock.settle()
   let release = () => {}
@@ -2371,11 +2372,10 @@ test('after /clear during a pressed run that reads the warehouse, Run again wait
   await clock.settle()
   options.hold = undefined
   await showAll(ui)
-  // The earlier check's CLI still reads the warehouse: no second check beside it.
-  await ui.press({ key: 'again' })
-  await clock.settle()
+  // The earlier check's CLI still reads the warehouse: the pane says so and offers no Run again beside it.
+  expect(await ui.find({ type: 'Text', text: /^A savings check from before this conversation is still reading your warehouse/ })).toBeDefined()
+  expect(await ui.find({ key: 'again' })).toBeUndefined()
   expect(runs.length).toBe(2)
-  expect(toasts.at(-1)).toBe('The Databricks savings check started before the /clear is still reading your warehouse, and its answer is not kept. Run /savings again when it finishes.')
   // Once it ends, Run again starts the next one.
   release()
   await clock.settle()

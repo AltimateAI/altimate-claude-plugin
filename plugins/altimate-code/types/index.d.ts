@@ -861,7 +861,8 @@ declare module 'claude-code' {
       /** The kept /savings answers, by connection; each lasts seven days or until that connection is checked again. */
       savingsReports: Shaped<Record<string, SavingsKept>>
       /** What /savings is doing now; null when it is idle. */
-      savingsBusy: { label: string; detail: string } | null
+      // `carryover`: left by a /clear for a check from before it that still reads the warehouse.
+      savingsBusy: { label: string; detail: string; carryover?: boolean } | null
       /** Why a platform has no answer to show: the check's refusal and the step that fixes it. */
       // A refusal about no one platform (a connection name that is neither) carries none.
       savingsMessages: { platform: SavingsPlatform | null; text: string; recovery: string }[]
