@@ -13,7 +13,7 @@ import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
 import type { SavingsConnection, SavingsFinding, SavingsFixLine, SavingsKept, SavingsPlatform, SavingsView, SavingsWarehouseRef, WarehouseConfig } from '../../types'
-import { INSTALL, MISSING_BINARY, compareVersions, isPreviewBuild, later, parseVersion, runAltimate, runTool } from '../altimate-cli'
+import { INSTALL, MISSING_BINARY, compareVersions, isPreviewBuild, later, runAltimate, runTool } from '../altimate-cli'
 import type { DbtInvocation } from '../dbt-command'
 import { openReport } from '../open-report'
 import { changedSettings, comparable, configLabel, configOf, covers, fillUnknown, learns, loadConfig } from '../savings-config'
@@ -77,15 +77,27 @@ const LOCAL_ONLY = { ALTIMATE_TELEMETRY_DISABLED: 'true', ALTIMATE_ASSESSMENT_MO
 export const SAVINGS_MIN_ALTIMATE_CODE = '0.12.13'
 const VERSION_TIMEOUT_MS = 15_000
 
+// A line that is the CLI's own version: the version alone, or after the CLI's name.
+const OWN_VERSION = /^(?:altimate(?:-code)?\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
+
 /**
- * Whether what `altimate --version` printed names a release the check may start. The version is read as
- * the status line reads it (the last version printed, so `altimate-code 0.12.13` or a runtime note before
- * it still reads), and compared as semver does: a prerelease of the minimum is older than it. A source
- * build prints `local` whatever its age (an old checkout without assessment mode does too), so it is
- * refused like any version that cannot be read; a build made with the release script carries its version.
+ * The version `altimate --version` printed as its own: the one line that is a version alone (or after the CLI's
+ * name). A version elsewhere on a line (a runtime note, an update notice) is not the CLI's, and no such line, or two
+ * that differ, reads as no version, which is refused.
+ */
+export function ownVersion(text: string): string | null {
+  const found = text.split(/\r?\n/).map(line => OWN_VERSION.exec(line.trim())?.[1]).filter((one): one is string => !!one)
+  return new Set(found).size === 1 ? found[0]! : null
+}
+
+/**
+ * Whether what `altimate --version` printed names a release the check may start, compared as semver does: a
+ * prerelease of the minimum is older than it. A source build prints `local` whatever its age (an old checkout
+ * without assessment mode does too), so it is refused like any version that cannot be read; a build made with the
+ * release script carries its version.
  */
 export function supportsSavings(printed: string): boolean {
-  const version = parseVersion(printed)
+  const version = ownVersion(printed)
   return version !== null && compareVersions(version, SAVINGS_MIN_ALTIMATE_CODE) >= 0
 }
 
@@ -950,7 +962,7 @@ async function listConnections($: EngineInterface): Promise<SavingsConnection[] 
 const versionOf = (printed: { stdout?: unknown; stderr?: unknown }) => {
   // stderr is read only when stdout printed nothing, so a runtime note there never stands in for a version.
   const stdout = String(printed.stdout ?? '').trim()
-  return stdout ? parseVersion(stdout) : parseVersion(String(printed.stderr ?? ''))
+  return stdout ? ownVersion(stdout) : ownVersion(String(printed.stderr ?? ''))
 }
 /** A source build prints `local` instead of a version. */
 const isSourceBuild = (printed: { stdout?: unknown }) => String(printed.stdout ?? '').trim().split('\n').pop()?.trim() === 'local'

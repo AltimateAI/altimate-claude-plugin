@@ -15,6 +15,7 @@ import { later, parseJson, runTool, textOf, within } from './altimate-cli'
 import { openTracked } from './usage'
 import { localPackages, manifestFile, projectName, runnerManifest } from './package-runner'
 import { featuresSessionEnd, featuresTurnComplete, featuresTurnStart } from './features'
+import { bashChanged, commandDir, forgetProjects, normalize, projectRoot, projectsBelow, SKIP_DIRS, WRITES, MTIME_SLACK_MS, type BashStart } from './bash-edits'
 import { forgetPaneSizes, loadPaneSizesOnce, noteTerminal, paneTerminalColumns, paneRequest, sizeControls, type PaneSpec } from './pane-size'
 import { columnOf, drawingSize, drawLayered, drawStack, endsView, foldersView, graphView, sliceRows, type Layered, type ViewKind } from './lineage-layout'
 import {
@@ -107,6 +108,13 @@ let showEditImpact = false
 // pane unless a newer one already has. A follow that fails claims nothing, so it cancels nobody.
 let startedSeq = 0
 let claimedSeq = 0
+// How many of those numbers went to reloads: a shell command's own reads count the ones that are not.
+let reloadsStarted = 0
+const readsStarted = () => startedSeq - reloadsStarted
+// The manifest revision a reload last tried, whether it landed or not: each is tried once, the next one when dbt writes the file again.
+let reloadAttempted: string | null = null
+// The conversation a reload is reading in: another is not started beside it, and one that lands checks for a newer rewrite itself.
+let reloadSession: number | null = null
 // The focus that owns the pane (model, manifest, revision), set when a follow claims it. Detail
 // answers are written only while it is still the focus they were asked for; a re-follow of the same
 // model keeps it, so its in-flight answers still land.
@@ -119,15 +127,19 @@ const contextGiven = new Set<string>()
 let turnCount = 0
 let followedTurn = -1
 let followsInFlight = 0
+// The answer's own follows, which `followsInFlight` leaves out.
+let answersInFlight = 0
 // Bumped when a conversation starts or ends: a follow left from the last one cannot touch the count.
 let followSession = 0
 const newConversation = () => {
   turnCount++
   followedTurn = -1
   followsInFlight = 0
+  answersInFlight = 0
   followSession++
+  reloadAttempted = null
   projectSeen = false
-  projectsCache.clear()
+  forgetProjects()
   askedFor = null
   // A follow started in the last conversation refuses at its claim: the new one owns the pane.
   conversationSeq = claimedSeq = ++startedSeq
@@ -165,76 +177,15 @@ const SEVERITY_COLOR: Record<ImpactView['severity'], string> = {
 const sameFocus = (a: LineageFocus | null, b: LineageFocus | null) =>
   !!a && !!b && a.model === b.model && a.manifest === b.manifest && a.mtimeMs === b.mtimeMs
 
-/** `a/./b/../c` → `a/c`, so two spellings of one manifest are one focus and one cache entry. */
-function normalize(path: string): string {
-  const out: string[] = []
-  for (const part of path.replace(/\\/g, '/').split('/')) {
-    if (part === '.' || (part === '' && out.length > 0)) continue
-    if (part === '..' && out.length > 0 && out[out.length - 1] !== '..') out.pop()
-    else out.push(part)
-  }
-  return out.join('/') || '/'
-}
-
 const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path
 const relative = (root: string, path: string) => path.slice(root.length).replace(/^[\\/]+/, '').replace(/\\/g, '/')
 
-/** The dbt project above a file or folder: the closest folder holding dbt_project.yml. */
-export async function projectRoot($: EngineInterface, start: string, isFile: boolean): Promise<string | null> {
-  // Spelled one way (`integration_tests/../models` is `models`), so a project is one root whichever path reached it.
-  let dir = normalize(isFile ? dirname(start) : start)
-  for (let i = 0; i < 40; i++) {
-    if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) return dir
-    const parent = dirname(dir)
-    if (parent === dir) return null
-    dir = parent
-  }
-  return null
-}
-
-// Folders never holding a project of the session's own: installed packages, builds, environments.
-const SKIP_DIRS = new Set(['node_modules', 'dbt_packages', 'dbt_modules', 'target', 'venv', 'site-packages', 'dist', 'build'])
 // The model the person last asked for (/lineage, a press, r): the only one warehouse lineage is asked about.
 let askedFor: string | null = null
 // The follow sequence when this conversation began: a follow from before it sets nothing of this one's.
 let conversationSeq = 0
 // Set once a dbt project is seen this session: until then an answer never walks the session's folder.
 let projectSeen = false
-// Per folder, until a refresh, a dbt_project.yml edit, or a new conversation.
-const projectsCache = new Map<string, Promise<string[]>>()
-const MAX_DIRS = 2000
-/** dbt projects under a folder (a monorepo's root), a few levels down, at most 2000 folders, 16 at a time. */
-function projectsBelow($: EngineInterface, start: string, depth = 4): Promise<string[]> {
-  const cached = projectsCache.get(start)
-  if (cached) return cached
-  const walk = async () => {
-    const found: string[] = []
-    let level = [start]
-    let seen = 0
-    for (let d = 0; d <= depth && level.length > 0; d++) {
-      const next: string[] = []
-      for (let i = 0; i < level.length && seen < MAX_DIRS; i += 16) {
-        const chunk = level.slice(i, Math.min(i + 16, i + MAX_DIRS - seen))
-        seen += chunk.length
-        await Promise.all(
-          chunk.map(async dir => {
-            if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) return void found.push(dir)
-            if (d === depth) return
-            for (const entry of await $.fs.list(dir).catch(() => [])) {
-              if (entry.kind === 'dir' && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name)) next.push(`${dir}/${entry.name}`)
-            }
-          }),
-        )
-      }
-      level = next
-    }
-    return found.sort()
-  }
-  const started = walk()
-  projectsCache.set(start, started)
-  return started
-}
-
 /** The project under a folder whose models include `model`: its manifest's when it can be read, else its SQL files'. */
 // Projects are tried in path order, the one already followed first; a name in two projects resolves to that one.
 async function projectWith($: EngineInterface, start: string, model: string, prefer?: string): Promise<string | null> {
@@ -325,18 +276,6 @@ function sqlFilesIn(command: string, cwd: string): string[] {
     const file = match[1]!
     return file.startsWith('/') ? file : `${cwd.replace(/[\\/]+$/, '')}/${file.replace(/^\.\//, '')}`
   })
-}
-
-// Where a shell command reads from: the session folder, moved by each `cd` in the command. Blanks after a
-// separator stop at any line break, which starts a line itself, so a long run of blank lines is read once, not once per line.
-const CD = /(?:^|[;&|(\n\r\u2028\u2029][^\S\n\r\u2028\u2029]*)cd\s+("[^"]+"|'[^']+'|[^\s;&|)]+)/gm
-export function commandDir(command: string, cwd: string): string {
-  let dir = cwd
-  for (const match of command.matchAll(CD)) {
-    const target = match[1]!.replace(/^['"]|['"]$/g, '')
-    dir = target.startsWith('/') ? target : `${dir}/${target}`
-  }
-  return normalize(dir)
 }
 
 // Per project folder: the graph read from its SQL files when it has no manifest, kept until a refresh
@@ -564,6 +503,8 @@ type FollowInput = {
   auto?: boolean
   /** Re-read the manifest (and, unless a large manifest's cached columns stand, the column lineage) even when the model is unchanged. */
   refresh?: boolean
+  /** The manifest changed under the pane: a refresh nobody asked for, so it counts as no ask, opens nothing, and gives way to any other follow that starts meanwhile. */
+  reload?: boolean
   /** `model` may end in `.column`: read so only when the whole text is not itself a model (a unique_id or path has dots). */
   dottedColumn?: boolean
   /** The manifest a tool call named (Claude's own dbt_lineage call): its project is the one to follow. */
@@ -574,7 +515,15 @@ type FollowInput = {
 async function follow($: EngineInterface, given: FollowInput): Promise<boolean> {
   // A file spelled through `..` (a shell read from integration_tests) is the file it names.
   const input = given.file ? { ...given, file: normalize(given.file) } : given
-  if (input.fromAnswer !== undefined) return followOnce($, input)
+  if (input.fromAnswer !== undefined) {
+    const session = followSession
+    answersInFlight++
+    try {
+      return await followOnce($, input)
+    } finally {
+      if (session === followSession) answersInFlight--
+    }
+  }
   // Claude's reads and the person's own presses alike: in flight, the answer waits for them; landed,
   // the answer leaves the pane where they put it.
   const turn = turnCount
@@ -594,9 +543,12 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   // What Claude's own reads run into outside a project (a package's SQL, a stray .sql) is not news.
   const isPackage = !!input.file && /[\\/]dbt_(?:packages|modules)[\\/]/.test(input.file)
   const say = async (text: string, always = false) => {
-    if (!input.auto || (always && !isPackage)) await update($, messageAtom, () => text)
+    // A reload that another follow has overtaken leaves that follow's pane and message alone.
+    if (input.reload && startedSeq !== seq) return
+    if (!input.auto || (always && !isPackage)) await update($, messageAtom, prev => (input.reload && startedSeq !== seq ? prev : text))
   }
   const seq = ++startedSeq
+  if (input.reload) reloadsStarted++
   const current = await read($, focusAtom)
   const sessionRoot = await $.session.root().catch(() => '.')
   const given = input.manifest ? normalize(/^([\\/]|[A-Za-z]:)/.test(input.manifest) ? input.manifest : `${sessionRoot}/${input.manifest}`) : null
@@ -639,14 +591,15 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   // No manifest: the graph comes from the project's SQL files, their ref() and source() calls.
   // A default manifest that went away (dbt clean) also falls back to the SQL files.
   const fromSql = !stat && (!named || named === fallback || named === `${root}/target/manifest.json` || named === (await runnerManifest($, root)))
-  if (!stat && !fromSql) {
+  // A reload does not draw the SQL files over the graph shown when its manifest went away since it was due.
+  if (!stat && (!fromSql || input.reload)) {
     await say('No dbt manifest at that path: run `dbt parse` or `dbt compile` to see lineage.', true)
     return false
   }
   const mtimeMs = stat?.mtimeMs ?? 0
   if (input.refresh) {
     clearSqlGraphs()
-    projectsCache.clear()
+    forgetProjects()
     manifestCache = null
     for (const key of toolsCache.keys()) if (key.startsWith(`${manifest}\u0000`)) toolsCache.delete(key)
   }
@@ -713,10 +666,17 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   // An answer's follow whose turn is over leaves the pane to the newer turn. Checked here, before any
   // write: once a follow claims the pane it writes all of its state or a newer follow replaces it.
   if (claimedSeq > seq || (input.fromAnswer !== undefined && input.fromAnswer !== turnCount)) return false
+  // A reload gives way to a follow that started after it: the next tool call looks at the manifest again.
+  if (input.reload && startedSeq !== seq) {
+    reloadAttempted = null
+    return false
+  }
   claimedSeq = seq
   ownerKey = `${id}\u0000${manifest}\u0000${mtimeMs}`
   // The person's own follows; Claude's reads and the answer's follow are not asks.
-  if (!input.auto && input.fromAnswer === undefined) askedFor = `${id}\u0000${manifest}`
+  if (!input.auto && !input.reload && input.fromAnswer === undefined) askedFor = `${id}\u0000${manifest}`
+  // A reload is no ask: the person's earlier ask does not carry over to the rewritten manifest.
+  else if (input.reload) askedFor = null
   // update() may retry its write after a conflict, so each write below re-checks ownership inside
   // its callback: once a newer follow has claimed the pane, this one leaves the state as it is.
   const superseded = () => claimedSeq !== seq
@@ -897,11 +857,39 @@ async function staleSql($: EngineInterface, root: string, node: GraphNode | unde
   return null
 }
 
-/** The shown model's file may have changed since the pane read it (an edit, a shell command): checked again. */
+/**
+ * A dbt command (Claude's, or the person's in another terminal) rewrote the manifest the pane shows: the pane
+ * reads it again, as r does, so the lineage and the out-of-date warning follow the compile without a press.
+ * Each rewrite is tried once, whether the read lands or not (one that gave way to another follow is tried again at the next call); one that failed (dbt still writing the file)
+ * is tried again when the file changes again, and r reads it at once.
+ * Whether the pane now shows the new manifest.
+ */
+async function reloadIfRewritten($: EngineInterface, focus: LineageFocus): Promise<boolean> {
+  const stat = await $.fs.stat(focus.manifest).catch(() => null)
+  if (!stat || stat.mtimeMs <= focus.mtimeMs) return false
+  const revision = `${focus.model}\u0000${focus.manifest}\u0000${stat.mtimeMs}`
+  if (reloadAttempted === revision) return false
+  // Checked after the last await before the follow numbers itself, so no other follow slips in between:
+  // the focus is still the one shown and nothing is moving the pane to another model.
+  if (!sameFocus(await read($, focusAtom), focus) || followsInFlight > 0 || answersInFlight > 0 || reloadAttempted === revision || reloadSession === followSession) return false
+  reloadAttempted = revision
+  const session = followSession
+  reloadSession = session
+  try {
+    return await followOnce($, { model: focus.model, refresh: true, reload: true })
+  } finally {
+    if (reloadSession === session) reloadSession = null
+  }
+}
+
+/** The shown model's file or manifest may have changed since the pane read them (an edit, a dbt command): checked again. */
 async function recheckStale($: EngineInterface) {
   const focus = await read($, focusAtom)
   const graph = await read($, graphAtom)
-  if (!focus || !graph || focus.via === 'sql') return
+  if (!focus || !graph) return
+  // A reload that lands ends with its own check, against the manifest it read.
+  if (await reloadIfRewritten($, focus)) return
+  if (focus.via === 'sql') return
   const stale = await staleSql($, focus.root, graph.nodes[focus.model], focus.mtimeMs)
   if (sameFocus(await read($, focusAtom), focus)) await update($, staleAtom, prev => (prev === stale ? prev : stale))
 }
@@ -1292,59 +1280,6 @@ function drawRow(ui: Ui, $: EngineInterface, graph: LineageGraph, segments: Segm
   )
 }
 
-// A shell command that may write the SQL files it names (`sed -i`, a redirect, `tee`, a script).
-const WRITES = /\bsed\b[^|;&]*\s-i|\bperl\b[^|;&]*\s-\w*i|>>?\s*['"]?[^\s'"|;&]*\.sql\b|\btee\b|\b(?:python3?|node|ruby|bun|deno)\b|\b(?:mv|cp|patch|truncate)\b|\bgit\s+(?:apply|checkout|restore)\b/
-// The most model files one shell command's note is about, and the most projects below the session folder looked in.
-const MAX_BASH_MODELS = 3
-const MAX_BASH_PROJECTS = 5
-// A file's time can trail the clock read as the command started by this much.
-const MTIME_SLACK_MS = 1_000
-
-/** A shell command that may write, as it started: where it runs and when, to find the model files it changed after. */
-type BashStart = { command: string; startedAt: number }
-
-/** The project's model files a shell command changed: modified since it started, with their text from the last commit. */
-async function bashChanged($: EngineInterface, start: BashStart): Promise<{ file: string; before: string }[]> {
-  // From the session's folder, as the task summary reads it: Claude's shell folder can be slow to read, and this
-  // holds the command's result. With no project there, the projects below it (a monorepo, a shell in a subfolder).
-  const base = await $.session.root().catch(() => '.')
-  const own = await projectRoot($, commandDir(start.command, base), false).catch(() => null)
-  // And the projects below it (a project inside another, a monorepo): the walk is bounded (2000 folders) and kept for the session.
-  // projectsBelow stops at a project: below one, its sub-folders are walked (a few levels) for the projects inside it.
-  const children = own ? (await $.fs.list(own).catch(() => [])).filter(entry => entry.kind === 'dir' && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name)).map(entry => `${own}/${entry.name}`) : [base]
-  const below = (await Promise.all(children.slice(0, 50).map(dir => projectsBelow($, dir, own ? 2 : 4).catch(() => [] as string[])))).flat().filter(one => one !== own)
-  const roots = [...(own ? [own] : []), ...below].slice(0, MAX_BASH_PROJECTS)
-  // Files touched since the command started, in whole minutes rounded up, then each one's own time against its start.
-  const minutes = Math.max(1, Math.ceil(((await $.clock.now()) - start.startedAt) / 60_000))
-  const files: { file: string; before: string }[] = []
-  for (const root of roots) {
-    const models = projectLayout(await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')).models.map(one => one.replace(/^\.\//, '').replace(/\/+$/, '')).filter(Boolean)
-    const dirs = models.map(one => (one === '.' ? root : `${root}/${one}`))
-    if (!dirs.length) continue
-    const listed = await $.process.run(['find', ...dirs, '-name', '*.sql', '-type', 'f', '-mmin', `-${minutes}`], { timeoutMs: 10_000 }).catch(() => null)
-    const found = (listed?.stdout ?? '').split('\n').map(one => one.trim()).filter(Boolean)
-    // Nothing touched: no git call either.
-    if (!found.length) continue
-    const top = (await $.process.run(['git', '-C', root, 'rev-parse', '--show-toplevel'], { timeoutMs: 5_000 }).catch(() => null))?.stdout.trim() ?? ''
-    for (const file of found) {
-      if (files.length >= MAX_BASH_MODELS) return files
-      if (/[\\/](?:target|dbt_packages|dbt_modules)[\\/]/.test(file.slice(root.length)) || !isModelPath(root, models, file)) continue
-      const stat = await $.fs.stat(file).catch(() => null)
-      if (!stat || stat.mtimeMs < start.startedAt) continue
-      // Its text before: the last commit's (an untracked file had none).
-      const head = top && file.startsWith(`${top}/`) ? await $.process.run(['git', '-C', top, 'show', `HEAD:${file.slice(top.length + 1)}`], { timeoutMs: 5_000 }).catch(() => null) : null
-      files.push({ file, before: head?.exitCode === 0 ? head.stdout : '' })
-    }
-  }
-  return files
-}
-
-/** Whether a file is under one of the project's model folders. */
-function isModelPath(root: string, models: string[], file: string): boolean {
-  const rel = file.slice(root.length + 1)
-  return file.startsWith(`${root}/`) && /\.sql$/i.test(rel) && models.some(one => one === '.' || rel.startsWith(`${one}/`))
-}
-
 /** The lineage hooks whose events no other part of the plugin hooks. */
 export function registerLineage(on: On, options: Record<string, unknown> = {}) {
   showEditImpact = options.show_edit_impact === true || options.show_edit_impact === 'true'
@@ -1493,7 +1428,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       if (showEditImpact) $.ui.log(note.toast)
     }
     const result = await next(e)
-    // Any tool may have changed the shown model's file (Edit, a shell command): one stat says so.
+    // Any tool may have changed the shown model's file or rewritten its manifest (Edit, a shell command): a stat of each says so.
     later($, () => recheckStale($))
     // A shell command that failed may still have changed models first (`python3 rewrite.py && dbt test`): looked at too.
     if (result.deny || (result.isError && !bash)) return result
@@ -1531,7 +1466,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // After the edit lands: a .sql file or dbt_project.yml changed, so the SQL-file graphs are stale.
     if (file && EDIT_TOOLS.has(e.tool) && /(\.sql|\.py|dbt_project\.yml)$/i.test(file)) clearSqlGraphs()
     // Projects are found by their dbt_project.yml alone.
-    if (file && EDIT_TOOLS.has(e.tool) && /dbt_project\.yml$/i.test(file)) projectsCache.clear()
+    if (file && EDIT_TOOLS.has(e.tool) && /dbt_project\.yml$/i.test(file)) forgetProjects()
 
     if (DBT_LINEAGE.test(e.tool) && 'model' in e) {
       // A trace of one column holds only that column's edges: not the model's columns to keep. The
@@ -1565,7 +1500,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         later($, async () => {
           // A path that exists but is in no project (a redirect target) is skipped for the next one; once
           // a newer follow (another read) has started, this command's candidates stop.
-          const start = startedSeq
+          const start = readsStarted()
           let own = 0
           // A named file of a project that its manifest does not have as the project's own model is not followed by
           // its name either (that name may be another package's model).
@@ -1574,14 +1509,14 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             if (!(await $.fs.exists(file).catch(() => false))) continue
             if (await projectRoot($, file, true).catch(() => null)) projectFile = true
             // A read that started while this check waited owns the pane now.
-            if (startedSeq - start > own) return
+            if (readsStarted() - start > own) return
             own++
             if (await follow($, { file, auto: true })) return
-            if (startedSeq - start > own) return
+            if (readsStarted() - start > own) return
           }
           // Only a name (find -name x.sql): the model of that name in the command's project, unless a
           // newer follow has started since this command's own ones.
-          if (startedSeq - start > own || projectFile) return
+          if (readsStarted() - start > own || projectFile) return
           await follow($, { model: named[0]!.split('/').pop()!.replace(/\.sql$/i, ''), root: dir, auto: true })
         })
       }

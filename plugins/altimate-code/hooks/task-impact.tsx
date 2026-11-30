@@ -30,7 +30,8 @@ import {
   valueCandidates,
 } from './impact-report'
 import { findModel, projectLayout } from './lineage-graph'
-import { modelsNamed, openPane, projectRoot, readGraph } from './lineage'
+import { modelsNamed, openPane, readGraph } from './lineage'
+import { projectRoot } from './bash-edits'
 import { openReport } from './open-report'
 
 export { openReport }
