@@ -4,12 +4,6 @@ All notable changes to this plugin will be documented in this file.
 
 ## [1.9.0] — unreleased
 
-## [1.8.4] — 2026-11-26
-
-### Changed
-- The scan-cost check (`/scan-cost`, `/allow-scan`, `maxScanBytes`) estimates BigQuery only. A dbt command on any other warehouse, Snowflake and Databricks included, is never estimated or held, even when an altimate-code answers a planner (`EXPLAIN`) estimate for it: the answer is ignored and the first one says scans are estimated on BigQuery only. The "plan estimate" label and the "needs a newer altimate-code" message for those warehouses are gone.
-- The plugin needs altimate-code 0.12.12 or later, the release with the dbt Power User tools the cost check, project health, team comments, `/runs`, `/profile-ctes`, `/sql-graph`, `/to-model` and `/defer` call, and the documentation coverage after a model edit (`dbt_docs_coverage`). The session-start notice (status line) now names a 0.12.11 install, which it used to leave alone, and the "update altimate-code" lines in the task band and report name 0.12.12.
-
 ### Added
 - `/savings [connection]`: a Databricks savings check beside the chat, over altimate-code's `finops_databricks_savings` tool (four checks: Migrate Classic/Pro to Serverless, Over-Sized Warehouse, Idle Cluster Detection, Job Running on All-Purpose Compute). It runs with your own Databricks connection, in altimate-code's assessment mode (telemetry off and no other contact with Altimate or GitHub: the warehouse is the only host reached; needs an altimate-code release with `ALTIMATE_ASSESSMENT_MODE`) and outside the tool daemon, and shows each finding with its evidence and a monthly range at list price, each resource counted once. Needs an altimate-code release with that tool; with an older one the pane says to update.
 - `/savings` gives the savings tool the go-ahead it asks for (`confirm: true`) only when you ran it yourself; a plugin, the SDK or a schedule gets no run. The check stops after 9 minutes, cancelling any query still on the warehouse, and a check that could not run is named with its reason.
@@ -21,6 +15,14 @@ All notable changes to this plugin will be documented in this file.
 - One connection checks every workspace the account's system tables show; the pane counts every workspace the CLI read (`workspaces_checked`), one with only clusters or jobs and no finding included, and names each finding's workspace. With a CLI that does not report the count, it counts the workspaces of the warehouses and findings.
 - `/savings` asks `altimate --version` first and does not start an altimate-code 0.12.12 or older, or a source build, for the check: before assessment mode, its `tool run` would send the one-time telemetry opt-out event.
 - `runTool` takes an environment and `noDaemon` for one CLI run, and hands back a CLI's raw output when it is not an answer (an altimate-code too old for the tool gets "update").
+
+## [1.8.4] — 2026-11-26
+
+### Changed
+- The scan-cost check (`/scan-cost`, `/allow-scan`, `maxScanBytes`) estimates BigQuery only. A dbt command on any other warehouse, Snowflake and Databricks included, is never estimated or held, even when an altimate-code answers a planner (`EXPLAIN`) estimate for it: the answer is ignored and the first one says scans are estimated on BigQuery only. The "plan estimate" label and the "needs a newer altimate-code" message for those warehouses are gone.
+- The plugin needs altimate-code 0.12.12 or later, the release with the dbt Power User tools the cost check, project health, team comments, `/runs`, `/profile-ctes`, `/sql-graph`, `/to-model` and `/defer` call, and the documentation coverage after a model edit (`dbt_docs_coverage`). The session-start notice (status line) now names a 0.12.11 install, which it used to leave alone, and the "update altimate-code" lines in the task band and report name 0.12.12.
+
+### Added
 - `info_toasts` (on by default): off, the dbt helpers raise no toast for what the transcript or the band already shows (model context added for Claude, a model compiled and validated, the dbt doctor passing); failures still toast.
 
 ### Fixed
