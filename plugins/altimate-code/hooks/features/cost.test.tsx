@@ -60,7 +60,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('session.cwd', async ($$: any) => {
     await options.holdCwd
     if (options.cwdFails) throw new Error('no folder')
-    if (options.cwdDelay) await new Promise<void>(resolve => setTimeout(resolve, options.cwdDelay))
+    if (options.cwdDelay) await new Promise<void>(resolve => (globalThis as any).setTimeout(resolve, options.cwdDelay))
     if (options.stallNth && ++options.stallNth.seen === options.stallNth.n) await new Promise<void>(() => {})
     return { value: options.cwd ?? ROOT }
   })

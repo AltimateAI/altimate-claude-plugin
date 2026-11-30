@@ -194,7 +194,9 @@ test('the link is the new-issue page with the title and body URL-encoded, and de
   const parsed = new URL(url)
   expect(parsed.searchParams.get('title')).toBe(draft.title)
   expect(parsed.searchParams.get('body')).toBe(draft.body)
-  expect([...parsed.searchParams.keys()]).toEqual(['title', 'body'])
+  const keys: string[] = []
+  parsed.searchParams.forEach((_value, key) => keys.push(key))
+  expect(keys).toEqual(['title', 'body'])
 })
 
 test('a body too long for a link is cut to fit the limit, on a character boundary, and the cut is stated', () => {

@@ -349,7 +349,7 @@ export async function collectFacts($: EngineInterface, ask: Ask, extra: { doctor
       .catch(() => 'unknown'),
     $.session
       .info()
-      .then(info => (OS.has(info.platform) ? info.platform : 'unknown'))
+      .then(info => (info.platform !== undefined && OS.has(info.platform) ? info.platform : 'unknown'))
       .catch(() => 'unknown'),
   ])
   const settings: Array<[string, boolean]> = []

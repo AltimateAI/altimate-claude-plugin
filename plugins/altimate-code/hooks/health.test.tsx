@@ -783,7 +783,9 @@ test('a relative file a Bash command writes is read from the shell folder an ear
 })
 
 test('a cd in the same Bash command is read from the folder the command started in, not the one it left the shell in', async ($, on) => {
-  const options: Options = { runs: [[], [NEW_STG]], cwd: ROOT, onCall: () => (options.cwd = `${ROOT}/models/staging`) }
+  const options: Options = { runs: [[], [NEW_STG]], cwd: ROOT, onCall: () => {
+    options.cwd = `${ROOT}/models/staging`
+  } }
   const { clock, calls, toasts } = await start($, on, options)
   await $.tool.call(command(`cd models/staging && sed -i 's/a/b/' stg_orders.sql`))
   await endTurn($, clock, 't1')
