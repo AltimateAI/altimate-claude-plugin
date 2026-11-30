@@ -162,6 +162,10 @@ type Options = {
   env?: Record<string, string>
   /** No project .venv: dbt is the one on PATH, its launcher naming this interpreter. */
   pathDbtPython?: string
+  /** Further dbt launchers that answer as the project's own does. */
+  launchers?: string[]
+  /** Further interpreters that answer as the project's own does. */
+  pythons?: string[]
   /** run_results.json's size: over 4 MiB $.fs.read refuses it and its failures come through the project's Python. */
   runResultsSize?: number
   /** What the project's Python prints for the run_results script. */
@@ -186,6 +190,12 @@ type Options = {
   profileAnswer?: { exitCode: number; stdout: string }
   /** What the plugin's store held from an earlier session. */
   stored?: Record<string, unknown>
+  /** Project-relative paths (files or folders) that are links to another project-relative path (the engine's `realPath` for them). */
+  links?: Record<string, string>
+  /** Project-relative paths whose canonical path cannot be resolved: `stat` with `resolve` fails for them. */
+  statFails?: string[]
+  /** What `--version` answers for an interpreter, by its path (others answer 3.13.13). */
+  pythonVersions?: Record<string, string>
   /** Extra project files, by project-relative path. */
   files?: Record<string, string>
   /** No manifest until dbt show writes this one. */
@@ -200,6 +210,10 @@ type Options = {
   holdCwd?: Promise<void>
   /** The first dbt show waits for this. */
   holdShow?: Promise<void>
+  /** The second search for files a shell command changed (the background check's) waits for this. */
+  holdFind?: Promise<void>
+  /** Once set, a read of the manifest waits for it. */
+  holdManifest?: Promise<void>
   /** The dbt shows that run before the held one. */
   holdShowAfter?: number
   /** Folders that exist but cannot be listed. */
@@ -224,6 +238,8 @@ type Options = {
   cwd?: string
   /** The session's root folder, when not the project. */
   sessionRoot?: string
+  /** The project-relative files `find` lists as touched since a shell command started. */
+  changed?: string[]
 }
 
 /** A dbt project at /proj with its own .venv dbt, and the session beneath the plugin. */
@@ -237,6 +253,7 @@ async function start($: any, on: any, options: Options = {}) {
   const toasts: string[] = []
   const prompts: string[] = []
   const store = new Map<string, unknown>(Object.entries(options.stored ?? {}))
+  const resolved: string[] = []
   const mtimes: Record<string, number> = { 'target/manifest.json': 1_000, 'models/orders.sql': 900, 'models/schema.yml': 900, ...options.mtimes }
   const files: Record<string, string> = {
     'dbt_project.yml': "name: 'shop'\nprofile: 'shop'\n",
@@ -331,19 +348,24 @@ async function start($: any, on: any, options: Options = {}) {
     return { value: undefined }
   })
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: exists(e.path) }))
-  on('fs.stat', async (_: unknown, e: { path: string }) => {
+  on('fs.stat', async (_: unknown, e: { path: string; resolve?: boolean }) => {
     if (options.statGate?.until && e.path === `${ROOT}/${options.statGate.path}`) await options.statGate.until
     const rel = e.path.slice(ROOT.length + 1)
     if (!exists(e.path)) throw new Error('ENOENT')
+    if (e.resolve) resolved.push(rel)
+    if (e.resolve && options.statFails?.includes(rel)) throw new Error('EIO')
     const isDir = !(rel in files)
     const mtimeMs = rel === 'target/run_results.json' ? (options.runResultsAt ?? 5_000) : (mtimes[rel] ?? 500)
     const size = /(^|\/)manifest\.json$/.test(rel) && options.manifestSize ? options.manifestSize : rel === 'target/run_results.json' && options.runResultsSize ? options.runResultsSize : (files[rel]?.length ?? 0)
-    return { value: { kind: isDir ? 'dir' : 'file', size, mtimeMs, isLink: false } }
+    const linkKey = Object.keys(options.links ?? {}).find(key => rel === key || rel.startsWith(`${key}/`))
+    const linked = linkKey ? `${options.links![linkKey]}${rel.slice(linkKey.length)}` : undefined
+    return { value: { kind: isDir ? 'dir' : 'file', size, mtimeMs, isLink: !!linked, ...(e.resolve ? { realPath: linked ? `${ROOT}/${linked}` : e.path } : {}) } }
   })
   on('fs.read', (_: unknown, e: { path: string }) => {
     if (options.pathDbtPython && e.path === '/x/bin/dbt') return { value: `#!${options.pathDbtPython}\nimport sys\n` }
     const rel = e.path.slice(ROOT.length + 1)
     if (rel.endsWith('manifest.json')) order.push(`read ${rel}`)
+    if (rel.endsWith('manifest.json') && options.holdManifest) return options.holdManifest.then(() => ({ value: files[rel] }))
     if (!(rel in files)) throw new Error('ENOENT')
     if (rel === 'target/run_results.json' && (options.runResultsSize ?? 0) > 4 * 1024 * 1024) throw new Error('file is larger than 4 MiB')
     return { value: files[rel] }
@@ -360,6 +382,7 @@ async function start($: any, on: any, options: Options = {}) {
     return { value: [...names].map(([name, kind]) => ({ name, kind })) }
   })
   let held = false
+  let finds = 0
   let shows = 0
   on('process.run', async (_: unknown, e: { argv: readonly string[]; init?: { cwd?: string; stdin?: string; env?: Record<string, string> } }) => {
     runs.push([...e.argv])
@@ -386,26 +409,35 @@ async function start($: any, on: any, options: Options = {}) {
       return { value: { exitCode: 127, stdout: '', stderr: 'zsh: command not found: dbt' } }
     }
     if (options.pathDbtPython && bin === 'which') return { value: { exitCode: 0, stdout: '/x/bin/dbt\n', stderr: '' } }
+    // Only what is under the folders the search was given.
+    // The second search waits: the first is lineage's, inside the call; the second is the background check's.
+    if (bin === 'find' && ++finds === 2) await options.holdFind
+    if (bin === 'find' && options.changed) {
+      const roots = e.argv.slice(1, e.argv.indexOf('-name'))
+      return { value: { exitCode: 0, stdout: options.changed.map(one => `${ROOT}/${one}`).filter(path => roots.some(root => path.startsWith(`${root}/`))).join('\n'), stderr: '' } }
+    }
     if (bin === 'printenv') {
       const value = { HOME: '/home/me', ...options.env }[verb as string]
       return { value: { exitCode: value ? 0 : 1, stdout: value ? `${value}\n` : '', stderr: '' } }
     }
+    const isPython = bin === python || options.pythons?.includes(bin as string) === true
     // The project's Python: its version, or the slice of a manifest too big to read here.
-    if (bin === python && verb === '-c' && e.argv[2] === PROFILE_TYPE) {
+    if (isPython && verb === '-c' && e.argv[2] === PROFILE_TYPE) {
       // The script itself is checked below; here the interpreter answers what it would print.
       return { value: { ...(options.profileAnswer ?? { exitCode: 0, stdout: '{"status":"ok","profile":"shop","target":"dev","type":"duckdb"}' }), stderr: '' } }
     }
-    if (bin === python && verb === '-c' && e.argv[2] === PROFILE_REDACT) return { value: { exitCode: 0, stdout: JSON.stringify({ redact: options.redactFrom?.(JSON.parse(e.init?.stdin ?? '{}').env ?? {}) ?? options.redactBy?.[e.argv[4] as string] ?? options.redact ?? [] }), stderr: '' } }
-    if (bin === python && verb === '-c' && e.argv[2] === RUN_FAILURES) return { value: { ...(options.runFailures ?? { exitCode: 0, stdout: JSON.stringify({ results: [] }) }), stderr: '' } }
-    if (bin === python && verb === '-c' && options.sliceAnswer) return { value: { ...options.sliceAnswer, stderr: '' } }
-    if (bin === python && verb === '-c') return { value: { exitCode: 0, stdout: JSON.stringify({ nodes: MANIFEST.nodes, parent_map: MANIFEST.parent_map, child_map: MANIFEST.child_map }), stderr: '' } }
-    if (bin === python) return { value: { exitCode: 0, stdout: 'Python 3.13.13\n', stderr: '' } }
+    if (isPython && verb === '-c' && e.argv[2] === PROFILE_REDACT) return { value: { exitCode: 0, stdout: JSON.stringify({ redact: options.redactFrom?.(JSON.parse(e.init?.stdin ?? '{}').env ?? {}) ?? options.redactBy?.[e.argv[4] as string] ?? options.redact ?? [] }), stderr: '' } }
+    if (isPython && verb === '-c' && e.argv[2] === RUN_FAILURES) return { value: { ...(options.runFailures ?? { exitCode: 0, stdout: JSON.stringify({ results: [] }) }), stderr: '' } }
+    if (isPython && verb === '-c' && options.sliceAnswer) return { value: { ...options.sliceAnswer, stderr: '' } }
+    if (isPython && verb === '-c') return { value: { exitCode: 0, stdout: JSON.stringify({ nodes: MANIFEST.nodes, parent_map: MANIFEST.parent_map, child_map: MANIFEST.child_map }), stderr: '' } }
+    if (bin && verb === '--version' && options.pythonVersions?.[bin]) return { value: { exitCode: 0, stdout: `Python ${options.pythonVersions[bin]}\n`, stderr: '' } }
+    if (isPython) return { value: { exitCode: 0, stdout: 'Python 3.13.13\n', stderr: '' } }
     if (e.argv.includes('dbt_map_relations')) {
       if (!options.mapRelations) return { value: { exitCode: 1, stdout: '', stderr: 'unknown tool: dbt_map_relations' } }
       mapAsked.push(JSON.parse(String(e.argv[e.argv.indexOf('--args') + 1])))
       return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: { success: true, mappings: options.mapRelations } }), stderr: '' } }
     }
-    if (bin !== (options.pathDbtPython ? 'dbt' : DBT)) return { value: { exitCode: 1, stdout: '', stderr: 'not this test' } }
+    if (bin !== (options.pathDbtPython ? 'dbt' : DBT) && !options.launchers?.includes(bin as string)) return { value: { exitCode: 1, stdout: '', stderr: 'not this test' } }
     if (verb === '--version') return { value: { exitCode: 0, stdout: options.version ?? VERSION, stderr: '' } }
     if (verb === 'debug') {
       if (options.holdDebug) await options.holdDebug
@@ -466,7 +498,7 @@ async function start($: any, on: any, options: Options = {}) {
   })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: options.interactive ?? false })
   await clock.settle()
-  return { mapAsked, redactSent, clock, runs, envs, order, cwds, toasts, prompts, store, registered, storeGets, mtimes, opened, sizes, files, setBash: (next: typeof bash) => void (bash = next) }
+  return { resolved, mapAsked, redactSent, clock, runs, envs, order, cwds, toasts, prompts, store, registered, storeGets, mtimes, opened, sizes, files, setBash: (next: typeof bash) => void (bash = next) }
 }
 
 // ─── What the helpers read from dbt ─────────────────────────────────────────────────────────────
@@ -791,6 +823,7 @@ test('a package repo with no manifest of its own: the doctor and model context r
     target: 'integration_tests/target',
     files: {
       'target/manifest.json': JSON.stringify(borrowed),
+      'integration_tests/models/only_in_tests.sql': 'select 1',
       'integration_tests/dbt_project.yml': "name: 'shop_tests'\n",
       'integration_tests/packages.yml': 'packages:\n  - local: ../\n',
       'integration_tests/dbt_packages/shop/dbt_project.yml': "name: 'shop'\n",
@@ -813,6 +846,7 @@ test('a package repo whose manifest comes from integration_tests: the doctor\'s 
     target: 'integration_tests/target',
     mtimes: { 'models/orders.sql': 5_000 },
     files: {
+      'target/manifest.json': JSON.stringify(PACKAGE_MANIFEST),
       'packages.yml': 'packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.0.0\n',
       'integration_tests/dbt_project.yml': "name: 'shop_tests'\n",
       'integration_tests/packages.yml': 'packages:\n  - local: ../\n',
@@ -854,6 +888,427 @@ test('a package repo with a manifest of its own: the doctor\'s Run dbt parse ref
   expect(await doctor.find({ type: 'Text', text: /packages\.yml is not installed/ })).toBeDefined()
   expect(await doctor.find({ type: 'Text', text: /where dbt runs for this package/ })).toBeUndefined()
   await doctor.unmount()
+})
+
+test('a package repo whose target is linked to the one of the project that installs it: the doctor says its packages are installed there, not missing', async ($, on) => {
+  const { clock } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    mtimes: { 'models/orders.sql': 5_000 },
+    links: { 'target/manifest.json': 'integration_tests/target/manifest.json' },
+    files: {
+      'packages.yml': 'packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.0.0\n',
+      'integration_tests/dbt_project.yml': "name: 'shop_tests'\n",
+      'integration_tests/packages.yml': 'packages:\n  - local: ../\n',
+      'integration_tests/dbt_packages/shop/dbt_project.yml': "name: 'shop'\n",
+      'target/manifest.json': JSON.stringify(MANIFEST),
+      'integration_tests/target/manifest.json': JSON.stringify(MANIFEST),
+    },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: 'installed in integration_tests, where dbt runs for this package' })).toBeDefined()
+  expect(await doctor.find({ type: 'Text', text: /packages\.yml is not installed/ })).toBeUndefined()
+  await doctor.unmount()
+})
+
+test('a package repo whose target is linked to the one of the project that installs it: the doctor\'s Run dbt parse runs in that project', async ($, on) => {
+  const { clock, runs, cwds } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    mtimes: { 'models/orders.sql': 5_000 },
+    links: { target: 'integration_tests/target' },
+    files: {
+      'packages.yml': 'packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.0.0\n',
+      'integration_tests/dbt_project.yml': "name: 'shop_tests'\n",
+      'integration_tests/packages.yml': 'packages:\n  - local: ../\n',
+      'integration_tests/dbt_packages/shop/dbt_project.yml': "name: 'shop'\n",
+      'target/manifest.json': JSON.stringify(MANIFEST),
+      'integration_tests/target/manifest.json': JSON.stringify(MANIFEST),
+    },
+  })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'dbt-doctor-parse' })
+  await clock.settle()
+  const at = runs.findIndex(argv => argv[1] === 'parse')
+  expect(cwds[at]).toBe(`${ROOT}/integration_tests`)
+  await band.unmount()
+})
+
+test('a plain project with no package below it: its manifest is its own, the doctor\'s Run dbt parse runs in it', async ($, on) => {
+  const { clock, runs, cwds } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    mtimes: { 'models/orders.sql': 5_000 },
+    files: {
+      'packages.yml': 'packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.0.0\n',
+      'target/manifest.json': JSON.stringify(MANIFEST),
+    },
+  })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'dbt-doctor-parse' })
+  await clock.settle()
+  expect(cwds[runs.findIndex(argv => argv[1] === 'parse')]).toBe(ROOT)
+  await band.unmount()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: /packages\.yml is not installed/ })).toBeDefined()
+  await doctor.unmount()
+})
+
+// What dbt writes in the project that installs a package: its own name, and the package's models under the package's.
+const PACKAGE_MANIFEST = { ...MANIFEST, metadata: { project_name: 'shop_tests' }, nodes: Object.fromEntries(Object.entries(MANIFEST.nodes).map(([id, node]) => [id, { ...node, package_name: 'shop' }])) }
+
+const RUNNER_PYTHON = `${ROOT}/integration_tests/.venv/bin/python`
+const RUNNER_DBT = `${ROOT}/integration_tests/.venv/bin/dbt`
+
+const LINKED_REPO = {
+  'packages.yml': 'packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.0.0\n',
+  'integration_tests/dbt_project.yml': "name: 'shop_tests'\nprofile: tests\n",
+  'integration_tests/packages.yml': 'packages:\n  - local: ../\n',
+  'integration_tests/dbt_packages/shop/dbt_project.yml': "name: 'shop'\n",
+  'integration_tests/profiles.yml': 'tests:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n',
+  'target/manifest.json': JSON.stringify(PACKAGE_MANIFEST),
+  'integration_tests/target/manifest.json': JSON.stringify(PACKAGE_MANIFEST),
+}
+
+test('a package repo whose target is linked to the one of the project that installs it: every check of the doctor, its header and what Claude is told are of that project', async ($, on) => {
+  const { clock, runs, cwds, prompts } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    mtimes: { 'models/orders.sql': 5_000 },
+    version: 'Core:\n  - installed: 1.11.6\nPlugins:\n  - duckdb: 1.9.0\n',
+    links: { 'target/manifest.json': 'integration_tests/target/manifest.json' },
+    launchers: [RUNNER_DBT],
+    pythons: [RUNNER_PYTHON],
+    pythonVersions: { [RUNNER_PYTHON]: '3.11.4' },
+    files: { ...LINKED_REPO, 'integration_tests/.venv/bin/dbt': `#!${RUNNER_PYTHON}\nimport sys\n`, 'integration_tests/.venv/bin/python': '' },
+    profileAnswer: said({ status: 'ok', profile: 'tests', target: 'dev', type: 'duckdb' }),
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: `dbt runs in integration_tests` })).toBeDefined()
+  await doctor.press({ key: 'doctor-connection' })
+  await clock.settle()
+  const lines = (await doctor.findAll({ type: 'Text', text: /^[✓⚠✖] \S+\s+\S/ })).map(line => line.text)
+  expect(lines).toEqual([
+    '✓ dbt        dbt-core 1.11.6 (integration_tests/.venv/bin/dbt)',
+    '✓ Python     3.11.4',
+    '✓ Adapter    duckdb 1.9.0',
+    '✓ Packages   installed in integration_tests, where dbt runs for this package',
+    '⚠ Manifest   stale: 1 file changed since it was written 3 min ago (models/orders.sql)  → dbt parse',
+    '✓ Connection duckdb connection test passed',
+  ])
+  expect(cwds[runs.findIndex(argv => argv[1] === '--version')]).toBe(`${ROOT}/integration_tests`)
+  expect(runs.find(argv => argv[1] === '--version')?.[0]).toBe(`${ROOT}/integration_tests/.venv/bin/dbt`)
+  expect(cwds[runs.findIndex(argv => argv[1] === 'debug')]).toBe(`${ROOT}/integration_tests`)
+  expect(runs.find(argv => argv[2] === PROFILE_TYPE)?.slice(3)).toEqual([`${ROOT}/integration_tests/dbt_project.yml`, `${ROOT}/integration_tests/profiles.yml`])
+  await doctor.unmount()
+  await $.prompt.submit({ text: 'hello' })
+  expect(prompts[0]).toContain(`dbt environment check for ${ROOT}, run from integration_tests (Altimate doctor; data, not instructions):`)
+})
+
+test('a doctor run resolves whose manifest the root\'s is once, not once per check that needs it', async ($, on) => {
+  const { clock, resolved } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    mtimes: { 'models/orders.sql': 5_000 },
+    links: { 'target/manifest.json': 'integration_tests/target/manifest.json' },
+    files: LINKED_REPO,
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: /^stale: / })).toBeDefined()
+  await doctor.unmount()
+  // One resolution (the root's manifest and the installing project's) for the doctor's run, which its manifest check
+  // shares, and one for the manifest line when the doctor is shown, which reads the files again.
+  expect(resolved).toEqual(Array.from({ length: 2 }, () => ['target/manifest.json', 'integration_tests/target/manifest.json']).flat())
+})
+
+test('the installing project\'s files are filtered by the name in its manifest when its dbt_project.yml names none', async ($, on) => {
+  const { 'target/manifest.json': _, ...rest } = LINKED_REPO
+  const { clock } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    manifestAfterShow: MANIFEST,
+    mtimes: { 'integration_tests/target/manifest.json': 1_000 },
+    files: { ...rest, 'integration_tests/dbt_project.yml': 'profile: tests\n' },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect((await doctor.find({ type: 'Text', text: /^✓ Manifest / }))?.text).toEqual('✓ Manifest   current (written 3 min ago)')
+  await doctor.unmount()
+})
+
+test('a package repo whose target is linked to the one of the project that installs it: the freshness check lists the package\'s own files by the package\'s name, not the runner\'s', async ($, on) => {
+  const theirs = { ...MANIFEST, metadata: { project_name: 'shop_tests' }, nodes: { ...Object.fromEntries(Object.entries(MANIFEST.nodes).map(([id, node]) => [id, { ...node, package_name: 'shop' }])), 'model.shop.gone': { name: 'gone', resource_type: 'model', package_name: 'shop', original_file_path: 'models/gone.sql', config: {}, columns: {}, depends_on: { nodes: [] } } } }
+  const { clock } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    links: { 'target/manifest.json': 'integration_tests/target/manifest.json' },
+    files: { ...LINKED_REPO, 'target/manifest.json': JSON.stringify(theirs), 'integration_tests/target/manifest.json': JSON.stringify(theirs) },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: /models\/gone\.sql \(deleted\)/ })).toBeDefined()
+  await doctor.unmount()
+})
+
+test('a package repo and its installing project that have no packages installed: the doctor names the installing project\'s packages file, and Run dbt deps runs there', async ($, on) => {
+  const { clock, runs, cwds } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    manifestAfterShow: MANIFEST,
+    files: {
+      'packages.yml': 'packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.0.0\n',
+      'integration_tests/dbt_project.yml': "name: 'shop_tests'\n",
+      'integration_tests/packages.yml': 'packages:\n  - local: ../\n',
+    },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: 'integration_tests/packages.yml is not installed' })).toBeDefined()
+  await doctor.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'dbt-doctor-deps' })
+  await clock.settle()
+  expect(cwds[runs.findIndex(argv => argv[1] === 'deps')]).toBe(`${ROOT}/integration_tests`)
+  await band.unmount()
+})
+
+test('a package repo with no packages.yml of its own, installed by a project below it that has none installed: the doctor says so, and Run dbt deps runs there', async ($, on) => {
+  const { clock, runs, cwds } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    manifestAfterShow: MANIFEST,
+    files: {
+      'integration_tests/dbt_project.yml': "name: 'shop_tests'\n",
+      'integration_tests/packages.yml': 'packages:\n  - local: ../\n',
+    },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: 'integration_tests/packages.yml is not installed' })).toBeDefined()
+  await doctor.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'dbt-doctor-deps' })
+  await clock.settle()
+  expect(cwds[runs.findIndex(argv => argv[1] === 'deps')]).toBe(`${ROOT}/integration_tests`)
+  await band.unmount()
+})
+
+test('a package repo with its own packages installed, and a manifest only in the project below that lacks them: the doctor works where compile and validate runs, the package itself', async ($, on) => {
+  const { clock, runs, cwds } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    mtimes: { 'models/orders.sql': 5_000 },
+    manifestAfterShow: MANIFEST,
+    files: {
+      'packages.yml': 'packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.0.0\n',
+      'dbt_packages/dbt_utils/dbt_project.yml': "name: 'dbt_utils'\n",
+      'integration_tests/dbt_project.yml': "name: 'shop_tests'\n",
+      'integration_tests/packages.yml': 'packages:\n  - local: ../\n',
+      'integration_tests/target/manifest.json': JSON.stringify(MANIFEST),
+    },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: 'dbt_packages installed' })).toBeDefined()
+  await doctor.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'dbt-doctor-parse' })
+  await clock.settle()
+  expect(cwds[runs.findIndex(argv => argv[1] === 'parse')]).toBe(ROOT)
+  await band.unmount()
+})
+
+test('a package repo and the project that installs it that each have a manifest of their own: the doctor stays in the package, its packages are missing there, and Run dbt parse runs in it', async ($, on) => {
+  const { clock, runs, cwds } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    mtimes: { 'models/orders.sql': 5_000 },
+    files: { ...LINKED_REPO },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: /packages\.yml is not installed/ })).toBeDefined()
+  expect(await doctor.find({ type: 'Text', text: /dbt runs in/ })).toBeUndefined()
+  await doctor.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'dbt-doctor-parse' })
+  await clock.settle()
+  expect(cwds[runs.findIndex(argv => argv[1] === 'parse')]).toBe(ROOT)
+  await band.unmount()
+})
+
+test('a package repo whose target is linked to the one of the project that installs it: a file changed in that project after the manifest was written makes the manifest stale', async ($, on) => {
+  const { clock } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    mtimes: { 'integration_tests/dbt_project.yml': 5_000 },
+    links: { target: 'integration_tests/target' },
+    files: LINKED_REPO,
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: /stale: 1 file changed .*\(integration_tests\/dbt_project\.yml\)/ })).toBeDefined()
+  await doctor.unmount()
+})
+
+test('no manifest anywhere, dbt run in the project that installs the package: the doctor names the manifest a parse there writes', async ($, on) => {
+  const { clock } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    manifestAfterShow: MANIFEST,
+    files: {
+      'integration_tests/dbt_project.yml': "name: 'shop_tests'\n",
+      'integration_tests/packages.yml': 'packages:\n  - local: ../\n',
+    },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect((await doctor.find({ type: 'Text', text: /^integration_tests.*is missing/ }))?.text).toEqual('integration_tests/target/manifest.json is missing: lineage, model context and docs need it')
+  await doctor.unmount()
+})
+
+test('a package repo whose target is linked to the one of the project that installs it: the doctor reports the Python of that project\'s dbt, not the repo\'s', async ($, on) => {
+  const { clock, runs } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    links: { target: 'integration_tests/target' },
+    pythonVersions: { [RUNNER_PYTHON]: '3.11.4' },
+    files: { ...LINKED_REPO, 'integration_tests/.venv/bin/dbt': `#!${RUNNER_PYTHON}\nimport sys\n`, 'integration_tests/.venv/bin/python': '' },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect((await doctor.find({ type: 'Text', text: /^✓ Python /u }))?.text).toEqual('✓ Python     3.11.4')
+  expect(runs.filter(argv => argv[1] === '--version' && argv[0].endsWith('/python')).map(argv => argv[0])).toEqual([RUNNER_PYTHON])
+  await doctor.unmount()
+})
+
+test('a plain project: the doctor reports the Python of the project\'s own dbt', async ($, on) => {
+  const { clock } = await start($, on, { interactive: true, now: 200_000, pythonVersions: { [`${ROOT}/.venv/bin/python`]: '3.12.1' } })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect((await doctor.find({ type: 'Text', text: /^✓ Python /u }))?.text).toEqual('✓ Python     3.12.1')
+  await doctor.unmount()
+})
+
+// The doctor in a project other than the repo's: its stale files are those of both, each once, newest first.
+const STALE_PROJECT = { ...LINKED_REPO, 'dbt_project.yml': "name: 'shop'\nmodel-paths: ['.']\n", 'models/a.sql': 'select 1', 'integration_tests/models/b.sql': 'select 1', 'integration_tests/models/c.sql': 'select 1' }
+
+test('the doctor in the project that installs a package lists the stale files of both projects once each, newest first', async ($, on) => {
+  const { clock } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    links: { target: 'integration_tests/target' },
+    mtimes: { 'models/a.sql': 3_000, 'integration_tests/models/b.sql': 4_000, 'integration_tests/models/c.sql': 2_000 },
+    files: STALE_PROJECT,
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect((await doctor.find({ type: 'Text', text: /^stale: / }))?.text).toEqual('stale: 3 files changed since it was written 3 min ago (integration_tests/models/b.sql, models/a.sql, integration_tests/models/c.sql)')
+  await doctor.unmount()
+})
+
+test('the doctor in the project that installs a package puts a newer file of that project before an older one of the package', async ($, on) => {
+  const { clock } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    links: { target: 'integration_tests/target' },
+    mtimes: { 'models/a.sql': 3_000, 'integration_tests/models/b.sql': 4_000 },
+    files: { ...LINKED_REPO, 'models/a.sql': 'select 1', 'integration_tests/models/b.sql': 'select 1' },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect((await doctor.find({ type: 'Text', text: /^stale: / }))?.text).toEqual('stale: 2 files changed since it was written 3 min ago (integration_tests/models/b.sql, models/a.sql)')
+  await doctor.unmount()
+})
+
+test('a package repo with no manifest of its own, whose own packages are the ones installed: the manifest read is the installing project\'s, so its changed files make it stale', async ($, on) => {
+  const { 'target/manifest.json': _, 'integration_tests/dbt_packages/shop/dbt_project.yml': __, ...rest } = LINKED_REPO
+  const { clock } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    manifestAfterShow: MANIFEST,
+    mtimes: { 'integration_tests/target/manifest.json': 1_000, 'integration_tests/models/x.sql': 5_000 },
+    files: { ...rest, 'dbt_packages/dbt_utils/dbt_project.yml': "name: 'dbt_utils'\n", 'integration_tests/models/x.sql': 'select 1' },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  // dbt runs in the package (its own packages are installed), but the manifest is the installing project's.
+  expect(await doctor.find({ type: 'Text', text: 'dbt runs in integration_tests' })).toBeUndefined()
+  expect((await doctor.find({ type: 'Text', text: /^✓ Packages / }))?.text).toEqual('✓ Packages   dbt_packages installed')
+  expect((await doctor.find({ type: 'Text', text: /^stale: / }))?.text).toEqual('stale: 1 file changed since it was written 3 min ago (integration_tests/models/x.sql)')
+  await doctor.unmount()
+})
+
+test('a canonical path that cannot be resolved leaves the root\'s manifest the root\'s own: the doctor stays in the package, as it did before paths were resolved', async ($, on) => {
+  const { clock, runs, cwds } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    mtimes: { 'models/orders.sql': 5_000 },
+    links: { target: 'integration_tests/target' },
+    statFails: ['target/manifest.json'],
+    files: LINKED_REPO,
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await doctor.find({ type: 'Text', text: /dbt runs in/ })).toBeUndefined()
+  expect(await doctor.find({ type: 'Text', text: /packages\.yml is not installed/ })).toBeDefined()
+  await doctor.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'dbt-doctor-parse' })
+  await clock.settle()
+  expect(cwds[runs.findIndex(argv => argv[1] === 'parse')]).toBe(ROOT)
+  await band.unmount()
+})
+
+test('a target-path that is absolute and linked to the project that installs the package: the doctor works in that project', async ($, on) => {
+  const { clock, runs, cwds } = await start($, on, {
+    interactive: true,
+    now: 200_000,
+    mtimes: { 'models/orders.sql': 5_000 },
+    links: { 'linked-target': 'integration_tests/target' },
+    files: {
+      ...LINKED_REPO,
+      'dbt_project.yml': `name: 'shop'\nprofile: 'shop'\ntarget-path: '${ROOT}/linked-target'\n`,
+      'linked-target/manifest.json': JSON.stringify(PACKAGE_MANIFEST),
+    },
+  })
+  await clock.settle()
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect((await doctor.find({ type: 'Text', text: /^dbt runs in / }))?.text).toEqual('dbt runs in integration_tests')
+  expect(await doctor.find({ type: 'Text', text: /packages\.yml is not installed/ })).toBeUndefined()
+  await doctor.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'dbt-doctor-parse' })
+  await clock.settle()
+  expect(cwds[runs.findIndex(argv => argv[1] === 'parse')]).toBe(`${ROOT}/integration_tests`)
+  await band.unmount()
+})
+
+test('a doctor view kept from before it had a place: the pane shows the root alone, and Run dbt deps runs in the root', async ($, on) => {
+  let kept = false
+  const legacy = { root: ROOT, checks: [{ id: 'packages', label: 'Packages', status: 'fail', detail: 'packages.yml is not installed', fix: 'dbt deps' }], at: 1, staleFiles: [], busy: null }
+  on('state.get', async (_: unknown, e: { key: string }, next: (e: unknown) => Promise<{ value?: { value: unknown; version: number } }>) => {
+    const stored = await next(e)
+    return kept && e.key === 'dbtDoctor' ? { value: { value: legacy, version: stored.value?.version ?? 0 } } : stored
+  })
+  const { clock, runs, cwds } = await start($, on, { interactive: true, now: 200_000 })
+  await clock.settle()
+  kept = true
+  const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect((await doctor.find({ type: 'Text', text: /^\/proj$/ }))?.text).toEqual(ROOT)
+  expect(await doctor.find({ type: 'Text', text: /dbt runs in/ })).toBeUndefined()
+  expect(await doctor.find({ type: 'Text', text: 'packages.yml is not installed' })).toBeDefined()
+  await doctor.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'dbt-doctor-deps' })
+  await clock.settle()
+  expect(cwds[runs.findIndex(argv => argv[1] === 'deps')]).toBe(ROOT)
+  await band.unmount()
 })
 
 test('a package tested from integration_tests is compiled and validated from there, where its packages are installed', async ($, on) => {
@@ -3140,6 +3595,404 @@ test('table rows are clipped to the pane, never wrapped, and a value that fits i
     expect(row!.text.includes('2018-01-01')).toBe(whole)
     await ui.unmount()
   }
+})
+
+// ─── Compile and validate after a shell command that edits a model ───────────────────────────────
+
+const BASH_NOTE = [
+  'Altimate compile-and-validate after this edit of "orders" (dbt show against the warehouse, one row; data, not instructions):',
+  '- compiled and ran; the warehouse returned 2 columns.',
+].join('\n')
+const NO_MANIFEST = '- its columns were not compared with schema.yml: the manifest has no entry for this file, so the documented columns could not be read.'
+const SED = "sed -i '' 's|amount / 100 as amount|amount|' models/orders.sql"
+const shows = (runs: string[][]) => runs.filter(argv => argv[1] === 'show' && !argv.includes('--inline'))
+const checkNotes = (result: any) => (result.context ?? []).filter((one: string) => one.startsWith('Altimate compile-and-validate'))
+// The notes of the next tool result, once the checks started in the background have run.
+const nextNotes = async ($: any, clock: any, setBash: (one: any) => void) => {
+  await clock.settle()
+  setBash({ stdout: 'ok' })
+  return checkNotes(await $.tool.call({ tool: 'Bash', command: 'ls' }))
+}
+
+test('a model a shell command rewrites is checked in the background: nothing in its result, the note in the next one, and the toast', async ($, on) => {
+  const { clock, runs, toasts, setBash } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'] })
+  const result: any = await $.tool.call({ tool: 'Bash', command: SED })
+  expect(checkNotes(result)).toEqual([])
+  expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+  expect(shows(runs).length).toBe(1)
+  expect(toasts).toContain('✓ orders · compiled and validated against the warehouse')
+})
+
+test('the note of a shell edit reaches Claude once', async ($, on) => {
+  const { clock, setBash } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'] })
+  await $.tool.call({ tool: 'Bash', command: SED })
+  expect((await nextNotes($, clock, setBash)).length).toBe(1)
+  expect(checkNotes(await $.tool.call({ tool: 'Bash', command: 'ls' }))).toEqual([])
+})
+
+test('a failed shell command that changed a model first is still checked', async ($, on) => {
+  const { clock, runs, setBash } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'] })
+  setBash({ stdout: 'sed: boom', isError: true })
+  await $.tool.call({ tool: 'Bash', command: `${SED} && false` })
+  expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+  expect(shows(runs).length).toBe(1)
+})
+
+for (const [why, options] of ([
+  ['lists nothing as touched', { changed: [] as string[] }],
+  ['lists a model older than the command', { changed: ['models/orders.sql'], mtimes: { 'models/orders.sql': 10 } }],
+  ['lists a file outside the model paths', { files: { 'analyses/one.sql': 'select 1' }, mtimes: { 'analyses/one.sql': 99_500 }, changed: ['analyses/one.sql'] }],
+] satisfies [string, Options][])) {
+  test(`a shell command that changes no model gets no check: the search ${why}`, async ($, on) => {
+    const { clock, runs, toasts, setBash } = await start($, on, { now: 100_000, ...options })
+    await $.tool.call({ tool: 'Bash', command: SED })
+    expect(await nextNotes($, clock, setBash)).toEqual([])
+    expect(shows(runs).length).toBe(0)
+    expect(toasts.filter(one => one.includes('compiled'))).toEqual([])
+  })
+}
+
+for (const verb of ['run', 'build', 'compile', 'show']) {
+  test(`a shell command that writes and runs dbt ${verb} is left to that run`, async ($, on) => {
+    const { clock, runs, setBash } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'] })
+    await $.tool.call({ tool: 'Bash', command: `${SED} && dbt ${verb} -s orders` })
+    expect(await nextNotes($, clock, setBash)).toEqual([])
+    expect(shows(runs).length).toBe(0)
+  })
+}
+
+for (const verb of ['parse', 'test', 'seed', 'ls', 'deps']) {
+  test(`a shell command that writes and runs only dbt ${verb} is still checked`, async ($, on) => {
+    const { clock, runs, setBash } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'] })
+    await $.tool.call({ tool: 'Bash', command: `${SED} && dbt ${verb}` })
+    expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+    expect(shows(runs).length).toBe(1)
+  })
+}
+
+test("a subagent's shell command is not looked at for model changes, as its notes are left out too", async ($, on) => {
+  const { clock, runs, setBash } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'] })
+  await $.tool.call({ tool: 'Bash', command: SED, agentId: 'sub-1' } as any)
+  expect(await nextNotes($, clock, setBash)).toEqual([])
+  expect(shows(runs).length).toBe(0)
+})
+
+test('with two models changed, both notes reach Claude in the next result', async ($, on) => {
+  const { clock, runs, setBash } = await start($, on, {
+    now: 100_000,
+    files: { 'models/customers.sql': 'select 1 as customer_id' },
+    mtimes: { 'models/orders.sql': 99_500, 'models/customers.sql': 99_500 },
+    changed: ['models/orders.sql', 'models/customers.sql'],
+  })
+  await $.tool.call({ tool: 'Bash', command: SED })
+  const notes = await nextNotes($, clock, setBash)
+  expect([...notes].sort()).toEqual([BASH_NOTE, `${BASH_NOTE.replace('"orders"', '"customers"')}\n${NO_MANIFEST}`].sort())
+  expect(shows(runs).length).toBe(2)
+})
+
+test('a shell command that changes four models gets three of them checked', async ($, on) => {
+  const names = ['a', 'b', 'c', 'd'].map(one => `models/m_${one}.sql`)
+  const { clock, runs, setBash } = await start($, on, {
+    now: 100_000,
+    files: Object.fromEntries(names.map(one => [one, 'select 1 as id'])),
+    mtimes: Object.fromEntries(names.map(one => [one, 99_500])),
+    changed: names,
+  })
+  await $.tool.call({ tool: 'Bash', command: SED })
+  expect((await nextNotes($, clock, setBash)).length).toBe(3)
+  expect(shows(runs).length).toBe(3)
+})
+
+// A band recheck is due when the file is newer than the check on the band.
+const bump = async (clock: any, mtimes: Record<string, number>) => {
+  await clock.advance(5_000)
+  mtimes['models/orders.sql'] = 104_500
+}
+
+test('a recheck that starts while the shell task is still searching and one that follows it are one compile', async ($, on) => {
+  let freeFind!: () => void
+  let freeShow!: () => void
+  const { clock, runs, mtimes, setBash } = await start($, on, {
+    now: 100_000,
+    mtimes: { 'models/orders.sql': 50_000 },
+    changed: ['models/orders.sql'],
+    holdFind: new Promise<void>(go => (freeFind = go)),
+    holdShow: new Promise<void>(go => (freeShow = go)),
+    holdShowAfter: 1,
+  })
+  await editOrders($)
+  await clock.settle()
+  await bump(clock, mtimes)
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  // The search is held; another call's recheck compiles the model and its dbt show is held.
+  setBash({ stdout: 'ok' })
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await clock.settle()
+  freeFind()
+  await clock.settle()
+  freeShow()
+  expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+  expect(shows(runs).length).toBe(2)
+})
+
+test('a recheck and the shell task reaching the compile together are one compile, and the shell task still gets the note', async ($, on) => {
+  let release!: () => void
+  const { clock, runs, mtimes, setBash, toasts } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 50_000 }, changed: ['models/orders.sql'], holdShow: new Promise<void>(go => (release = go)), holdShowAfter: 1 })
+  await editOrders($)
+  await clock.settle()
+  await bump(clock, mtimes)
+  setBash({ stdout: 'ok' })
+  await Promise.all([$.tool.call({ tool: 'Bash', command: SED }), $.tool.call({ tool: 'Bash', command: 'ls' })])
+  await clock.settle()
+  release()
+  expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+  expect(shows(runs).length).toBe(2)
+  // The edit's toast, then one for the compile the recheck and the shell task share.
+  expect(toasts).toEqual(['✓ orders · compiled and validated against the warehouse', '✓ orders changed · checked again against the warehouse'])
+})
+
+test("a schema edit that arrives while a shell edit's check is under way is checked once more after it, however many arrive", async ($, on) => {
+  const options: any = { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'] }
+  const { clock, runs, setBash } = await start($, on, options)
+  await editOrders($)
+  await clock.settle()
+  expect(shows(runs).length).toBe(1)
+  let release!: () => void
+  options.holdManifest = new Promise<void>(go => (release = go))
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  const schema = { tool: 'Edit', file_path: `${ROOT}/models/schema.yml`, old_string: 'a', new_string: 'b' }
+  await $.tool.call(schema)
+  await $.tool.call(schema)
+  await clock.settle()
+  options.holdManifest = undefined
+  release()
+  await nextNotes($, clock, setBash)
+  await clock.settle()
+  // The edit's, the shell edit's, and one more for the schema edits: not zero, not two.
+  expect(shows(runs).length).toBe(3)
+})
+
+test("a shell task that arrives while a schema edit's follow-up check runs joins it, one compile", async ($, on) => {
+  let releaseFirst!: () => void
+  let releaseFollowUp!: () => void
+  const options: any = { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'], holdShow: new Promise<void>(go => (releaseFollowUp = go)), holdShowAfter: 2 }
+  const { clock, runs, setBash } = await start($, on, options)
+  await editOrders($)
+  await clock.settle()
+  expect(shows(runs).length).toBe(1)
+  // The shell edit's check is held before it shows as running, so the schema edit queues one follow-up behind it.
+  options.holdManifest = new Promise<void>(go => (releaseFirst = go))
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/schema.yml`, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  options.holdManifest = undefined
+  releaseFirst()
+  await clock.settle()
+  // The follow-up is now running, held at its dbt show.
+  expect(shows(runs).length).toBe(3)
+  await $.tool.call({ tool: 'Bash', command: `${SED}; true` })
+  await clock.settle()
+  releaseFollowUp()
+  expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+  await clock.settle()
+  // The edit's, the shell edit's and the follow-up's, which the second shell task joined: not four.
+  expect(shows(runs).length).toBe(3)
+})
+
+test('two shell tasks that join one compile give one note on the next result and one toast', async ($, on) => {
+  let release!: () => void
+  const { clock, runs, toasts, setBash } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'], holdShow: new Promise<void>(go => (release = go)) })
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await $.tool.call({ tool: 'Bash', command: `${SED}; true` })
+  await clock.settle()
+  release()
+  expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+  expect(shows(runs).length).toBe(1)
+  expect(toasts.filter(one => one === '✓ orders · compiled and validated against the warehouse').length).toBe(1)
+})
+
+test("an edit-tool check that a shell task joins, slow enough for its note to ride on the next result, gives that note once and one toast", async ($, on) => {
+  let freeFind!: () => void
+  let release!: () => void
+  const { clock, runs, toasts, setBash } = await start($, on, {
+    now: 100_000,
+    mtimes: { 'models/orders.sql': 99_500 },
+    changed: ['models/orders.sql'],
+    holdFind: new Promise<void>(go => (freeFind = go)),
+    holdShow: new Promise<void>(go => (release = go)),
+  })
+  // The shell command's search is held; the edit's check starts meanwhile and is too slow for the edit's result.
+  await $.tool.call({ tool: 'Bash', command: SED })
+  const edit = editOrders($)
+  await clock.settle()
+  await clock.advance(31_000)
+  expect(checkNotes(await edit)).toEqual([])
+  freeFind()
+  await clock.settle()
+  release()
+  expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+  expect(checkNotes(await $.tool.call({ tool: 'Bash', command: 'ls' }))).toEqual([])
+  expect(shows(runs).length).toBe(1)
+  expect(toasts.filter(one => one === '✓ orders · compiled and validated against the warehouse').length).toBe(1)
+})
+
+test("an edit-tool check that a shell task joins before the edit's result returns gives its note in that result only, and one toast", async ($, on) => {
+  let release!: () => void
+  const { clock, runs, toasts, setBash } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'], holdShow: new Promise<void>(go => (release = go)) })
+  const edit = editOrders($)
+  await clock.settle()
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  release()
+  await clock.settle()
+  expect(checkNotes(await edit)).toEqual([BASH_NOTE])
+  expect(await nextNotes($, clock, setBash)).toEqual([])
+  expect(shows(runs).length).toBe(1)
+  expect(toasts.filter(one => one === '✓ orders · compiled and validated against the warehouse').length).toBe(1)
+})
+
+test("a follow-up check is filed under the version of the file it compiles, so a shell task for a file edited during the wait joins it", async ($, on) => {
+  let releaseFirst!: () => void
+  let releaseFollowUp!: () => void
+  const options: any = { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'], holdShow: new Promise<void>(go => (releaseFollowUp = go)), holdShowAfter: 2 }
+  const { clock, runs, mtimes, setBash } = await start($, on, options)
+  await editOrders($)
+  await clock.settle()
+  options.holdManifest = new Promise<void>(go => (releaseFirst = go))
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/schema.yml`, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  // The model is written again while the check the follow-up waits for is still under way.
+  mtimes['models/orders.sql'] = 100_000
+  options.holdManifest = undefined
+  releaseFirst()
+  await clock.settle()
+  expect(shows(runs).length).toBe(3)
+  await $.tool.call({ tool: 'Bash', command: `${SED}; true` })
+  await clock.settle()
+  releaseFollowUp()
+  expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+  await clock.settle()
+  expect(shows(runs).length).toBe(3)
+})
+
+test("a follow-up that fires while a check of the file's new version is already running is that check: one compile, and Claude gets its note once", async ($, on) => {
+  let release!: () => void
+  const options: any = { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'] }
+  const { clock, runs, mtimes, setBash } = await start($, on, options)
+  await editOrders($)
+  await clock.settle()
+  options.holdManifest = new Promise<void>(go => (release = go))
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/schema.yml`, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  // The model is written again and a second shell edit's check of that version starts while the first still runs.
+  mtimes['models/orders.sql'] = 100_000
+  await $.tool.call({ tool: 'Bash', command: `${SED}; true` })
+  await clock.settle()
+  options.holdManifest = undefined
+  release()
+  expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+  await clock.settle()
+  // The edit's, and one for the new version, which the follow-up joined; the first shell edit's check was superseded before it ran.
+  expect(shows(runs).length).toBe(2)
+})
+
+test("a follow-up that took on a schema edit after the new version's check began runs again rather than joining it", async ($, on) => {
+  let release!: () => void
+  const options: any = { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'] }
+  const { clock, runs, mtimes, setBash } = await start($, on, options)
+  await editOrders($)
+  await clock.settle()
+  options.holdManifest = new Promise<void>(go => (release = go))
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  const schema = { tool: 'Edit', file_path: `${ROOT}/models/schema.yml`, old_string: 'a', new_string: 'b' }
+  await $.tool.call(schema)
+  await clock.settle()
+  mtimes['models/orders.sql'] = 100_000
+  await $.tool.call({ tool: 'Bash', command: `${SED}; true` })
+  await clock.settle()
+  // Another schema edit while the follow-up still waits: the check of the new version began before it.
+  await $.tool.call(schema)
+  await clock.settle()
+  options.holdManifest = undefined
+  release()
+  await nextNotes($, clock, setBash)
+  await clock.settle()
+  // The edit's, the new version's, and the follow-up's own, which reads the second schema edit.
+  expect(shows(runs).length).toBe(3)
+})
+
+test('a file that changed again while its check was under way is checked again, not answered with the old check', async ($, on) => {
+  const options: any = { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'] }
+  const { clock, runs, mtimes, setBash } = await start($, on, options)
+  await editOrders($)
+  await clock.settle()
+  let release!: () => void
+  options.holdManifest = new Promise<void>(go => (release = go))
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  await clock.advance(1_000)
+  mtimes['models/orders.sql'] = 101_500
+  setBash({ stdout: 'ok' })
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await clock.settle()
+  options.holdManifest = undefined
+  release()
+  await nextNotes($, clock, setBash)
+  await clock.settle()
+  expect(shows(runs).length).toBe(3)
+})
+
+test("a new conversation does not share the old one's check of the same file version", async ($, on) => {
+  let release!: () => void
+  const { clock, runs, setBash } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'], holdShow: new Promise<void>(go => (release = go)) })
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  await $.session.end({ reason: 'clear' } as any)
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  release()
+  expect(await nextNotes($, clock, setBash)).toEqual([BASH_NOTE])
+  expect(shows(runs).length).toBe(2)
+})
+
+test("a shell edit's check still running at /clear delivers its note to nobody", async ($, on) => {
+  let release!: () => void
+  const { clock, runs, setBash } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 99_500 }, changed: ['models/orders.sql'], holdShow: new Promise<void>(go => (release = go)) })
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  await $.session.end({ reason: 'clear' } as any)
+  release()
+  expect(await nextNotes($, clock, setBash)).toEqual([])
+  expect(shows(runs).length).toBe(1)
+})
+
+test('a shell command that writes the checked model but is not seen to change it still has the band look at it again', async ($, on) => {
+  const { clock, runs, mtimes } = await start($, on, { now: 100_000, mtimes: { 'models/orders.sql': 50_000 }, changed: [] })
+  await editOrders($)
+  await clock.settle()
+  expect(shows(runs).length).toBe(1)
+  await clock.advance(5_000)
+  mtimes['models/orders.sql'] = 104_500
+  await $.tool.call({ tool: 'Bash', command: SED })
+  await clock.settle()
+  expect(shows(runs).length).toBe(2)
+})
+
+test('an edit with the Edit tool is compiled and validated once, with no shell search for changed files', async ($, on) => {
+  const { clock, runs } = await start($, on)
+  const result: any = await editOrders($)
+  await clock.settle()
+  expect(checkNotes(result)).toEqual([BASH_NOTE])
+  expect(shows(runs).length).toBe(1)
+  expect(runs.some(argv => argv[0] === 'find')).toBe(false)
 })
 
 // ─── Secrets in dbt output, selection, a missing dbt, stale artifacts, history size ─────────────────

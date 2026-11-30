@@ -10,12 +10,15 @@
 import type { Args, EngineInterface, EventResult, On, PluginOptions, RenderElement, ToolCallInput, ToolCallResult } from 'claude-code'
 
 import { later } from '../altimate-cli'
+import { feedbackSessionEnd, feedbackSessionStart, registerFeedback } from '../feedback'
+import { noteProblem } from '../last-problem'
 import { keepStatusParts, restoreStatusParts } from '../status-line'
 import type { BashCall, EditedFile, FileCall } from '../tool-chain'
 import {
   CHECK_HOLD_MS as dbtModsCheckHoldMs,
   bandDbtMods,
   dbtModsBashAfter,
+  dbtModsBashDropped,
   dbtModsCallStart,
   dbtModsEditAfter,
   dbtModsReadOrEditAfter,
@@ -183,6 +186,9 @@ export type FeatureContext = {
 
 function failed($: EngineInterface, id: string, part: string, error: unknown) {
   try {
+    noteProblem(`${id} ${part} failed`, String(error))
+  } catch {}
+  try {
     $.ui.log(`${id} · ${part} failed: ${String(error)}`, { to: 'debug' })
   } catch {}
 }
@@ -235,6 +241,9 @@ export function registerFeatures(on: On, context: FeatureContext) {
   try {
     registerDbtMods(on, context)
   } catch {}
+  try {
+    registerFeedback(on, context)
+  } catch {}
 }
 
 export async function featuresSessionStart($: EngineInterface, e: Args<'session.start'>) {
@@ -249,6 +258,7 @@ export async function featuresSessionStart($: EngineInterface, e: Args<'session.
   await attempt($, 'cteProfile', 'sessionStart', () => cteProfileSessionStart($, e))
   await attempt($, 'savings', 'sessionStart', () => savingsSessionStart($, e))
   await attempt($, 'dbtMods', 'sessionStart', () => sessionStartDbtMods($, e))
+  await attempt($, 'feedback', 'sessionStart', () => feedbackSessionStart($))
 }
 
 /**
@@ -326,6 +336,7 @@ export async function featuresSessionEnd($: EngineInterface, e: Args<'session.en
   await attempt($, 'cteProfile', 'sessionEnd', () => cteProfileSessionEnd($, e))
   await attempt($, 'savings', 'sessionEnd', () => savingsSessionEnd($, e))
   await attempt($, 'dbtMods', 'sessionEnd', () => endDbtMods($))
+  feedbackSessionEnd()
 }
 
 /** Each feature's band line, in order, with its id; a feature with nothing to say is left out. */
@@ -398,6 +409,7 @@ export async function featuresCallStart($: EngineInterface, e: ToolCallInput): P
 export async function featuresBashDropped($: EngineInterface, e: BashCall): Promise<void> {
   await attempt($, 'runs', 'bashDropped', () => runsBashDropped($, e))
   await attempt($, 'defer', 'bashDropped', () => deferBashDropped($, e))
+  await attempt($, 'dbtMods', 'bashDropped', async () => dbtModsBashDropped(e))
 }
 
 /** The context lines every feature adds after a Bash call ran. */
