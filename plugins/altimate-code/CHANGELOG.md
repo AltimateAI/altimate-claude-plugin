@@ -4,6 +4,9 @@ All notable changes to this plugin will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- A skill or knowledge request a reviewer sends back for changes now toasts as `Changes requested on your skill "naming" by <reviewer> — <comment>.` with how to send it again (`altimate-code skill publish naming`, or the workspace's Knowledge tab for a knowledge base), instead of "is now changes_requested". `/altimate-code:rules` lists it as "changes requested", with the comment and the same resend steps.
+
 ## [1.8.4] — 2026-11-26
 
 ### Changed
