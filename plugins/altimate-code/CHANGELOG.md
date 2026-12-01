@@ -6,6 +6,7 @@ All notable changes to this plugin will be documented in this file.
 
 ### Fixed
 - On a manifest from `dbt parse`, which has no compiled SQL, the plugin says why column lineage and reach are missing, and what to run. The lineage pane says "no compiled SQL for <model> in this manifest (`dbt parse` writes none), so its column lineage is unknown: run `dbt compile`, then press r (a compile Claude runs reloads the pane by itself)", in place of altimate-code's "No compiled SQL found — run `dbt compile` first", and its column box says "not traced (no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`)". The task band, the per-edit note and `/lineage-report` say "N downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)". Claude's note on an edit of a model with no compiled SQL and no column to trace adds "column reach unknown: the manifest has no compiled SQL for <model> (`dbt parse` writes none); `dbt compile` traces it", so Claude can offer the compile. The report's upstream section gives the missing compiled SQL as the reason, not "a constant, say".
+- A skill or knowledge request a reviewer sends back for changes now toasts as `Changes requested on your skill "naming" by <reviewer> — <comment>.` with how to send it again (`altimate-code skill publish naming`, or the workspace's Knowledge tab for a knowledge base), instead of "is now changes_requested". `/altimate-code:rules` lists it as "changes requested", with the comment and the same resend steps.
 
 ## [1.8.4] — 2026-11-26
 

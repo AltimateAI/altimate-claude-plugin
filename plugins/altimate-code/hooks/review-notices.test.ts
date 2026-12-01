@@ -62,6 +62,26 @@ test('a decision reads as what happened to the person\'s own item', () => {
   )
 })
 
+test('a request sent back for changes says what the reviewer asked and how to send it again', () => {
+  expect(decisionText(decision({ status: 'changes_requested', reason: 'Also cover mart models' }))).toBe(
+    '◆ altimate · Changes requested on your skill "deploy" by Olive — Also cover mart models. ' +
+      'Change the skill, then send it again with `altimate-code skill publish deploy` (or from your IDE).',
+  )
+  expect(decisionText(decision({ kind: 'knowledge', status: 'changes_requested', reviewer: undefined }))).toBe(
+    '◆ altimate · Changes requested on your knowledge base "deploy". ' +
+      "Change the knowledge base, then send it again from the workspace's Knowledge tab.",
+  )
+  // A reason that already ends a sentence gets no second full stop.
+  expect(decisionText(decision({ status: 'changes_requested', reason: 'Why?' }))).toContain('— Why? Change the skill')
+})
+
+test('the resend command quotes a name that is not a plain slug, and keeps it whole', () => {
+  const long = `team naming ${'x'.repeat(100)}`
+  const text = decisionText(decision({ status: 'changes_requested', name: long }))
+  expect(text).toContain(`\`altimate-code skill publish "${long}"\``)
+  expect(text).toContain(`"${long.slice(0, MAX_NAME - 1)}…"`)
+})
+
 test('several decisions are one toast: the newest, and how many more', () => {
   const many = Array.from({ length: 5 }, (_, i) => decision({ public_id: `c-${i}`, name: `s${i}` }))
   expect(toastFor(many)).toBe(
