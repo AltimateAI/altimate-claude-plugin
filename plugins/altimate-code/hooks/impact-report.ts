@@ -306,7 +306,7 @@ export function unknownReach(answer: ColumnAnswer | null): string | null {
     return `not traced: ${count(unseen.length, 'downstream model')} may read it without naming it (${how})`
   }
   const missing = (answer.unresolved ?? []).filter(one => /no compiled sql/i.test(String(one?.reason ?? ''))).length
-  if (missing > 0 && missing >= unread) return `not traced: ${count(missing, 'downstream model')} ${missing === 1 ? 'has' : 'have'} no compiled SQL (run \`dbt compile\`)`
+  if (missing > 0 && missing >= unread) return `not traced: ${count(missing, 'downstream model')} ${missing === 1 ? 'has' : 'have'} no compiled SQL (\`dbt parse\` writes none; run \`dbt compile\`)`
   if (missing > 0) return `not traced: ${count(unread, 'downstream model')} could not be read (${missing} with no compiled SQL: run \`dbt compile\`)`
   const why = (answer.unresolved ?? []).map(one => String(one?.reason ?? '')).find(Boolean)
   return `not traced: ${count(unread, 'downstream model')} could not be read${why ? ` (${why})` : ''}`
@@ -626,6 +626,12 @@ export function upstreamWords(model: string, column: string, up: ColumnAnswer | 
   // The ancestors the traced edges don't reach may still be a source: nothing is reported as not one.
   const maybe = Array.isArray(up.may_carry) ? up.may_carry.length : 0
   const others: Words[] = maybe ? [[`${maybe} more ${maybe === 1 ? 'model' : 'models'} upstream may also be a source: the value wasn't traced from ${maybe === 1 ? 'it' : 'them'}, and nothing rules ${maybe === 1 ? 'it' : 'them'} out. \u201cWhere else it may come from\u201d below says why.`]] : []
+  // On a manifest from `dbt parse` the model itself is unread: no compiled SQL, which is the reason, not a constant.
+  // Only the model's own entry counts (the node of its hop-0 column, not a name): an unread ancestor doesn't explain
+  // an untraced column of a compiled model.
+  const self = up.columns.find(one => one.hop === 0)?.model
+  const uncompiled = read.length === 0 && self !== undefined && (up.unresolved ?? []).some(one => one?.model === self && /no compiled sql/i.test(String(one?.reason ?? '')))
+  if (uncompiled) return [[{ code: column }, ' in ', { code: model }, " can't be traced upstream: the manifest has no compiled SQL for ", { code: model }, ' (', { code: 'dbt parse' }, ' writes none). Run ', { code: 'dbt compile' }, ', then open the report again.'], ...others]
   if (read.length === 0) return [[{ code: column }, ' in ', { code: model }, " reads no column the trace could follow: a constant, say, or SQL the engine couldn't read."], ...others]
   const direct = read.filter(one => one.hop === 1)
   const made = DERIVED[focusHow(up)?.glyph ?? ''] ?? 'made from'

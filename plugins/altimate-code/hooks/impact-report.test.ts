@@ -281,6 +281,23 @@ describe('a column looked up by name', () => {
     ])
   })
 
+  test('on a manifest from `dbt parse` gives the missing compiled SQL as the reason, not a constant', () => {
+    // altimate-code 0.12.12 on a parse manifest: the model itself is unread, and nothing upstream is traced.
+    const parsed = { ...UP, columns: [UP.columns[0]!], edges: [], unresolved: [{ model: 0, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }] } as ColumnAnswer
+    expect(plain(upstreamWords('fct_orders', 'revenue', parsed))).toEqual([
+      "`revenue` in `fct_orders` can't be traced upstream: the manifest has no compiled SQL for `fct_orders` (`dbt parse` writes none). Run `dbt compile`, then open the report again.",
+    ])
+    // Unread for another reason: the compiled-manifest wording stands.
+    const unparsed = { ...parsed, unresolved: [{ model: 0, reason: 'the SQL could not be parsed', code: 'unresolved' }] } as ColumnAnswer
+    expect(plain(upstreamWords('fct_orders', 'revenue', unparsed))[0]).toBe("`revenue` in `fct_orders` reads no column the trace could follow: a constant, say, or SQL the engine couldn't read.")
+    // Only an ancestor has no compiled SQL: the model's own wording stands.
+    const ancestor = { ...parsed, unresolved: [{ model: 1, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }] } as ColumnAnswer
+    expect(plain(upstreamWords('fct_orders', 'revenue', ancestor))[0]).toBe("`revenue` in `fct_orders` reads no column the trace could follow: a constant, say, or SQL the engine couldn't read.")
+    // An unread ancestor of the same name in another package is still an ancestor.
+    const namesake = { ...ancestor, nodes: [UP.nodes[0]!, { id: 'model.other_pkg.fct_orders', name: 'fct_orders' }, UP.nodes[2]!] } as ColumnAnswer
+    expect(plain(upstreamWords('fct_orders', 'revenue', namesake))[0]).toBe("`revenue` in `fct_orders` reads no column the trace could follow: a constant, say, or SQL the engine couldn't read.")
+  })
+
   test('says where its value goes without talk of a change or a contract', () => {
     const words = plain(impactWords('fct_orders', 'revenue', TRACE, true))
     expect(words[0]).toBe(
@@ -568,6 +585,9 @@ test('models read in full that the value was not traced to keep the reach at 0 w
   // Unread for mixed reasons: every unread model is counted, the ones without compiled SQL named.
   const mixed = { ...notTraced, unresolved: [{ model: 1, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }, { model: 2, reason: 'the SQL could not be parsed', code: 'unresolved' }] } as any
   expect(unknownReach(mixed)).toBe('not traced: 2 downstream models could not be read (1 with no compiled SQL: run `dbt compile`)')
+  // Every unread model without compiled SQL (a `dbt parse` manifest): what is missing, why, and the command.
+  const parsed = { ...notTraced, unresolved: [{ model: 1, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }, { model: 2, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }] } as any
+  expect(unknownReach(parsed)).toBe('not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
   // A model read only in part may carry it for certain reasons the check could not see: the reach is unknown too.
   const partly = { ...notTraced, may_carry: [{ id: 'model.p.b', name: 'b', reason: 'read_in_part' }] } as any
   expect(unknownReach(partly)).toBe('not traced: 1 downstream model could not be read')

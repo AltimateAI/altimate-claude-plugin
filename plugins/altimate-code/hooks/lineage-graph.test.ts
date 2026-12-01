@@ -460,3 +460,17 @@ test('a column typed in another case counts the tests on that column', () => {
   const quoted = buildGraph({ nodes: { [m]: { resource_type: 'model', name: 'orders' }, 'test.shop.nn': { resource_type: 'test', name: 'nn', column_name: '"Revenue"', attached_node: m, depends_on: { nodes: [m] } } } })
   expect(testsOnColumn(quoted, m, 'revenue')).toBe(1)
 })
+
+test('a model with raw_code and no compiled_code (a `dbt parse` manifest) is marked uncompiled; a compiled one, a source and a test are not', () => {
+  const graph = buildGraph({
+    nodes: {
+      'model.shop.parsed': { resource_type: 'model', name: 'parsed', raw_code: 'select 1' },
+      'model.shop.compiled': { resource_type: 'model', name: 'compiled', raw_code: 'select 1', compiled_code: 'select 1' },
+      'model.shop.old': { resource_type: 'model', name: 'old', raw_code: 'select 1', compiled_sql: 'select 1' },
+      'test.shop.nn': { resource_type: 'test', name: 'nn', raw_code: 'select 1' },
+    },
+    sources: { 'source.shop.raw.orders': { resource_type: 'source', name: 'orders' } },
+  })
+  expect(graph.nodes['model.shop.parsed']!.uncompiled).toBe(true)
+  for (const id of ['model.shop.compiled', 'model.shop.old', 'test.shop.nn', 'source.shop.raw.orders']) expect(graph.nodes[id]!.uncompiled).toBeUndefined()
+})

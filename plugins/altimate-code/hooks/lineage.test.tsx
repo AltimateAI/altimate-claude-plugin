@@ -811,9 +811,61 @@ test('an edit whose readers have no compiled SQL never notes that it reaches 0, 
   const result: any = await $.tool.call({ tool: 'Edit', file_path: FILE, old_string: 'x as revenue', new_string: 'y as revenue' })
   await clock.settle()
   const note = result.context?.[0] as string
-  expect(note).toContain('- revenue: not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
+  expect(note).toContain('- revenue: not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
   expect(note).not.toMatch(/reaches 0/)
-  expect(notes[0]).toBe('◆ impact-first · fct_orders.revenue not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
+  expect(notes[0]).toBe('◆ impact-first · fct_orders.revenue not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
+})
+
+// A manifest from `dbt parse`: every model has its raw_code and none its compiled_code.
+const PARSE_MANIFEST = {
+  ...MANIFEST,
+  nodes: Object.fromEntries(Object.entries(MANIFEST.nodes).map(([id, node]) => [id, (node as any).resource_type === 'model' ? { ...node, raw_code: 'select 1' } : node])),
+}
+
+test('an edit of a model a parse manifest has no compiled SQL for tells Claude its column reach is unknown and that dbt compile traces it', async ($, on) => {
+  const { clock } = await start($, on, { manifest: PARSE_MANIFEST })
+  // An edit naming no column the model is known to have: nothing to trace, as on jaffle_shop's stg_payments.amount.
+  const result: any = await $.tool.call({ tool: 'Edit', file_path: FILE, old_string: 'where 1 = 1', new_string: 'where 2 = 2' })
+  await clock.settle()
+  const note = result.context?.[0] as string
+  expect(note).toContain('- fct_orders feeds 6 downstream models')
+  expect(note).toContain('- column reach unknown: the manifest has no compiled SQL for fct_orders (`dbt parse` writes none); `dbt compile` traces it')
+})
+
+test('an edit of a compiled model with no column to trace says nothing of compiled SQL', async ($, on) => {
+  const compiled = { ...PARSE_MANIFEST, nodes: { ...PARSE_MANIFEST.nodes, 'model.shop.fct_orders': { ...PARSE_MANIFEST.nodes['model.shop.fct_orders'], compiled_code: 'select 1' } } }
+  const { clock } = await start($, on, { manifest: compiled })
+  const result: any = await $.tool.call({ tool: 'Edit', file_path: FILE, old_string: 'where 1 = 1', new_string: 'where 2 = 2' })
+  await clock.settle()
+  const note = result.context?.[0] as string
+  expect(note).toContain('- fct_orders feeds 6 downstream models')
+  expect(note).not.toMatch(/compiled SQL/)
+})
+
+test('on a parse manifest the pane says what is missing, why, the command and how the pane catches up', async ($, on) => {
+  // altimate-code's dbt_lineage on a model with no compiled SQL.
+  const lineageText = JSON.stringify({ ...LINEAGE, confidence: 'low', confidence_factors: ['No compiled SQL found — run `dbt compile` first'], columns: {}, edges: [], report: 'Model: fct_orders' })
+  const untraced = { ...REACH, column_reach: { ...REACH.column_reach, models: [], exposures: [], untraced: [{ name: 'mart_cohort_ltv', reason: 'No compiled SQL found — run `dbt compile` first' }], uncertain: [] } }
+  const { clock } = await start($, on, { manifest: PARSE_MANIFEST, lineageText, reach: untraced })
+  await $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: '⚠ no compiled SQL for fct_orders in this manifest (`dbt parse` writes none), so its column lineage is unknown: run `dbt compile`, then press r (a compile Claude runs reloads the pane by itself)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /No compiled SQL found/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: "1 not traced (no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`): mart_cohort_ltv" })).toBeDefined()
+  await ui.unmount()
+})
+
+test("another note from dbt_lineage is shown as altimate-code gave it", async ($, on) => {
+  const lineageText = JSON.stringify({ ...LINEAGE, confidence: 'low', confidence_factors: ['ephemeral parent int_orders expanded'], report: 'Model: fct_orders' })
+  const { clock } = await start($, on, { lineageText })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: '⚠ ephemeral parent int_orders expanded' })).toBeDefined()
+  await ui.unmount()
 })
 
 test('an edit whose answer never reaches the column is unchecked, never a reach of 0', async ($, on) => {

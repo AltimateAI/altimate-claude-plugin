@@ -985,16 +985,27 @@ const PARSE_ONLY_ANSWER = {
   "next": null
 }
 
+// Upstream on the same manifest for the edited column, as altimate-code 0.12.12 answers it: the model itself unread, for want of its compiled SQL.
+const PARSE_ONLY_UP = {
+  ...PARSE_ONLY_ANSWER,
+  focus: { model: 'model.shop.fct_orders', column: 'revenue' },
+  direction: 'upstream',
+  nodes: [{ ...PARSE_ONLY_ANSWER.nodes[0], id: 'model.shop.fct_orders', name: 'fct_orders' }],
+  columns: [{ model: 0, column: 'revenue', hop: 0, end: false, how: null, how_from: null }],
+  unresolved: [{ model: 0, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved', downstream: 1 }],
+  may_carry: [],
+}
+
 test('a column whose downstream models have no compiled SQL is not shown as reaching 0: the band, the log and the report say it is not traced', async ($, on) => {
-  const { turn, logs, writes, clock } = await start($, on, { impact: args => (args.column ? { column_answer: PARSE_ONLY_ANSWER } : {}) })
+  const { turn, logs, writes, clock } = await start($, on, { impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
   await turn('t1', async () => {
     await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
   })
   const line = logs.find(one => one.startsWith('◆ Lineage after this task'))!
   expect(line).not.toMatch(/reaches 0/)
-  expect(line).toContain('revenue  not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
+  expect(line).toContain('revenue  not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: '  revenue  not traced: 2 downstream models have no compiled SQL (run `dbt compile`)' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '  revenue  not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: '  revenue  reaches 0 columns in 0 models (0 end columns) · 2 more may change' })).toBeUndefined()
   await band.press({ key: 'lineage-report-open' })
   await clock.settle()
@@ -1003,7 +1014,11 @@ test('a column whose downstream models have no compiled SQL is not shown as reac
   expect(JSON.stringify(report.focuses[0].impact)).toContain('The reach of')
   expect(JSON.stringify(report.focuses[0].impact)).toContain('no compiled SQL')
   // The downstream section carries the reason, so the page never says no model carries the value.
-  expect(report.focuses[0].down).toEqual({ hops: [], truncated: false, error: 'The reach is unknown: 2 downstream models have no compiled SQL (run `dbt compile`).' })
+  expect(report.focuses[0].down).toEqual({ hops: [], truncated: false, error: 'The reach is unknown: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`).' })
+  // Upstream gives the missing compiled SQL as the reason, never "a constant".
+  const upstream = JSON.stringify(report.focuses[0].upstream)
+  expect(upstream).toContain(`can't be traced upstream: the manifest has no compiled SQL for ",{"code":"fct_orders"}`)
+  expect(upstream).not.toContain('a constant')
   await band.unmount()
 })
 
