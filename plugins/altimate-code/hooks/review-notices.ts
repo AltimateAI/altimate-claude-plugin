@@ -42,6 +42,16 @@ export const MAX_NAME = 80
 export const MAX_REVIEWER = 60
 export const MAX_REASON = 160
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`)
+/** A skill name as a shell argument: quoted unless it is a plain slug. */
+const shellArg = (name: string) => (/^[A-Za-z0-9._-]+$/.test(name) ? name : JSON.stringify(name))
+
+/** How the author sends a request sent back for changes again, worded as altimate-code's TUI and CLI word it. The
+ * command takes the full name: a cut one would publish nothing. */
+function resendHint(kind: ReviewDecision['kind'], name: string): string {
+  if (kind === 'knowledge') return "Change the knowledge base, then send it again from the workspace's Knowledge tab."
+  return `Change the skill, then send it again with \`altimate-code skill publish ${shellArg(name)}\` (or from your IDE).`
+}
 
 /** One toast's text for a decision. Server text was made printable by altimate-code; long text is cut. */
 export function decisionText(d: ReviewDecision): string {
@@ -52,6 +62,10 @@ export function decisionText(d: ReviewDecision): string {
   if (d.status === 'active') return `◆ altimate · Your ${what} "${name}" was approved${by}. It now reaches the workspace.`
   if (d.status === 'rejected') return `◆ altimate · Your ${what} "${name}" was rejected${by}${why}`
   if (d.status === 'retired') return `◆ altimate · Your ${what} "${name}" was removed from the workspace${by}${why}`
+  if (d.status === 'changes_requested') {
+    const said = `◆ altimate · Changes requested on your ${what} "${name}"${by}${why}`
+    return `${sentence(said)} ${resendHint(d.kind, d.name)}`
+  }
   return `◆ altimate · Your ${what} "${name}" is now ${clip(d.status, 20)}${by}${why}`
 }
 
