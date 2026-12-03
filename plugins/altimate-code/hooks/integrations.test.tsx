@@ -783,8 +783,8 @@ test("a status line that cannot be drawn is logged and does not stop the rest of
 const BAND_PROPS = { plugin: 'altimate-code', component: 'AbovePrompt', props: { hasSurvey: false } } as const
 
 /** A session whose CLI finds the given providers, with the plugin store kept in `kept` across sessions. */
-async function offerSession($: any, on: any, providers: unknown[], kept: Map<string, unknown>, storeFails = false, workspace: Record<string, unknown> = { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }) {
-  const clock = mock.clock(on)
+async function offerSession($: any, on: any, providers: unknown[], kept: Map<string, unknown>, storeFails = false, workspace: Record<string, unknown> = { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, now?: number) {
+  const clock = now === undefined ? mock.clock(on) : mock.clock(on, { now })
   on('command.register', () => ({ value: { command: 'integrations' } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('store.get', (_: unknown, e: { key: string }) => ({ value: kept.get(e.key) }))
@@ -1070,8 +1070,9 @@ test('desktop: Needs attention, Connected and Available sections with their coun
   expect(await pane.find({ key: 'jira-off' })).toMatchObject({ props: { label: 'Disconnect', plain: true } })
   expect(await pane.find({ key: 'linear-use' })).toMatchObject({ props: { label: 'Connect', variant: 'primary' } })
   expect(await pane.find({ key: 'linear-local' })).toMatchObject({ props: { label: 'Keep on this machine', variant: 'secondary' } })
-  expect(await texts(pane, /^your environment · Shared with acme$/)).toBe(true)
-  expect(await texts(pane, /^your environment$/)).toBe(false)
+  expect(await texts(pane, /^from your environment · Shared with acme$/)).toBe(true)
+  expect(await texts(pane, /^from your environment$/)).toBe(false)
+  expect(await texts(pane, /GITHUB_TOKEN|JIRA_API_TOKEN|via /)).toBe(false)
   await pane.unmount()
 })
 
@@ -1290,7 +1291,8 @@ test('desktop: a connection is never shared with a tenant while signed out', asy
   await out.start()
   const signedOut = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await texts(signedOut, /Shared with acme/)).toBe(false)
-  expect(await texts(signedOut, /Shared with your workspace$/)).toBe(true)
+  expect(await texts(signedOut, /Saved on this machine$/)).toBe(true)
+  expect(await texts(signedOut, /Shared with/)).toBe(false)
   expect(await texts(signedOut, /^Sign in to share these connections with your team\.$/)).toBe(true)
   expect(await texts(signedOut, /Link it so/)).toBe(false)
   await signedOut.unmount()
@@ -1303,5 +1305,33 @@ test('desktop: a connection is never shared with an unnamed tenant', async ($, o
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await texts(pane, /Shared with your workspace$/)).toBe(true)
   expect(await texts(pane, /Shared with $/)).toBe(false)
+  await pane.unmount()
+})
+
+test('desktop: a synced connection reads saved on this machine while the workspace is not linked', async ($, on) => {
+  const synced = [provider('github', 'GitHub', 'connected', { sync: 'synced', source: { kind: 'cli', label: 'gh' } })]
+  const unlinked = await offerSession($, on, synced, new Map(), false, { name: 'acme', tenant: 'acme', linked: false, signedIn: true })
+  await unlinked.start()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await texts(pane, /^from gh · Saved on this machine$/)).toBe(true)
+  expect(await texts(pane, /Shared with|synced to workspace/)).toBe(false)
+  await pane.unmount()
+})
+
+test('terminal: an expiry shows only when expired or within 30 days, and the source is not a variable name', async ($, on) => {
+  const now = Date.parse('2026-12-03T00:00:00Z')
+  const at = (days: number) => new Date(now + days * 86_400_000 - 3_600_000).toISOString()
+  const rows = [
+    provider('github', 'GitHub', 'connected', { sync: 'synced', expiresAt: at(90), source: { kind: 'env', label: 'GITHUB_TOKEN' } }),
+    provider('jira', 'Jira', 'connected', { sync: 'synced', expiresAt: at(12) }),
+  ]
+  const session = await offerSession($, on, rows, new Map(), false, { name: 'acme', tenant: 'acme', linked: false, signedIn: true }, now)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await session.clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await texts(pane, /expires in 12d/)).toBe(true)
+  expect(await texts(pane, /expires in (89|90)d/)).toBe(false)
+  expect(await texts(pane, /from your environment · saved on this machine/)).toBe(true)
+  expect(await texts(pane, /GITHUB_TOKEN|synced to workspace/)).toBe(false)
   await pane.unmount()
 })

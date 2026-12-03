@@ -552,7 +552,8 @@ function expiryText(one: Provider, now: number): string | null {
   if (!one.expiresAt) return null
   const when = span(one.expiresAt, now)
   if (!when) return null
-  return one.state === 'expired' ? (Date.parse(one.expiresAt) > now ? 'Expired · update now' : `Expired · ${when} ago`) : `expires in ${when}`
+  if (one.state === 'expired') return Date.parse(one.expiresAt) > now ? 'Expired · update now' : `Expired · ${when} ago`
+  return Date.parse(one.expiresAt) - now > 30 * 24 * 3_600_000 ? null : `expires in ${when}`
 }
 
 function firstLine(text: string): string | null {
@@ -861,8 +862,8 @@ export const register: Register = (on, options) => {
             </Text>
             <Text dimColor>
               {'  '}
-              {one.source ? `via ${one.source.label}` : one.state === 'connected' ? 'connected' : 'not found on this machine'}
-              {one.state === 'connected' ? ` · ${SYNC_LABEL[one.sync]}` : ''}
+              {one.source ? sourceFrom(one.source) : one.state === 'connected' ? 'connected' : 'not found on this machine'}
+              {one.state === 'connected' ? ` · ${one.sync === 'synced' && (signedOut || current.workspace.linked === false) ? 'saved on this machine' : SYNC_LABEL[one.sync]}` : ''}
             </Text>
             {one.state === 'rejected' && <Text color="warning">{'  '}⚠ Token rejected · Update</Text>}
             {expiryText(one, now) && (
@@ -1054,6 +1055,16 @@ function sourceText(source: { kind: string; label: string } | null | undefined):
   return 'Altimate sign-in'
 }
 
+/** "from your environment", "from gh": the source as a short phrase; the raw variable name stays in Details. */
+function sourceFrom(source: { kind: string; label: string } | null | undefined): string {
+  if (!source) return ''
+  if (source.kind === 'cli') {
+    const tool = source.label.replace(/\s*CLI$/i, '').trim()
+    return `from ${/^(gh|github)$/i.test(tool) ? 'gh' : tool}`
+  }
+  return `from ${sourceText(source)}`
+}
+
 /** The offer band's sentence on an app: the source in words, never a variable name. */
 function foundOfferText(found: Provider[]): string {
   const sources = (one: Provider) => sourceText(one.found?.source ?? one.source)
@@ -1082,7 +1093,8 @@ function expiryNote(one: Provider, now: number): { text: string; tone: 'warning'
 }
 
 /** The sharing of one connection, in the words the header uses for the workspace. */
-function sharingText(one: Provider, tenant: string): string {
+function sharingText(one: Provider, tenant: string, linked: boolean): string {
+  if (!linked && one.sync === 'synced') return 'Saved on this machine'
   switch (one.sync) {
     case 'synced':
       return tenant.trim() ? `Shared with ${tenant}` : 'Shared with your workspace'
@@ -1237,8 +1249,8 @@ function desktopPane($: EngineInterface, state: DesktopState) {
     const busyHere = running?.provider === one.id
     const buttons = busyHere ? [] : rowActions($, one, signedOut, kind)
     const withDetails = detailLines(one).length > 0 && !(kind === 'available' && one.state === 'connected') && !busyHere
-    const sharing = kind === 'available' ? '' : kind === 'attention' && !expiry ? 'Credentials stopped working' : kind === 'attention' ? '' : sharingText(one, signedOut ? '' : tenant)
-    const sub = [source ? (kind === 'available' ? `Found in ${sourceText(source)}` : sourceText(source)) : kind === 'available' ? 'Not set up on this machine' : '', sharing].filter(Boolean).join(' · ')
+    const sharing = kind === 'available' ? '' : kind === 'attention' && !expiry ? 'Credentials stopped working' : kind === 'attention' ? '' : sharingText(one, signedOut ? '' : tenant, linked)
+    const sub = [source ? (kind === 'available' ? `Found in ${sourceText(source)}` : sourceFrom(source)) : kind === 'available' ? 'Not set up on this machine' : '', sharing].filter(Boolean).join(' · ')
     return (
       <Box key={`row-${kind}-${one.id}`} flexDirection="row" justifyContent="space-between" alignItems="center" columnGap={2} flexWrap="wrap">
         <Box flexDirection="column">
