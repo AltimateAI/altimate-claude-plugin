@@ -1291,7 +1291,7 @@ test('desktop: a connection is never shared with a tenant while signed out', asy
   await out.start()
   const signedOut = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await texts(signedOut, /Shared with acme/)).toBe(false)
-  expect(await texts(signedOut, /Saved on this machine$/)).toBe(true)
+  expect(await texts(signedOut, /Saved in your account$/)).toBe(true)
   expect(await texts(signedOut, /Shared with/)).toBe(false)
   expect(await texts(signedOut, /^Sign in to share these connections with your team\.$/)).toBe(true)
   expect(await texts(signedOut, /Link it so/)).toBe(false)
@@ -1308,12 +1308,12 @@ test('desktop: a connection is never shared with an unnamed tenant', async ($, o
   await pane.unmount()
 })
 
-test('desktop: a synced connection reads saved on this machine while the workspace is not linked', async ($, on) => {
+test('desktop: a synced connection reads saved in your account, not on this machine, while the workspace is not linked', async ($, on) => {
   const synced = [provider('github', 'GitHub', 'connected', { sync: 'synced', source: { kind: 'cli', label: 'gh' } })]
   const unlinked = await offerSession($, on, synced, new Map(), false, { name: 'acme', tenant: 'acme', linked: false, signedIn: true })
   await unlinked.start()
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await texts(pane, /^from gh · Saved on this machine$/)).toBe(true)
+  expect(await texts(pane, /^from gh · Saved in your account$/)).toBe(true)
   expect(await texts(pane, /Shared with|synced to workspace/)).toBe(false)
   await pane.unmount()
 })
@@ -1331,7 +1331,28 @@ test('terminal: an expiry shows only when expired or within 30 days, and the sou
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await texts(pane, /expires in 12d/)).toBe(true)
   expect(await texts(pane, /expires in (89|90)d/)).toBe(false)
-  expect(await texts(pane, /from your environment · saved on this machine/)).toBe(true)
+  expect(await texts(pane, /from your environment · saved in your account/)).toBe(true)
   expect(await texts(pane, /GITHUB_TOKEN|synced to workspace/)).toBe(false)
+  await pane.unmount()
+})
+
+test('desktop: a credential expiring in 29 days and 12 hours shows its expiry, one past 30 days does not', async ($, on) => {
+  const now = Date.parse('2026-12-03T00:00:00Z')
+  const clock = mock.clock(on, { now })
+  on('command.register', () => ({ value: { command: 'integrations' } }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('store.get', () => ({ value: undefined }))
+  const edge = new Date(now + 29.5 * 86_400_000).toISOString()
+  const beyond = new Date(now + 30.5 * 86_400_000).toISOString()
+  const providers = [
+    provider('github', 'GitHub', 'connected', { sync: 'synced', expiresAt: edge }),
+    provider('jira', 'Jira', 'connected', { sync: 'synced', expiresAt: beyond }),
+  ]
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers }), stderr: '' } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await texts(pane, /Expires in 30 days/)).toBe(true)
+  expect(await texts(pane, /Expires in 31 days/)).toBe(false)
   await pane.unmount()
 })

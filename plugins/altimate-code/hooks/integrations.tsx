@@ -863,7 +863,7 @@ export const register: Register = (on, options) => {
             <Text dimColor>
               {'  '}
               {one.source ? sourceFrom(one.source) : one.state === 'connected' ? 'connected' : 'not found on this machine'}
-              {one.state === 'connected' ? ` · ${one.sync === 'synced' && (signedOut || current.workspace.linked === false) ? 'saved on this machine' : SYNC_LABEL[one.sync]}` : ''}
+              {one.state === 'connected' ? ` · ${one.sync === 'synced' && (signedOut || current.workspace.linked === false) ? 'saved in your account' : SYNC_LABEL[one.sync]}` : ''}
             </Text>
             {one.state === 'rejected' && <Text color="warning">{'  '}⚠ Token rejected · Update</Text>}
             {expiryText(one, now) && (
@@ -1087,14 +1087,14 @@ function expiryNote(one: Provider, now: number): { text: string; tone: 'warning'
     const days = Math.floor(Math.max(0, -left) / DAY_MS)
     return { text: days < 1 ? 'Expired today' : `Expired ${days} ${days === 1 ? 'day' : 'days'} ago`, tone: 'error' }
   }
+  if (left > 30 * DAY_MS) return null
   const days = Math.ceil(left / DAY_MS)
-  if (days >= 30) return null
   return { text: days <= 1 ? 'Expires today' : `Expires in ${days} days`, tone: 'warning' }
 }
 
 /** The sharing of one connection, in the words the header uses for the workspace. */
 function sharingText(one: Provider, tenant: string, linked: boolean): string {
-  if (!linked && one.sync === 'synced') return 'Saved on this machine'
+  if (!linked && one.sync === 'synced') return 'Saved in your account'
   switch (one.sync) {
     case 'synced':
       return tenant.trim() ? `Shared with ${tenant}` : 'Shared with your workspace'
