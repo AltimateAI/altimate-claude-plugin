@@ -663,6 +663,8 @@ declare module 'claude-code' {
       busy: Busy | null
       message: string | null
       isBandHidden: boolean
+      /** Offers the person dismissed, by provider: the state, source and account each was found in. */
+      dismissed: Record<string, string>
       expanded: Expanded | null
       form: Form | null
       /** Shown inside the open form: the provider's refusal or the fields still missing. */
