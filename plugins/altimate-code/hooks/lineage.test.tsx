@@ -5,6 +5,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { commandDir } from './bash-edits'
+import { isApp } from './desktop-kit'
 import { buildGraph, subgraph } from './lineage-graph'
 import { MANIFEST } from './lineage-graph.test'
 import { nothingToReport } from './inert-features'
@@ -3044,18 +3045,21 @@ test('desktop: the pane draws the graph once, as the Svg, and no text rows', asy
   await terminal.unmount()
 })
 
-test('desktop: v switches the Svg for the list that reaches every node, and back; u and d are not offered beside the Svg', async ($, on) => {
+test('desktop: the View select switches the Svg for the list that reaches every node, and back; no key hints beside it', async ($, on) => {
   const { clock } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
-  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await desktop.find({ key: 'lineage-up' })).toBeUndefined()
-  expect(await desktop.find({ key: 'lineage-down' })).toBeUndefined()
-  await desktop.press({ key: 'lineage-view' })
+  const desktop: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const select = await desktop.find({ key: 'lineage-view' })
+  expect(select?.type).toBe('Select')
+  expect(select.props).toMatchObject({ label: 'View', value: 'graph', options: [{ value: 'graph', label: 'Graph' }, { value: 'list', label: 'List' }] })
+  expect(await desktop.find({ key: 'lineage-column' })).toBeUndefined()
+  await desktop.select({ key: 'lineage-view', value: 'list' })
   await clock.settle()
   expect(await desktop.findAll({ type: 'Svg' })).toHaveLength(0)
-  expect(await desktop.find({ key: 'lineage-up' })).toBeDefined()
-  await desktop.press({ key: 'lineage-view' })
+  expect((await desktop.find({ key: 'lineage-view' })).props.value).toBe('list')
+  expect(await desktop.find({ type: 'Text', text: /^Upstream/ })).toBeDefined()
+  await desktop.select({ key: 'lineage-view', value: 'graph' })
   await clock.settle()
   expect(await desktop.findAll({ type: 'Svg' })).toHaveLength(1)
   await desktop.unmount()
@@ -3078,16 +3082,16 @@ test('desktop: the list view is plain node rows by direction, with no drawn boxe
   const { clock } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
-  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const desktop: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await desktop.find({ key: 'lineage-size-max' })).toBeUndefined()
-  await desktop.press({ key: 'lineage-view' })
+  await desktop.select({ key: 'lineage-view', value: 'list' })
   await clock.settle()
   expect(await desktop.find({ type: 'Text', text: /^Upstream/ })).toBeDefined()
   expect(await desktop.find({ type: 'Text', text: /^Downstream/ })).toBeDefined()
   expect(await desktop.find({ type: 'Text', text: 'Depth' })).toBeDefined()
   const texts = (await desktop.findAll({ type: 'Text' })).map((one: any) => String(one.text))
   expect(texts.filter(text => BOX_ART.test(text))).toEqual([])
-  expect(texts.filter(text => /press r|\bv: |\[c\]/.test(text))).toEqual([])
+  expect(texts.filter(text => /press r|\bv: |\[c\]|dbt_lineage|impact_analysis|mod · lineage-pane|\/lineage/.test(text))).toEqual([])
   // The columns are a table with a header.
   expect(await desktop.find({ type: 'Text', text: 'Column' })).toBeDefined()
   await desktop.unmount()
@@ -3167,4 +3171,91 @@ test('routine trace lines go to the debug log when no terminal is attached', asy
   await clock.settle()
   expect(logs.some(line => line.startsWith('lineage-pane · '))).toBe(false)
   expect(debug.some(line => line.startsWith('lineage-pane · '))).toBe(true)
+})
+
+test('desktop: the header is the model name, a Table subtitle, secondary Refresh and Ask Claude, and no plugin link', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'fct_orders' })).toBeDefined()
+  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts.some(text => /^(Table|View|Incremental|Model) · .*fct_orders\.sql$/.test(text))).toBe(true)
+  expect(texts.some(text => /mod · lineage-pane/.test(text))).toBe(false)
+  expect((await ui.find({ key: 'lineage-refresh' })).props).toMatchObject({ variant: 'secondary', label: 'Refresh' })
+  expect((await ui.find({ key: 'lineage-ask' })).props).toMatchObject({ variant: 'secondary', label: 'Ask Claude' })
+  expect((await ui.findAll({ type: 'Button' })).filter((one: any) => one.props?.variant === 'primary')).toEqual([])
+  await ui.unmount()
+  // The terminal keeps its own title and link.
+  const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await terminal.find({ type: 'Text', text: 'mod · lineage-pane' })).toBeDefined()
+  expect((await terminal.find({ key: 'lineage-refresh' })).props.variant).toBeUndefined()
+  await terminal.unmount()
+})
+
+test('desktop: Graph, impact facts and Columns are sections; the graph is sourced in plain words, with Related models chips', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts).toContain('GRAPH')
+  expect(texts.some(text => /^COLUMNS · \d+$/.test(text))).toBe(true)
+  expect(texts).toContain('From dbt manifest')
+  expect(texts).toContain('Related models')
+  expect(texts.some(text => /manifest ·|FOLLOW|tools/.test(text))).toBe(false)
+  expect(texts).toContain('Downstream ')
+  expect(texts).toContain('Tests ')
+  expect(texts).toContain('Risk ')
+  expect(texts.filter(text => /^\d+ direct, \d+\+? further$/.test(text))).toHaveLength(1)
+  expect(texts).toContain('High-confidence column lineage')
+  for (const header of ['Column', 'Comes from', 'Used by']) expect(texts).toContain(header)
+  await ui.unmount()
+})
+
+test('desktop: a picked column opens a card with how many models and dashboards read it, in plain words', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'col-revenue-pick' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^revenue · used by 2 models · 1 dashboard/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: with no model in focus the pane says how to get one', async ($, on) => {
+  await start($, on)
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Open or mention a dbt model to see its lineage.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\/lineage/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('desktop: a model that is not in the project is an empty state, not a tool message', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.command.run({ command: 'lineage', args: 'no_such_model', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^No dbt model matches "no_such_model"/ })).toBeDefined()
+  expect(await ui.findAll({ type: 'Button' })).toEqual([])
+  await ui.unmount()
+})
+
+test('desktop: a column that cannot be traced says so in plain words, with no tool name', async ($, on) => {
+  const { clock } = await start($, on, { failColumn: 'revenue' })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'col-revenue-pick' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /Couldn't trace the column: boom/ })).toBeDefined()
+  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts.filter(text => /impact_analysis|dbt_lineage|column_reach|altimate-code/.test(text))).toEqual([])
+  await ui.unmount()
+})
+
+test('an unset surface is the terminal layout, an app surface is not', () => {
+  expect([undefined, null, 'terminal'].map(surface => isApp({ surface }))).toEqual([false, false, false])
+  expect(['desktop', 'vscode', 'mobile'].map(surface => isApp({ surface }))).toEqual([true, true, true])
 })

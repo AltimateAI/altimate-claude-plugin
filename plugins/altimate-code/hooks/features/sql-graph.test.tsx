@@ -26,13 +26,14 @@ const GRAPH = {
   ],
 }
 
-type Options = { answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; yml?: string }
+type Options = { answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; yml?: string; surfaces?: string[] }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
   const cli: string[][] = []
   const reads: string[] = []
   on('command.register', () => ({ value: { command: 'sql-graph' } }))
+  if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('session.end', () => ({ sessionId: 'test' }))
   on('turn.complete', (_: unknown, e: { answer: string }) => ({ text: e.answer }))
@@ -397,17 +398,86 @@ test('a malformed node or edge from the backend is dropped, and a node without c
   await ui.unmount()
 })
 
-test('desktop: the nodes are a table with CTE, Type, Columns and From, each row pressable, and the SQL is code', async ($, on) => {
+test('desktop: the header names the model and counts CTEs and final selects; the table has CTE, Type, Columns and Reads from, the chosen row marked, and the SQL is code', async ($, on) => {
   const { clock } = await start($, on)
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  for (const header of ['CTE', 'Type', 'Columns', 'From']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'SQL graph' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'fct_orders' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1 CTE · 1 final select' })).toBeDefined()
+  for (const header of ['CTE', 'Type', 'Columns', 'Reads from']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Select a CTE to see its SQL.' })).toBeDefined()
   await ui.press({ key: 'node-paid' })
   await clock.settle()
   const code: any = await ui.find({ type: 'Code' })
   expect(code.props.language).toBe('sql')
   expect(code.props.source).toContain("where status = 'paid'")
+  expect(((await ui.find({ key: 'node-paid' })) as any).props.label).toBe('▸ paid')
+  expect(await ui.find({ type: 'Text', text: 'orders' })).toBeDefined()
   await ui.unmount()
+})
+
+test('desktop: a graph that could not be read says so in one line with Try again, and the cause under it', async ($, on) => {
+  const { clock, cli } = await start($, on, { fail: 'dbt adapter refused the project' })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: "Couldn't read the SQL for fct_orders" })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /dbt adapter refused the project/ })).toBeDefined()
+  const retry: any = await ui.find({ key: 'sql-graph-retry' })
+  expect([retry.props.label, retry.props.variant]).toEqual(['Try again', 'secondary'])
+  await ui.press({ key: 'sql-graph-retry' })
+  await clock.settle()
+  expect(cli).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('desktop: before any model the pane says what it needs', async ($, on) => {
+  await start($, on)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'SQL graph' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'No model selected' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('on an app /sql-graph posts no transcript line; the terminal keeps its line', async ($, on) => {
+  const app = await start($, on, { surfaces: ['desktop'] })
+  const quiet: any = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await app.clock.settle()
+  expect(quiet.text).toBeUndefined()
+})
+
+test('on the terminal /sql-graph keeps its transcript line', async ($, on) => {
+  const { clock } = await start($, on)
+  const loud: any = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(loud.text).toContain('fct_orders')
+})
+
+test('on an app /sql-graph drops only the "opened" line: a failure and a replaced graph still answer', async ($, on) => {
+  const opened = await start($, on, { surfaces: ['desktop'] })
+  const ok = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await opened.clock.settle()
+  expect(ok.text).toBeUndefined()
+})
+
+test('on an app a /sql-graph that fails replies with the failure', async ($, on) => {
+  const { clock } = await start($, on, { surfaces: ['desktop'], fail: 'Not available: no dbt project here' })
+  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(reply.text).toBe('Not available: no dbt project here')
+})
+
+test('on an app an older /sql-graph answering after a newer one replies that it was replaced', async ($, on) => {
+  let release!: () => void
+  const held = new Promise<void>(resolve => (release = resolve))
+  const { clock } = await start($, on, { surfaces: ['desktop'], holdFirst: held })
+  const older = $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.advance(1_000)
+  const newer = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(newer.text).toBeUndefined()
+  release()
+  expect((await older).text).toBe('The SQL graph for fct_orders was replaced by a newer /sql-graph.')
 })

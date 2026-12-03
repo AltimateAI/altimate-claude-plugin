@@ -415,6 +415,25 @@ export function planLines(view: PlanImpactView): string[] {
   return lines
 }
 
+/** The plan's band as an app says it: what the plan touches, one row per model, with no jargon. */
+export function appPlanLines(view: PlanImpactView): string[] {
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+  const total = view.models.length + view.more
+  const lines = [`Before you approve: this plan touches ${plural(total, 'dbt model')}`]
+  for (const model of view.models) {
+    if (view.state === 'tracing' && model.modelLevel === null && !model.failed) lines.push(`${model.name} · checking…`)
+    else if (model.failed) lines.push(`${model.name} · could not be read`)
+    else {
+      const parts = [plural(model.modelLevel ?? 0, 'downstream model')]
+      if (model.tests !== null) parts.push(plural(model.tests, 'test'))
+      if (model.exposures !== null) parts.push(model.exposures > 0 ? plural(model.exposures, 'dashboard') : model.declared === 0 ? 'no dashboards declared' : 'no dashboards')
+      lines.push(`${model.name} · ${parts.join(' · ')}`)
+    }
+  }
+  if (view.more > 0) lines.push(`… and ${view.more} more`)
+  return lines
+}
+
 // ---------------------------------------------------------------------------------------------------
 // The report: data the page draws from, then the page.
 

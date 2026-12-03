@@ -10,9 +10,15 @@ import { openTracked } from './usage'
 import { bashChanged, MTIME_SLACK_MS, WRITES } from './bash-edits'
 import { doctorFacts, noteProblem, type DoctorFacts } from './last-problem'
 import { normalize, projectName, runnerOf } from './package-runner'
-import { desktopTable } from './desktop-table'
+import { desktopTable, type Cell } from './desktop-table'
+import { modelContextToastText } from './model-context-copy'
+import { emptyState, isApp, notice, paneHeader, section } from './desktop-kit'
 import { loadPaneSizesOnce, noteTerminal, paneTerminalColumns, paneRequest, sizeControls, type PaneSpec } from './pane-size'
 import {
+  appOnly,
+  causeLine,
+  shortHome,
+  whenText,
   cellText,
   columnDrift,
   undocumentedByEdit,
@@ -23,6 +29,7 @@ import {
   doctorNote,
   explainPrompt,
   failuresFrom,
+  labelled,
   failuresFromText,
   sameFailure,
   isVersioned,
@@ -94,6 +101,11 @@ const doctorAtom = atom({ plugin: 'altimate-code', key: 'dbtDoctor' } as const, 
 const resultAtom = atom({ plugin: 'altimate-code', key: 'dbtResult' } as const, null as QueryResult | null)
 const historyAtom = atom({ plugin: 'altimate-code', key: 'dbtHistory' } as const, [] as SavedQuery[])
 const resultBusyAtom = atom({ plugin: 'altimate-code', key: 'dbtResultBusy' } as const, null as string | null)
+const detailsAtom = atom({ plugin: 'altimate-code', key: 'dbtDetails' } as const, {} as Record<string, boolean>)
+
+/** Opens or closes a pane's raw dbt output (the Show details button), by pane. */
+const toggleDetails = ($: EngineInterface, pane: string) => update($, detailsAtom, open => ({ ...open, [pane]: !open[pane] }))
+
 
 // Notes for Claude that missed their own tool result (a slow check): they ride on the next tool result of
 // the same agent, while their check is still the newest check of its file in this conversation (the band may
@@ -1031,7 +1043,7 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
     const id = invocationOf(runResults)
     if (!(id !== null && (id === seen || id === ownInvocation.get(root)))) {
       const manifest = await readManifest($, root)
-      failures = failuresFrom(runResults, manifest?.manifest)
+      failures = labelled(failuresFrom(runResults, manifest?.manifest), manifest?.manifest)
     }
   }
   // A versioned artifact failure whose file is unknown (a manifest too large to read) stands for the text
@@ -1050,7 +1062,8 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
   await update($, failureAtom, () => view)
   const names = failures.map(one => one.name)
   noteProblem(`dbt ${verb} failed`, failures[0]!.message)
-  $.ui.toast(`✖ dbt ${verb} failed · ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3}` : ''} · Explain or Fix above the prompt`, { timeoutMs: 8000 })
+  if (await appOnly($)) $.ui.toast(`✖ dbt ${verb} failed: ${failures[0]!.label ?? names[0]}${names.length > 1 ? ` (+${names.length - 1} more)` : ''}`, { timeoutMs: 8000 })
+  else $.ui.toast(`✖ dbt ${verb} failed · ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3}` : ''} · Explain or Fix above the prompt`, { timeoutMs: 8000 })
   return view
 }
 
@@ -1171,7 +1184,7 @@ async function rerun($: EngineInterface, query: QueryResult, asked = generation)
 
 // ─── 12 · Model context, before Claude guesses ───────────────────────────────────────────────────────
 
-async function modelNote($: EngineInterface, file: string, agentId?: string): Promise<{ note: string; toast: string } | null> {
+async function modelNote($: EngineInterface, file: string, agentId?: string, app = false): Promise<{ note: string; toast: string } | null> {
   const root = await projectRoot($, file, true)
   if (!root) return null
   const read = await readManifest($, root, relative(root, file))
@@ -1190,11 +1203,10 @@ async function modelNote($: EngineInterface, file: string, agentId?: string): Pr
   return {
     note: modelContextNote(context, stale),
     // The columns schema.yml lists, not the columns the model returns: said so, so a short list never reads as the model's.
-    toast: `◆ model context · ${context.name}: ${context.materialized ?? 'model'} · ${count(context.columns.length, 'column')} in schema.yml · ${count(tests, 'test')} · depth ${context.upstreamDepth}↑ ${context.downstreamDepth}↓`,
+    toast: modelContextToastText({ name: context.name, materialized: context.materialized, columns: context.columns.length, tests, upstreamDepth: context.upstreamDepth, downstreamDepth: context.downstreamDepth }, app),
   }
 }
 
-const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 // ─── 15 · An environment doctor at session start ───────────────────────────────────────────────────
 
@@ -1755,6 +1767,19 @@ async function parseNow($: EngineInterface, root: string) {
   noteDoctor(root, view, asked)
 }
 
+/** Runs `dbt deps`, then the parse the packages were holding up; a failed deps says why and stops. */
+async function depsThenParse($: EngineInterface, doctor: DoctorView) {
+  await update($, doctorAtom, view => (view ? { ...view, busy: 'Running dbt deps…' } : view))
+  const deps = await runDbt($, doctor.place ?? doctor.root, ['deps', '--log-format', 'text'], 300_000).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
+  // Parsing without the packages would only fail again: say what deps said and stop.
+  if (deps === SKIPPED || deps.exitCode !== 0) {
+    await update($, doctorAtom, view => (view ? { ...view, busy: null } : view))
+    if (deps !== SKIPPED) $.ui.toast(`✖ dbt deps failed · ${dbtTail(deps, 1).slice(0, 160)}`, { timeoutMs: 8000 })
+    return
+  }
+  await parseNow($, doctor.root)
+}
+
 /** The dbt command a pane button is running, so the button says so instead of starting a second one. */
 const dbtRunning = atom({ plugin: 'altimate-code', key: 'dbtButtonRunning' } as const, null as string | null)
 
@@ -1825,20 +1850,47 @@ export async function startDbtMods($: EngineInterface, isInteractive: boolean) {
     const view = await runDoctor($, root)
     const { bad, text } = doctorSummary(view)
     noteDoctor(root, view, asked)
-    if (bad.length) $.ui.toast(`⚕ dbt doctor · ${text}`, { timeoutMs: 8000 })
-    else infoToast($, `✓ dbt doctor · ${text}`, 8000)
+    const app = await appOnly($)
+    if (bad.length) $.ui.toast(app ? `⚕ dbt environment: ${text}` : `⚕ dbt doctor · ${text}`, { timeoutMs: 8000 })
+    else infoToast($, app ? `✓ dbt environment: ${text}` : `✓ dbt doctor · ${text}`, 8000)
   })
 }
 
 /** The band lines: a failed run's Explain and Fix, the last compile-and-validate, the doctor's findings. */
-export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: any; Text: any }): Promise<RenderElement | null> {
+export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: any; Text: any; surface?: string | null }): Promise<RenderElement | null> {
   const { Box, Button, Text } = ui
+  // The surface when the band's caller says it, else the session's: the app's lines read as sentences, the terminal's as they were.
+  const app = ui.surface ? isApp(ui) : await appOnly($)
+  const fixFailure = (failure: FailureView) =>
+    later($, async () => {
+      // The plugin's /altimate-code:altimate routes the fix through altimate-code; a plugin runs a
+      // command with command.run, never a prompt that starts with "/".
+      const task = fixPrompt(failure.command, failure.failures)
+      await $.command.run({ command: 'altimate-code:altimate', args: task }).catch(() => $.prompt.submit({ text: `Use altimate-code (the altimate-code plugin) for this. ${task}` }))
+    })
   const failure = await read($, failureAtom)
   const check = await read($, checkAtom)
   const doctor = await read($, doctorAtom)
   const rows: RenderElement[] = []
 
-  if (failure) {
+  if (failure && app) {
+    const first = failure.failures[0]!
+    rows.push(
+      <Box key="dbt-failure" flexDirection="column">
+        <Text>
+          <Text color="error">✖ dbt {failure.verb} failed: </Text>
+          <Text bold>{first.label ?? first.name}</Text>
+          {failure.failures.length > 1 ? <Text dimColor> (+{failure.failures.length - 1} more)</Text> : null}
+        </Text>
+        <Text dimColor>{causeLine(first.message, 140)}</Text>
+        <Box>
+          <Button key="dbt-fix" variant="primary" label="Fix with Altimate Code" onPress={() => fixFailure(failure)} />
+          <Button key="dbt-explain" variant="secondary" label="Explain" onPress={() => later($, async () => { await $.prompt.submit({ text: explainPrompt(failure.command, failure.failures) }) })} />
+          <Button key="dbt-failure-dismiss" role="dismiss" label="Dismiss" onPress={() => update($, failureAtom, () => null)} />
+        </Box>
+      </Box>,
+    )
+  } else if (failure) {
     const first = failure.failures[0]!
     const firstLine = first.message.split('\n').find(line => line.trim() && !/^(Compilation|Database|Runtime|Parsing) Error$/.test(line.trim())) ?? first.message
     rows.push(
@@ -1853,12 +1905,7 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
           <Button key="dbt-explain" label="Explain" onPress={() => later($, async () => {
             await $.prompt.submit({ text: explainPrompt(failure.command, failure.failures) })
           })} />
-          <Button key="dbt-fix" label="Fix with Altimate Code" onPress={() => later($, async () => {
-            // The plugin's /altimate-code:altimate routes the fix through altimate-code; a plugin runs a
-            // command with command.run, never a prompt that starts with "/".
-            const task = fixPrompt(failure.command, failure.failures)
-            await $.command.run({ command: 'altimate-code:altimate', args: task }).catch(() => $.prompt.submit({ text: `Use altimate-code (the altimate-code plugin) for this. ${task}` }))
-          })} />
+          <Button key="dbt-fix" label="Fix with Altimate Code" onPress={() => fixFailure(failure)} />
           <Button key="dbt-failure-dismiss" label="Dismiss" onPress={() => update($, failureAtom, () => null)} />
         </Box>
       </Box>,
@@ -1889,13 +1936,22 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
               .join(' · ')
     rows.push(
       <Box key="dbt-check">
-        <Text>
-          <Text color={color}>{icon} Compile & validate </Text>
-          <Text bold>{check.model}</Text>
-          <Text dimColor>  {detail}  </Text>
-        </Text>
-        {check.status !== 'running' ? <Button key="dbt-check-details" label="Details" onPress={() => openCheck($, true).catch(() => {})} /> : null}
-        {check.status !== 'running' ? <Button key="dbt-check-dismiss" label="Dismiss" onPress={() => update($, checkAtom, () => null)} /> : null}
+        {app && check.status === 'error' ? (
+          <Text>
+            <Text color="error">✖ </Text>
+            <Text bold>{check.model}</Text>
+            <Text color="error"> didn't compile: </Text>
+            <Text>{causeLine(check.errors[0] ?? 'failed', 140)}  </Text>
+          </Text>
+        ) : (
+          <Text>
+            <Text color={color}>{icon} Compile & validate </Text>
+            <Text bold>{check.model}</Text>
+            <Text dimColor>  {detail}  </Text>
+          </Text>
+        )}
+        {check.status !== 'running' ? <Button key="dbt-check-details" {...(app ? { variant: 'secondary' as const } : {})} label="Details" onPress={() => openCheck($, true).catch(() => {})} /> : null}
+        {check.status !== 'running' ? <Button key="dbt-check-dismiss" {...(app ? { role: 'dismiss' as const } : {})} label="Dismiss" onPress={() => update($, checkAtom, () => null)} /> : null}
       </Box>,
     )
   }
@@ -1905,27 +1961,19 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
     if (bad.length) {
       const stale = doctor.checks.find(one => one.id === 'manifest' && one.status !== 'ok')
       const deps = doctor.checks.find(one => one.id === 'packages' && one.status !== 'ok')
+      const lead = app ? '⚕ dbt environment ' : '⚕ dbt doctor '
+      const said = bad.map(one => `${one.label}: ${app ? checkDetail(one) : one.detail}`).join(' · ').slice(0, 200)
       rows.push(
         <Box key="dbt-doctor" flexDirection="column">
           <Text>
-            <Text color="warning">⚕ dbt doctor </Text>
-            <Text dimColor>{bad.map(one => `${one.label}: ${one.detail}`).join(' · ').slice(0, 200)}</Text>
+            <Text color="warning">{lead}</Text>
+            <Text dimColor>{said}</Text>
           </Text>
           <Box>
-            {deps ? <Button key="dbt-doctor-deps" label="Run dbt deps" onPress={() => later($, async () => {
-              await update($, doctorAtom, view => (view ? { ...view, busy: 'Running dbt deps…' } : view))
-              const deps = await runDbt($, doctor.place ?? doctor.root, ['deps', '--log-format', 'text'], 300_000).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
-              // Parsing without the packages would only fail again: say what deps said and stop.
-              if (deps === SKIPPED || deps.exitCode !== 0) {
-                await update($, doctorAtom, view => (view ? { ...view, busy: null } : view))
-                if (deps !== SKIPPED) $.ui.toast(`✖ dbt deps failed · ${dbtTail(deps, 1).slice(0, 160)}`, { timeoutMs: 8000 })
-                return
-              }
-              await parseNow($, doctor.root)
-            })} /> : null}
-            {stale ? <Button key="dbt-doctor-parse" label="Run dbt parse" onPress={() => later($, () => parseNow($, doctor.root))} /> : null}
-            <Button key="dbt-doctor-details" label="Details" onPress={() => openDoctor($).catch(() => {})} />
-            <Button key="dbt-doctor-dismiss" label="Dismiss" onPress={() => update($, doctorAtom, () => ({ ...doctor, checks: doctor.checks.filter(one => one.status === 'ok') }))} />
+            {deps ? <Button key="dbt-doctor-deps" {...(app ? { variant: 'primary' as const } : {})} label="Run dbt deps" onPress={() => later($, () => depsThenParse($, doctor))} /> : null}
+            {stale ? <Button key="dbt-doctor-parse" {...(app ? { variant: deps ? ('secondary' as const) : ('primary' as const) } : {})} label="Run dbt parse" onPress={() => later($, () => parseNow($, doctor.root))} /> : null}
+            <Button key="dbt-doctor-details" {...(app ? { variant: 'secondary' as const } : {})} label="Details" onPress={() => openDoctor($).catch(() => {})} />
+            <Button key="dbt-doctor-dismiss" {...(app ? { role: 'dismiss' as const } : {})} label="Dismiss" onPress={() => update($, doctorAtom, () => ({ ...doctor, checks: doctor.checks.filter(one => one.status === 'ok') }))} />
           </Box>
         </Box>,
       )
@@ -2161,9 +2209,9 @@ function claimDelivery(done: Checked, agentId: string | null): boolean {
 }
 
 /** The toast of a check that landed, when it is still the newest one: the band it points at shows the same check. */
-function announceCheck($: EngineInterface, landed: { view: CheckView; newest: () => boolean }) {
+async function announceCheck($: EngineInterface, landed: { view: CheckView; newest: () => boolean }) {
   if (!landed.newest()) return
-  if (landed.view.status === 'error') $.ui.toast(`✖ ${landed.view.model} · dbt could not compile or run it · see the band`, { timeoutMs: 6000 })
+  if (landed.view.status === 'error') $.ui.toast((await appOnly($)) ? `✖ ${landed.view.model} didn't compile` : `✖ ${landed.view.model} · dbt could not compile or run it · see the band`, { timeoutMs: 6000 })
   else
     infoToast(
       $,
@@ -2187,7 +2235,7 @@ async function checkModel($: EngineInterface, path: string, asked: number, agent
   // Landed, and still the newest check of this file in this conversation.
   if (landed && landed.current()) {
     // The toast points at the band, so only the check the band shows may say so.
-    if (claimAnnouncement(landed)) announceCheck($, landed)
+    if (claimAnnouncement(landed)) await announceCheck($, landed)
     return landed.note && claimDelivery(landed, agentId) ? [landed.note] : []
   }
   // Too slow for this result: its answer rides on this agent's next one, if it is still the newest.
@@ -2212,7 +2260,7 @@ async function bashChecks($: EngineInterface, start: { asked: number; startedAt:
           if (!root) return
           const done = await compileAndValidate($, root, path, start.asked)
           if (!done.current()) return
-          if (claimAnnouncement(done)) announceCheck($, done)
+          if (claimAnnouncement(done)) await announceCheck($, done)
           if (done.note && claimDelivery(done, agentId)) pendingNotes.push({ note: done.note, agentId, current: done.current })
         } catch {
         }
@@ -2249,7 +2297,7 @@ export async function dbtModsReadOrEditAfter($: EngineInterface, e: { tool: stri
   const path = normalize(file.path)
   // A model Claude reads: the manifest's facts go with the file.
   if (e.tool === 'Read' && /\.sql$/i.test(path)) {
-    const found = await modelNote($, path, agentId ?? undefined).catch(() => null)
+    const found = await modelNote($, path, agentId ?? undefined, await appOnly($)).catch(() => null)
     if (found) {
       infoToast($, found.toast, 6000)
       $.ui.log(`model-context · added to Claude's context: ${basename(path)}`)
@@ -2299,7 +2347,7 @@ export async function sessionStartDbtMods($: EngineInterface, e: Args<'session.s
 }
 
 /** The feature's band lines, under the lineage one; none when the helpers are off. */
-export async function bandDbtMods($: EngineInterface, ui: { Box: any; Button: any; Text: any }): Promise<RenderElement | null> {
+export async function bandDbtMods($: EngineInterface, ui: { Box: any; Button: any; Text: any; surface?: string | null }): Promise<RenderElement | null> {
   return enabled ? dbtModsBand($, ui) : null
 }
 
@@ -2335,10 +2383,12 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     } catch (error) {
       return { text: `Could not open the Query results pane: ${String(error)}` }
     }
-    if (!args) return { text: 'Query results are open. Run /dbt-show <model> or /dbt-show select … to query.' }
+    // On an app the pane opening is the feedback; the terminal keeps its line.
+    const quiet = await appOnly($)
+    if (!args) return quiet ? {} : { text: 'Query results are open. Run /dbt-show <model> or /dbt-show select … to query.' }
     const isSql = /\s/.test(args) || /^(select|with)\b/i.test(args)
     later($, () => runShow($, root, isSql ? null : args, isSql ? args : null, SHOW_LIMIT, asked))
-    return { text: `Running dbt show for ${isSql ? 'your query' : args}; the rows open in the Query results pane.` }
+    return quiet ? {} : { text: `Running dbt show for ${isSql ? 'your query' : args}; the rows open in the Query results pane.` }
   })
 
   on('command.run', { command: DOCTOR_COMMAND }, async ($, e) => {
@@ -2354,13 +2404,13 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       const view = await runDoctor($, root, true)
       noteDoctor(root, view, asked)
     })
-    return { text: 'Checking the dbt environment, the warehouse connection included; the results are in the dbt doctor pane.' }
+    return (await appOnly($)) ? {} : { text: 'Checking the dbt environment, the warehouse connection included; the results are in the dbt doctor pane.' }
   })
 
   on('ui.render', { component: 'Pane', requestId: RESULTS_PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     // Per render: the desktop's text is proportional, so its table is drawn on the monospaced cell and scrolls sideways.
-    const onDesktop = e.surface !== 'terminal'
+    const onDesktop = isApp(e)
     const result = await read($, resultAtom)
     const history = await read($, historyAtom)
     const busy = await read($, resultBusyAtom)
@@ -2374,18 +2424,75 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     // Desktop seats and resizes the pane itself (its own expand control and drag), and a pane's `columns` request is in terminal cells.
     const sizes = onDesktop ? null : await sizeControls($, { Box, Button, Text }, { id: RESULTS_PANE, title: RESULTS_TITLE, spec: RESULTS_SIZES, keyPrefix: 'results', terminal: paneTerminalColumns(e), placement: (e.props as { placement?: string } | undefined)?.placement }, work => later($, work))
 
+    if (onDesktop) {
+      const Code = (($.ui.resolve(e) as any).Code ?? null) as any
+      const now = await $.clock.now()
+      const detailsOpen = (await read($, detailsAtom))[RESULTS_PANE] === true
+      const rows = result && !result.error ? result.rows.length : 0
+      const counted = result && !result.error ? `${rows} row${rows === 1 ? '' : 's'}${result.limit > 0 && rows >= result.limit ? ' (limit)' : ''}${result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)} s` : ''}` : null
+      const confirmClear = () =>
+        later($, async () => {
+          const answer = await $.ui.ask('Clear history? Bookmarked queries are kept.', ['Clear history', 'Cancel']).catch(() => 'Cancel')
+          if (answer === 'Clear history') await clearHistory($)
+        })
+      const queries = (key: string, list: SavedQuery[], prefix: string) =>
+        desktopTable(
+          { Box, Text },
+          {
+            key,
+            headers: ['Query', 'Rows', 'When'],
+            max: [40, 8, 12],
+            rows: list.map(one => [{ node: <Button key={`${prefix}-${one.id}`} plain label={one.title} onPress={() => later($, () => update($, resultAtom, () => one))} />, text: one.title }, one.error ? 'Error' : String(one.rows.length), whenText(one.at, now)] as Cell[]),
+          },
+        )
+      const body = !result ? (
+        emptyState({ Box, Text }, { key: 'results-empty', title: 'No query yet', body: 'The queries Claude runs with dbt show appear here, and recent ones are kept below.' })
+      ) : result.error ? (
+        <Box key="results-error" flexDirection="column" marginTop={1}>
+          {notice({ Box, Text }, { key: 'results-cause', tone: 'error', text: causeLine(result.error), action: <Button key="results-fix" variant="secondary" label="Ask Claude to fix" onPress={() => later($, async () => void (await $.prompt.submit({ text: `The dbt query ${result.inline ? `"${result.inline}"` : `for ${result.select}`} failed with: ${causeLine(result.error!, 400)}\n\nFind the cause and fix it.` })))} /> })}
+          <Box>
+            <Button key="results-details" plain label={detailsOpen ? 'Hide details' : 'Show details'} onPress={() => later($, () => toggleDetails($, RESULTS_PANE))} />
+          </Box>
+          {detailsOpen ? (Code ? <Code key="results-log" source={result.error} /> : <Text key="results-log" dimColor>{result.error}</Text>) : null}
+        </Box>
+      ) : rows === 0 ? (
+        emptyState({ Box, Text }, { key: 'results-none', title: 'The query returned no rows.' })
+      ) : (
+        section({ Box, Text }, { key: 'results-rows', title: 'Rows', count: rows, children: desktopTable({ Box, Text }, { key: 'results-table', mono: true, headers: result.columns.map(name => cellText(name, 40)), rows: result.rows.map(row => row.map(value => cellText(value, 40))) }) })
+      )
+      return (
+        <Box flexDirection="column">
+          {paneHeader(
+            { Box, Text },
+            {
+              key: 'results-header',
+              title: RESULTS_TITLE,
+              subtitle: result ? result.title.slice(0, 60) : undefined,
+              status: busy ? { text: busy, tone: 'neutral' } : result?.error ? { text: 'The query failed', tone: 'error' } : counted ? { text: counted, tone: 'neutral' } : undefined,
+              note: result?.replayable === false ? "Run again isn't available: this query depended on Claude's shell." : undefined,
+              actions: result
+                ? [
+                    !busy && result.replayable !== false ? <Button key="results-rerun" variant="secondary" label="Run again" onPress={() => { const asked = generation; later($, async () => void (await rerun($, result, asked))) }} /> : null,
+                    <Button key="results-bookmark" variant="secondary" label={saved?.bookmarked ? 'Bookmarked' : 'Bookmark'} onPress={() => later($, () => toggleBookmark($, result))} />,
+                  ]
+                : [],
+            },
+          )}
+          {body}
+          {marks.length ? section({ Box, Text }, { key: 'results-marks', title: 'Bookmarks', count: marks.length, children: queries('results-marks-table', marks, 'mark') }) : null}
+          {recent.length ? section({ Box, Text }, { key: 'results-history', title: 'Recent queries', count: recent.length, children: queries('results-history-table', recent, 'hist') }) : null}
+          {clearable ? (
+            <Box marginTop={1}>
+              <Button key="results-clear" plain label="Clear history" onPress={confirmClear} />
+            </Box>
+          ) : null}
+        </Box>
+      )
+    }
+
     const table = (() => {
       if (!result) return <Text dimColor>Run /dbt-show &lt;model&gt;, or ask Claude to `dbt show` a model.</Text>
       if (result.error) return <Text color="error">{result.error.slice(0, 600)}</Text>
-      if (onDesktop) {
-        const cells = (value: unknown) => cellText(value, 40)
-        return (
-          <Box flexDirection="column">
-            {desktopTable({ Box, Text }, { key: 'results-table', headers: result.columns.map(name => cells(name)), rows: result.rows.map(row => row.map(cells)) })}
-            {result.rows.length === 0 ? <Text dimColor>No rows.</Text> : null}
-          </Box>
-        )
-      }
       if (result.rows.length === 0) return <Text dimColor>No rows.</Text>
       const widths = columnWidths(result, width)
       const line = (cells: string[]) => cells.map((cell, i) => cell.padEnd(widths[i]!)).join(' │ ')
@@ -2449,8 +2556,20 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
   })
 
   on('ui.render', { component: 'Pane', requestId: CHECK_PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Button, Text } = ui
     const check = await read($, checkAtom)
+    if (isApp(e)) {
+      if (!check) {
+        return (
+          <Box flexDirection="column">
+            {paneHeader({ Box, Text }, { key: 'check-header', title: 'Compile & validate' })}
+            {emptyState({ Box, Text }, { key: 'check-empty', title: 'No check yet', body: 'A model is checked against the warehouse each time Claude edits it.' })}
+          </Box>
+        )
+      }
+      return checkPaneApp($, ui, check)
+    }
     if (!check) return (
       <Box flexDirection="column">
         <Text dimColor>No check yet. The plugin checks a model each time Claude edits it.</Text>
@@ -2528,9 +2647,9 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
 
   on('ui.render', { component: 'Pane', requestId: DOCTOR_PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
-    const onDesktop = e.surface !== 'terminal'
     // The manifest line as the files are now: the pane may have been open since before Claude's edits.
     const doctor = await doctorNow($)
+    if (isApp(e)) return doctorPaneApp($, { Box, Button, Text }, doctor)
     if (!doctor) return (
       <Box flexDirection="column">
         <Text dimColor>No dbt project checked yet. Run /dbt-doctor in a dbt project.</Text>
@@ -2547,22 +2666,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
           {doctor.busy ? <Text color="suggestion">{doctor.busy}</Text> : null}
         </Box>
         <Box flexDirection="column">
-          {onDesktop
-            ? desktopTable(
-                { Box, Text },
-                {
-                  key: 'doctor-table',
-                  headers: ['Check', 'Status', 'Detail'],
-                  max: [14, 8, 120],
-                  // The manifest's fix is the Run dbt parse button below; the others have no button, so the command stays in the detail.
-                  rows: doctor.checks.map(one => [
-                    one.label,
-                    { node: <Text color={color[one.status]}>{icon[one.status]} {one.status}</Text>, text: `${icon[one.status]} ${one.status}` },
-                    one.fix && one.id !== 'manifest' ? `${one.detail} (fix: ${one.fix})` : one.detail,
-                  ]),
-                },
-              )
-            : doctor.checks.map(one => (
+          {doctor.checks.map(one => (
             <Text key={`check-${one.id}`}>
               <Text color={color[one.status]}>{icon[one.status]} {one.label.padEnd(11)}</Text>
               <Text>{one.detail}</Text>
@@ -2580,6 +2684,137 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       </Box>
     )
   })
+}
+
+/** The status a check shows on an app: a word, not an icon. */
+function checkWord(one: DoctorCheck): string {
+  if (one.status === 'ok') return 'OK'
+  if (one.id === 'manifest') return /is missing/.test(one.detail) ? 'Missing' : 'Stale'
+  if (one.id === 'packages') return 'Missing'
+  return one.status === 'fail' ? 'Failed' : 'Warning'
+}
+
+/** A check's detail on an app: the manifest's age read as a sentence; a fix with no button written as how to fix it. */
+function checkDetail(one: DoctorCheck): string {
+  const stale = /^stale: (\d+ files?) changed since it was written (.+?) ago \((.*)\)$/.exec(one.detail)
+  if (stale) return `${stale[1]} changed since ${stale[2]} ago (${stale[3]})`
+  const automated = (one.id === 'manifest' && one.fix === 'dbt parse') || (one.id === 'packages' && one.fix === 'dbt deps')
+  return one.fix && !automated ? `${one.detail} · ${one.fix}` : one.detail
+}
+
+/** The environment doctor on an app: a line with its button for each check that has a fix, then the checks as a table. */
+async function doctorPaneApp($: EngineInterface, ui: { Box: any; Button: any; Text: any }, doctor: DoctorView | null) {
+  const { Box, Button, Text } = ui
+  if (!doctor) {
+    return (
+      <Box flexDirection="column">
+        {paneHeader({ Box, Text }, { key: 'doctor-header', title: 'dbt environment' })}
+        {emptyState({ Box, Text }, {
+          key: 'doctor-empty',
+          title: 'No dbt project checked yet',
+          body: 'Checks Python, dbt, the adapter, packages, the manifest and the warehouse connection.',
+          action: <Button key="doctor-check-now" variant="primary" label="Check now" onPress={() => later($, async () => { const root = await sessionProject($); if (root) await runDoctor($, root) })} />,
+        })}
+      </Box>
+    )
+  }
+  const tint = { ok: 'success', warn: 'warning', fail: 'error' } as const
+  const bad = doctor.checks.filter(one => one.status !== 'ok')
+  const idle = !doctor.busy
+  // The first fix to run is the main action: packages come before the parse that needs them.
+  const deps = idle && doctor.checks.some(one => one.id === 'packages' && one.status !== 'ok' && one.fix === 'dbt deps')
+  const parse = idle && doctor.checks.some(one => one.id === 'manifest' && one.status !== 'ok' && one.fix === 'dbt parse')
+  const rows = doctor.checks.map((one): Cell[] => [one.label, { node: <Text color={tint[one.status]}>{checkWord(one)}</Text>, text: checkWord(one) }, checkDetail(one)])
+  // A check with a fix says what is wrong and carries the button beside it, above the table; the packages come first, so they are the primary one.
+  const fixes = doctor.checks.flatMap(one => {
+    if (one.status === 'ok') return []
+    const text = `${one.label} is ${checkWord(one).toLowerCase()}: ${checkDetail(one)}`
+    if (one.id === 'packages' && deps && one.fix === 'dbt deps') return [notice({ Box, Text }, { key: 'doctor-fix-packages', tone: tint[one.status] === 'error' ? 'error' : 'warning', text, action: <Button key="doctor-deps" variant="primary" label="Run dbt deps" onPress={() => later($, () => depsThenParse($, doctor))} /> })]
+    if (one.id === 'manifest' && parse && one.fix === 'dbt parse') return [notice({ Box, Text }, { key: 'doctor-fix-manifest', tone: tint[one.status] === 'error' ? 'error' : 'warning', text, action: <Button key="doctor-parse" variant={deps ? 'secondary' : 'primary'} label="Run dbt parse" onPress={() => later($, () => parseNow($, doctor.root))} /> })]
+    return []
+  })
+  return (
+    <Box flexDirection="column">
+      {paneHeader(
+        { Box, Text },
+        {
+          key: 'doctor-header',
+          title: 'dbt environment',
+          subtitle: await shortHome($, doctor.root),
+          status: doctor.busy ? { text: doctor.busy, tone: 'neutral' } : bad.length === 0 ? { text: 'All checks passed', tone: 'success' } : { text: `${bad.length} problem${bad.length === 1 ? '' : 's'} found`, tone: bad.some(one => one.status === 'fail') ? 'error' : 'warning' },
+          note: doctor.place && doctor.place !== doctor.root ? `dbt runs in ${relative(doctor.root, doctor.place)}` : undefined,
+          actions: idle
+            ? [
+                <Button key="doctor-connection" variant="secondary" label="Test connection" onPress={() => later($, async () => void (await runDoctor($, doctor.root, true)))} />,
+                <Button key="doctor-recheck" variant="secondary" label="Check again" onPress={() => later($, async () => void (await runDoctor($, doctor.root)))} />,
+              ]
+            : [],
+        },
+      )}
+      {fixes}
+      {doctor.checks.length ? section({ Box, Text }, { key: 'doctor-checks', title: 'Checks', count: doctor.checks.length, children: desktopTable({ Box, Text }, { key: 'doctor-table', headers: ['Check', 'Status', 'Detail'], max: [14, 8, 40], rows }) }) : null}
+    </Box>
+  )
+}
+
+/** The compile-and-validate pane on an app: the verdict and its one-line cause first, dbt's full output behind Show details. */
+async function checkPaneApp($: EngineInterface, ui: { Box: any; Button: any; Text: any; [element: string]: any }, check: CheckView) {
+  const { Box, Button, Text } = ui
+  const Code = ui.Code ?? null
+  const tone = { running: 'neutral', ok: 'success', partial: 'neutral', warn: 'warning', error: 'error' }[check.status] as 'neutral' | 'success' | 'warning' | 'error'
+  const verdict = {
+    running: 'Compiling and running it against the warehouse…',
+    ok: check.undocumentedBefore?.length ? 'Compiles and runs; no new gaps with schema.yml (some columns were undocumented before this edit)' : 'Compiles, runs, and its columns match schema.yml',
+    partial: check.ran ? `Compiles and runs; columns not compared: ${check.reason}` : `Not checked: ${check.reason}`,
+    warn: check.hardcoded?.length ? `Compiles and runs, but names ${check.hardcoded.map(one => one.relation).join(', ')} by table: lineage can't follow it` : 'Compiles and runs, but its columns differ from schema.yml',
+    error: `${check.model} didn't compile or run`,
+  }[check.status]
+  const detailsOpen = (await read($, detailsAtom))[CHECK_PANE] === true
+  const full = check.errors.slice(0, 3).map(one => stripAnsi(one).trim()).join('\n\n')
+  const missing = new Set(check.missing)
+  const extra = new Set(check.undocumented)
+  const before = new Set(check.undocumentedBefore ?? [])
+  const word = (text: string, tint?: string): Cell => ({ node: <Text color={tint}>{text}</Text>, text })
+  const columns: Cell[][] = [
+    ...check.returned.map((name): Cell[] => [name, check.status === 'partial' ? word('Returned') : extra.has(name) ? word('Not documented', 'warning') : before.has(name) ? word('Not documented', 'warning') : word('OK', 'success'), extra.has(name) ? 'Returned, not documented' : before.has(name) ? 'Not documented, from before this edit' : '']),
+    ...check.documented.filter(name => missing.has(name)).map((name): Cell[] => [name, word('Missing', 'error'), 'Documented, not returned']),
+  ]
+  return (
+    <Box flexDirection="column">
+      {paneHeader(
+        { Box, Text },
+        {
+          key: 'check-header',
+          title: `Compile & validate · ${check.model}`,
+          subtitle: `${check.file}${check.status !== 'running' ? ` · ${(check.ms / 1000).toFixed(1)} s` : ''}`,
+          status: { text: verdict, tone },
+          actions: check.status !== 'running' ? [<Button key="check-again" variant="secondary" label="Check again" onPress={() => later($, async () => void (await compileAndValidate($, check.root, `${check.root}/${check.file}`)))} />] : [],
+        },
+      )}
+      {check.status === 'error' && check.errors.length
+        ? (
+          <Box flexDirection="column">
+            {notice({ Box, Text }, { key: 'check-cause', tone: 'error', text: causeLine(check.errors[0]!) })}
+            <Box>
+              <Button key="check-details" plain label={detailsOpen ? 'Hide details' : 'Show details'} onPress={() => later($, () => toggleDetails($, CHECK_PANE))} />
+            </Box>
+            {detailsOpen ? (Code ? <Code key="check-log" source={full} /> : <Text key="check-log" dimColor>{full}</Text>) : null}
+          </Box>
+        )
+        : null}
+      {check.hardcoded?.length
+        ? section({ Box, Text }, { key: 'check-hardcoded', title: 'Named by table, not ref() or source()', count: check.hardcoded.length, children: desktopTable({ Box, Text }, { key: 'check-hardcoded-table', headers: ['Table', 'Use instead'], max: [40, 60], rows: check.hardcoded.map(one => [one.relation, one.use]) }) })
+        : null}
+      {check.status === 'ok' || check.status === 'warn' || (check.status === 'partial' && check.returned.length > 0)
+        ? section({ Box, Text }, {
+            key: 'check-columns',
+            title: check.status === 'partial' ? 'Columns the warehouse returned' : 'Columns · warehouse vs schema.yml',
+            count: columns.length,
+            children: check.columns === null ? <Text dimColor>The query returned no row, so its columns could not be read.</Text> : desktopTable({ Box, Text }, { key: 'check-columns-table', headers: ['Column', 'Status', 'Note'], max: [30, 16, 50], rows: columns }),
+          })
+        : null}
+    </Box>
+  )
 }
 
 // Where a shell command runs: the session folder, moved by each `cd` before it (the parser lists them).

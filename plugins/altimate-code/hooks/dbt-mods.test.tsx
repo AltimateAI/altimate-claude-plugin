@@ -135,6 +135,10 @@ const CHECK = { ...RESULTS, requestId: 'altimate-check', props: { ...RESULTS.pro
 const DOCTOR = { ...RESULTS, requestId: 'altimate-doctor', props: { ...RESULTS.props, title: 'dbt doctor' } } as const
 
 type Options = {
+  /** The surfaces the session draws on, as `$.session.surfaces()` answers. */
+  surfaces?: string[]
+  /** The answer a confirmation gets; each question asked is pushed to `asked`. */
+  ask?: { answer: () => string; asked: string[] }
   /** Holds `dbt debug` (the doctor's connection test) until it resolves. */
   holdDebug?: Promise<void>
   /** What dbt show answers: rows, or a failure's error lines. */
@@ -317,6 +321,7 @@ async function start($: any, on: any, options: Options = {}) {
     return { value: undefined }
   })
   on('ui.status', () => ({ value: undefined }))
+  if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
   on('ui.toast', (_: unknown, e: { text: string }) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -488,6 +493,11 @@ async function start($: any, on: any, options: Options = {}) {
   let editHeld = false
   let bash: { stdout: string; isError?: boolean } = { stdout: '' }
   on('tool.call', async (_: unknown, e: { tool: string }) => {
+    if (e.tool === 'AskUserQuestion' && options.ask) {
+      const q = (e as any).questions[0].question as string
+      options.ask.asked.push(q)
+      return { result: { questions: (e as any).questions, answers: { [q]: options.ask.answer() } } } as any
+    }
     if (e.tool === 'Bash' && options.duringBash) await options.duringBash()
     if (e.tool === 'Edit' && options.holdEdit && !editHeld) {
       editHeld = true
@@ -732,8 +742,9 @@ test('an edit is compiled and run against the warehouse; column drift from schem
   for (const surface of ['terminal', 'desktop'] as const) {
     const pane = await $.ui.mount({ ...CHECK, surface })
     expect(await pane.find({ type: 'Text', text: 'Compiles and runs, but its columns differ from schema.yml' })).toBeDefined()
-    expect(await pane.find({ type: 'Text', text: '  returned, not documented' })).toBeDefined()
-    expect(await pane.find({ type: 'Text', text: '  documented, not returned' })).toBeDefined()
+    // The terminal's note follows the column in the same line; the desktop's is a cell of the columns table.
+    expect(await pane.find({ type: 'Text', text: surface === 'terminal' ? '  returned, not documented' : 'Returned, not documented' })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: surface === 'terminal' ? '  documented, not returned' : 'Documented, not returned' })).toBeDefined()
     expect(await pane.find({ type: 'Text', text: 'amount' })).toBeDefined()
     await pane.unmount()
   }
@@ -1720,7 +1731,7 @@ test('Claude\'s dbt show opens its rows in the results pane; a bookmark is kept 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...RESULTS, surface })
     expect(await ui.find({ type: 'Text', text: /^select status, count\(\*\) as orders/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /2 rows · 2 columns · .* · Claude's dbt show/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: surface === 'terminal' ? /2 rows · 2 columns · .* · Claude's dbt show/ : /^2 rows · [\d.]+ s$/ })).toBeDefined()
     // The desktop's text is proportional: its table is cells in a monospaced box, a header always drawn.
     if (surface === 'terminal') expect(await ui.find({ type: 'Text', text: /^completed\s+│ 67/ })).toBeDefined()
     else {
@@ -5348,4 +5359,165 @@ test('desktop: the doctor lists its checks as a table with Check, Status and Det
   for (const header of ['Check', 'Status', 'Detail']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /→/ })).toBeUndefined()
   await ui.unmount()
+})
+
+// ─── Desktop panes, bands and toasts ─────────────────────────────────────────────────────────────
+
+const label = (found: any) => (found?.props?.label as string | undefined)
+const bundle = async (ui: any, type = 'Text') => (await ui.findAll({ type })).map((one: any) => String(one.text ?? one.props?.label))
+
+test('desktop: Query results has a header with the query, rows and time, Run again and Bookmark as secondary, a table and Recent queries', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog([{ status: 'completed', orders: 67 }], 'orders') })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt show -s orders --log-format json' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Query results' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'orders' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^1 row · [\d.]+ s$/ })).toBeDefined()
+  for (const header of ['status', 'orders']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  const again: any = await ui.find({ key: 'results-rerun' })
+  const mark: any = await ui.find({ key: 'results-bookmark' })
+  expect([again.props.label, again.props.variant, mark.props.label, mark.props.variant]).toEqual(['Run again', 'secondary', 'Bookmark', 'secondary'])
+  await ui.press({ key: 'results-bookmark' })
+  await clock.settle()
+  expect(label(await ui.find({ key: 'results-bookmark' }))).toBe('Bookmarked')
+  expect(await ui.find({ type: 'Text', text: 'BOOKMARKS · 1' })).toBeDefined()
+  for (const header of ['Query', 'Rows', 'When']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: a query with no rows says so', async ($, on) => {
+  const { clock } = await start($, on, { show: { rows: [] } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const empty = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await empty.find({ type: 'Text', text: 'The query returned no rows.' })).toBeDefined()
+  await empty.unmount()
+})
+
+test('desktop: a failed query shows one cause line, secondary Ask Claude to fix, and the log only behind Show details', async ($, on) => {
+  const { clock, prompts } = await start($, on, { show: { error: 'Runtime Error in model orders (models/orders.sql)\n  Binder Error: column "order_dte" not found\n  LINE 2: select order_dte' } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Binder Error: column "order_dte" not found' })).toBeDefined()
+  expect(label(await ui.find({ key: 'results-fix' }))).toBe('Ask Claude to fix')
+  expect(((await ui.find({ key: 'results-fix' })) as any).props.variant).toBe('secondary')
+  expect(await ui.find({ type: 'Code' })).toBeUndefined()
+  await ui.press({ key: 'results-details' })
+  await clock.settle()
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toContain('LINE 2')
+  await ui.press({ key: 'results-fix' })
+  await clock.settle()
+  expect(prompts[0]).toContain('order_dte')
+  await ui.unmount()
+})
+
+test('desktop: Clear history asks first; Cancel keeps the history and Clear history empties it', async ($, on) => {
+  const ask = { answer: () => 'Cancel', asked: [] as string[] }
+  const { clock, store, setBash } = await start($, on, { ask })
+  setBash({ stdout: showLog([{ a: 1 }], 'orders') })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt show -s orders --log-format json' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(((await ui.find({ key: 'results-clear' })) as any).props.plain).toBe(true)
+  await ui.press({ key: 'results-clear' })
+  await clock.settle()
+  expect(ask.asked).toEqual(['Clear history? Bookmarked queries are kept.'])
+  expect((store.get('dbt-results-history') as any[]).length).toBe(1)
+  ask.answer = () => 'Clear history'
+  await ui.press({ key: 'results-clear' })
+  await clock.settle()
+  expect(store.get('dbt-results-history')).toEqual([])
+  await ui.unmount()
+})
+
+test('desktop: with no query the pane says what fills it', async ($, on) => {
+  await start($, on)
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Query results' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'No query yet' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('/dbt-show and /dbt-doctor post no transcript line on an app; the terminal keeps its lines', async ($, on) => {
+  const { clock } = await start($, on, { surfaces: ['desktop'] })
+  const show: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  const doctor: any = await $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  expect([show.text, doctor.text]).toEqual([undefined, undefined])
+})
+
+test('/dbt-show and /dbt-doctor keep their lines on the terminal', async ($, on) => {
+  const { clock } = await start($, on)
+  const show: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  const doctor: any = await $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  expect(show.text).toBe('Running dbt show for orders; the rows open in the Query results pane.')
+  expect(doctor.text).toContain('Checking the dbt environment')
+})
+
+test('desktop: the doctor header says all checks passed or the problem count; the table is Check, Status, Detail, Action with the fix in the row', async ($, on) => {
+  const { clock, mtimes } = await start($, on, { interactive: true })
+  await clock.settle()
+  const ok = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
+  expect(await ok.find({ type: 'Text', text: 'dbt environment' })).toBeDefined()
+  expect(await ok.find({ type: 'Text', text: 'All checks passed' })).toBeDefined()
+  expect(await ok.find({ type: 'Text', text: 'OK' })).toBeDefined()
+  expect(label(await ok.find({ key: 'doctor-connection' }))).toBe('Test connection')
+  expect(((await ok.find({ key: 'doctor-recheck' })) as any).props.variant).toBe('secondary')
+  await ok.unmount()
+})
+
+test('desktop: a stale manifest reads as a sentence with Run dbt parse as the primary action in a line above the table', async ($, on) => {
+  const { clock } = await start($, on, { interactive: true, now: 200_000, mtimes: { 'models/orders.sql': 5_000 } })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
+  for (const header of ['Check', 'Status', 'Detail']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Action' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '1 problem found' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Stale' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Manifest is stale: 1 file changed since \d+ min ago \(models\/orders\.sql\)$/ })).toBeDefined()
+  expect(((await ui.findAll({ type: 'Button' })) as any[]).filter(one => one.props.variant === 'primary')).toHaveLength(1)
+  const parse: any = await ui.find({ key: 'doctor-parse' })
+  expect([parse.props.label, parse.props.variant]).toEqual(['Run dbt parse', 'primary'])
+  expect((await bundle(ui)).some(text => text.includes('(fix:'))).toBe(false)
+  await ui.unmount()
+})
+
+test('desktop: the failure band names the test from its metadata, Fix is primary, Explain secondary, Dismiss the close control', async ($, on) => {
+  const { clock, toasts, setBash } = await start($, on, { surfaces: ['desktop'] })
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  expect(toasts).toContain('✖ dbt build failed: not_null on orders.amount')
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: /dbt build failed: / })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'not_null on orders.amount' })).toBeDefined()
+  const fix: any = await band.find({ key: 'dbt-fix' })
+  const explain: any = await band.find({ key: 'dbt-explain' })
+  const dismiss: any = await band.find({ key: 'dbt-failure-dismiss' })
+  expect([fix.props.label, fix.props.variant, explain.props.label, explain.props.variant, dismiss.props.role]).toEqual(['Fix with Altimate Code', 'primary', 'Explain', 'secondary', 'dismiss'])
+  await band.unmount()
+})
+
+test('desktop: a model that did not compile has a one-cause band with Details and Dismiss, and a pane with Show details', async ($, on) => {
+  const { clock, toasts } = await start($, on, { surfaces: ['desktop'], show: { error: BINDER } })
+  await $.tool.call({ tool: 'Write', file_path: ORDERS, content: 'select order_dte from x' })
+  await clock.settle()
+  expect(toasts.some(t => t === "✖ orders didn't compile")).toBe(true)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: /didn't compile: / })).toBeDefined()
+  expect(((await band.find({ key: 'dbt-check-details' })) as any).props.variant).toBe('secondary')
+  expect(((await band.find({ key: 'dbt-check-dismiss' })) as any).props.role).toBe('dismiss')
+  await band.unmount()
+  const pane = await $.ui.mount({ ...CHECK, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: 'Compile & validate · orders' })).toBeDefined()
+  expect(await pane.find({ type: 'Code' })).toBeUndefined()
+  await pane.press({ key: 'check-details' })
+  await clock.settle()
+  expect(await pane.find({ type: 'Code' })).toBeDefined()
+  expect(label(await pane.find({ key: 'check-again' }))).toBe('Check again')
+  await pane.unmount()
 })

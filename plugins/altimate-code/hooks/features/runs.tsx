@@ -7,11 +7,13 @@ import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
 import type { RunRecord, RunRow, RunsState } from '../../types'
-import { runTool } from '../altimate-cli'
+import { later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { parseDbtCommand, type DbtInvocation } from '../dbt-command'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { desktopTable, type Cell } from '../desktop-table'
+import { appOnly, causeLine, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
+import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import type { BandUi, FeatureContext } from './index'
 
 const PANE = 'altimate-runs'
@@ -58,6 +60,16 @@ export type RunView = {
   failed: number
   skipped: number
   results: RunRow[]
+}
+
+/** A command as an app shows it: without the `cd <folder> &&` the plugin adds to replay it, or the environment assignments before dbt. */
+export function shownCommand(line: string): string {
+  let text = line.trim()
+  for (;;) {
+    const next = text.replace(/^cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*&&\s*/, '').replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S*)\s+/, '')
+    if (next === text) return text
+    text = next
+  }
 }
 
 /** The store's runs: session folder → newest first. */
@@ -603,18 +615,118 @@ export function register(on: On, context: FeatureContext) {
     } catch (error) {
       return { text: `Could not open the dbt runs: ${String(error)}` }
     }
-    return { text: 'The dbt runs are open.' }
+    // On an app the pane opening is the feedback.
+    return (await appOnly($)) ? {} : { text: 'The dbt runs are open.' }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     // Per render: the desktop's text is proportional, so its tables are drawn on the monospaced cell.
-    const onDesktop = e.surface !== 'terminal'
+    const onDesktop = isApp(e)
     const state = await read($, runsAtom)
     const runs = state?.runs ?? []
     const open = state?.open ? runs.find(run => run.id === state.open) : undefined
-    const show = (open: string | null) => update($, runsAtom, prev => (prev ? { ...prev, open } : prev))
+    const show = (open: string | null) => update($, runsAtom, prev => (prev ? { ...prev, open, passedOpen: false } : prev))
     const fill = (text: string) => $.prompt.fill({ text, mode: 'replace' })
+
+    if (onDesktop) {
+      const now = await $.clock.now()
+      const target = open ?? runs[0]
+      const failedRows = target ? target.rows.filter(row => isFailure(row.status)) : []
+      const passedRows = target ? target.rows.filter(row => PASSED.has(row.status)) : []
+      const latest = !!target && runs.find(one => one.project === target.project)?.id === target.id
+      const outcome = (run: RunRecord) => (run.failed > 0 ? `${run.passed} passed, ${run.failed} failed` : `${run.passed} passed`)
+      const tone = (run: RunRecord) => (run.failed > 0 ? ('error' as const) : ('success' as const))
+      const actions = target
+        ? [
+            latest && target.failed > 0 && target.retryLine ? <Button key="runs-retry" variant="primary" label="Re-run failed" onPress={() => fill(asked(target.retryLine))} /> : null,
+            <Button key="runs-rerun" variant="secondary" label="Re-run" onPress={() => fill(asked(target.commandLine))} />,
+            open && failedRows.length > 0 ? <Button key="runs-ask" variant="secondary" label="Ask Claude" onPress={() => later($, async () => void (await $.prompt.submit({ text: `The dbt command \`${target.commandLine}\` had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(row.message ?? '', 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.` })))} /> : null,
+            open ? <Button key="runs-back" plain label="All runs" onPress={() => show(null)} /> : null,
+          ]
+        : []
+      if (!target) {
+        return (
+          <Box key="runs" flexDirection="column">
+            {paneHeader({ Box, Text }, { key: 'runs-header', title: PANE_TITLE })}
+            {emptyState({ Box, Text }, { key: 'runs-empty', title: 'No dbt runs in this session yet.', body: 'Runs Claude starts show up here.' })}
+          </Box>
+        )
+      }
+      const header = paneHeader(
+        { Box, Text },
+        open
+          ? { key: 'runs-header', title: PANE_TITLE, subtitle: shownCommand(open.commandLine), status: { text: `dbt ${open.command} · ${outcome(open)} · ${seconds(open.elapsedSec)} · ${whenText(Date.parse(open.completedAt), now)}`, tone: tone(open) }, actions }
+          : { key: 'runs-header', title: PANE_TITLE, status: { text: `Last: dbt ${target.command} · ${outcome(target)}`, tone: tone(target) }, actions },
+      )
+      if (!open) {
+        return (
+          <Box key="runs" flexDirection="column">
+            {header}
+            {section({ Box, Text }, {
+              key: 'runs-list',
+              title: 'Runs',
+              count: runs.length,
+              children: desktopTable(
+                { Box, Text },
+                {
+                  key: 'runs-table',
+                  headers: ['Command', 'When', 'Time', 'Result'],
+                  max: [20, 12, 8, 30],
+                  rows: runs.map(run => [{ node: <Button key={`run-${run.id}`} label={`dbt ${run.command}`} onPress={() => show(run.id)} />, text: `dbt ${run.command}` }, whenText(Date.parse(run.completedAt), now), seconds(run.elapsedSec), { node: <Text color={run.failed > 0 ? 'error' : undefined}>{outcome(run)}</Text>, text: outcome(run) }] as Cell[]),
+                },
+              ),
+            })}
+          </Box>
+        )
+      }
+      const models = open.rows.filter(row => row.uniqueId.startsWith('model.')).map(row => row.name)
+      return (
+        <Box key="runs" flexDirection="column">
+          {header}
+          {failedRows.length > 0
+            ? section({ Box, Text }, {
+                key: 'runs-failures',
+                title: 'Failures',
+                count: failedRows.length,
+                children: desktopTable(
+                  { Box, Text },
+                  {
+                    key: 'runs-failures-table',
+                    headers: ['Test', 'Model', 'Message'],
+                    max: [30, 30, 100],
+                    rows: failedRows.slice(0, SHOWN_ROWS).map(row => {
+                      const parts = testParts(row.name, row.uniqueId, models)
+                      const test = row.uniqueId.startsWith('test.') ? parts.test || testLabelFromId(row.uniqueId) || 'Unnamed test' : '—'
+                      return [test, parts.model || '—', causeLine(row.message ?? '', 160)]
+                    }),
+                  },
+                ),
+              })
+            : null}
+          {passedRows.length > 0
+            ? section({ Box, Text }, {
+                key: 'runs-passed',
+                title: 'Passed',
+                count: passedRows.length,
+                children: state?.passedOpen ? (
+                  <Box flexDirection="column">
+                    {desktopTable({ Box, Text }, { key: 'runs-passed-table', headers: ['Name', 'Status', 'Time'], max: [50, 10, 8], rows: passedRows.slice(0, SHOWN_ROWS).map(row => [row.name, row.status, seconds(row.executionTimeSec)]) })}
+                    <Box>
+                      <Button key="runs-passed-hide" plain label="Hide passed" onPress={() => update($, runsAtom, prev => (prev ? { ...prev, passedOpen: false } : prev))} />
+                    </Box>
+                  </Box>
+                ) : (
+                  <Box>
+                    <Button key="runs-passed-show" plain label={`Show ${passedRows.length} passed`} onPress={() => update($, runsAtom, prev => (prev ? { ...prev, passedOpen: true } : prev))} />
+                  </Box>
+                ),
+              })
+            : null}
+          {open.total > open.rows.length ? <Text dimColor>and {open.total - open.rows.length} more nodes</Text> : null}
+        </Box>
+      )
+    }
 
     if (!open) {
       return (
@@ -622,15 +734,6 @@ export function register(on: On, context: FeatureContext) {
           <Text bold>dbt runs</Text>
           {runs.length === 0 ? (
             <Text dimColor>No dbt command has run in this project yet.</Text>
-          ) : onDesktop ? (
-            desktopTable(
-              { Box, Text },
-              {
-                key: 'runs-table',
-                headers: ['Command', 'Time', 'Result'],
-                rows: runs.map(run => [{ node: <Button key={`run-${run.id}`} label={run.command} onPress={() => show(run.id)} />, text: run.command }, seconds(run.elapsedSec), `${run.passed}/${run.total} passed`] as Cell[]),
-              },
-            )
           ) : (
             runs.map(run => (
               <Button
@@ -660,15 +763,7 @@ export function register(on: On, context: FeatureContext) {
         <Text dimColor>
           {open.command} · {seconds(open.elapsedSec)} · {open.passed}/{open.total} passed · {open.completedAt}
         </Text>
-        {onDesktop && (
-          <Box flexDirection="column">
-            {desktopTable({ Box, Text }, { key: 'runs-detail', headers: ['Status', 'Test', 'Time'], max: [10, 60, 10], rows: rows.map(row => [row.status, row.name, seconds(row.executionTimeSec)]) })}
-            {rows.filter(row => isFailure(row.status) && row.message).map(row => (
-              <Text key={`message-${rows.indexOf(row)}-${row.uniqueId}`} dimColor>{row.name}: {row.message}</Text>
-            ))}
-          </Box>
-        )}
-        {!onDesktop && rows.map(row => (
+        {rows.map(row => (
           <Box key={`row-${rows.indexOf(row)}-${row.uniqueId}`} flexDirection="column">
             <Text color={isFailure(row.status) ? 'error' : undefined}>
               {row.status} {row.name} {seconds(row.executionTimeSec)}

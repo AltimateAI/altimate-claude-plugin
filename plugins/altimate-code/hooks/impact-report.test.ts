@@ -18,6 +18,7 @@ import {
   type ModelChange,
   openersFor,
   planLines,
+  appPlanLines,
   reachOf,
   reportData,
   reportHtml,
@@ -261,6 +262,16 @@ describe('a plan', () => {
 
   test('while it looks them up, says so', () => {
     expect(planLines({ state: 'tracing', models: [{ ...model, modelLevel: null, tests: null, exposures: null, declared: null }], more: 0 })[1]).toBe('mrt_usage · tracing…')
+  })
+})
+
+describe('a plan on an app', () => {
+  const model = { name: 'mrt_usage', modelLevel: 3, tests: 1, exposures: 0, declared: 0, failed: false }
+
+  test('says no dashboards are declared when the project declares none, and keeps the terminal\'s distinction', () => {
+    expect(appPlanLines({ state: 'ready', models: [model], more: 0 })[1]).toBe('mrt_usage · 3 downstream models · 1 test · no dashboards declared')
+    expect(appPlanLines({ state: 'ready', models: [{ ...model, declared: 4 }], more: 0 })[1]).toBe('mrt_usage · 3 downstream models · 1 test · no dashboards')
+    expect(planLines({ state: 'ready', models: [model], more: 0 })[1]).toContain('no exposures declared')
   })
 })
 

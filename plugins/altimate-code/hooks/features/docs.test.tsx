@@ -230,6 +230,8 @@ type Options = {
     /** The check's manifest is rewritten (by another plugin run) while its coverage is read. */
     rewrittenWhileRead?: boolean
   }
+  /** The surfaces the session draws on, as `$.session.surfaces()` answers. */
+  surfaces?: string[]
 }
 
 /** A dbt project at /repo with the plugin's MCP server connected, and the session beneath the plugin. */
@@ -245,6 +247,7 @@ async function start($: any, on: any, options: Options = {}) {
   let clearing = false
   let downstreamReads = 0
   on('command.register', () => ({ value: { command: 'propagate' } }))
+  if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('session.end', () => ({ sessionId: 'test' }))
   on('turn.complete', (_: unknown, e: { answer: string }) => ({ text: e.answer }))
@@ -386,6 +389,74 @@ test('a written description is traced, only Original and Alias columns are offer
   const after = await $.ui.mount({ ...BAND, surface: 'terminal' } as any)
   expect(await after.find({ type: 'Text', text: /can take this description/ })).toBeUndefined()
   await after.unmount()
+})
+
+test('desktop: the pane opens with the copy title, a state line, Apply as the one primary action and a table of Copy, Column, Model and Match', async ($, on) => {
+  const { clock, submitted } = await start($, on)
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: 'Copy column descriptions' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: "2 downstream columns can use stg_orders.customer_id's description" })).toBeDefined()
+  for (const header of ['Copy', 'Column', 'Model', 'Match']) expect(await pane.find({ type: 'Text', text: header })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Same name' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Renamed' })).toBeDefined()
+  const apply: any = await pane.find({ key: 'docs-apply' })
+  const select: any = await pane.find({ key: 'docs-select' })
+  expect([apply.props.label, apply.props.variant, select.props.label, select.props.variant]).toEqual(['Apply to 2 columns', 'primary', 'Select none', 'secondary'])
+  // Select none empties the ticks, so Apply goes and Select all comes; a tick brings Apply back.
+  await pane.press({ key: 'docs-select' })
+  await clock.settle()
+  expect(await pane.find({ key: 'docs-apply' })).toBeUndefined()
+  expect(((await pane.find({ key: 'docs-select' })) as any).props.label).toBe('Select all')
+  await pane.press({ key: `docs-pick-${MANIFEST_PATH}|stg_orders.customer_id>model.shop.dim_customers.id` })
+  await clock.settle()
+  expect(((await pane.find({ key: 'docs-apply' })) as any).props.label).toBe('Apply to 1 column')
+  await pane.press({ key: 'docs-apply' })
+  await clock.settle()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('"dim_customers.id"')
+  expect(submitted[0]).not.toContain('fct_orders.customer_id')
+  await pane.unmount()
+})
+
+test('desktop: with nothing to copy the pane says what fills it', async ($, on) => {
+  await start($, on)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: 'Copy column descriptions' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Nothing to copy yet.' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'When Claude writes a column description, matching downstream columns show up here.' })).toBeDefined()
+  expect(await pane.find({ key: 'docs-apply' })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('desktop: the band names the column and offers Review, with Dismiss as the close control and no command in the text', async ($, on) => {
+  const { clock } = await start($, on, { surfaces: ['desktop'] })
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+  expect(await band.find({ type: 'Text', text: /stg_orders\.customer_id's description can go to 2 downstream columns/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /propagate/ })).toBeUndefined()
+  const review: any = await band.find({ key: 'docs-open' })
+  const dismiss: any = await band.find({ key: 'docs-dismiss-band' })
+  expect([review.props.label, review.props.variant, dismiss.props.role]).toEqual(['Review', 'secondary', 'dismiss'])
+  await band.press({ key: 'docs-dismiss-band' })
+  await clock.settle()
+  expect(await band.find({ key: 'docs-open' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('/propagate posts no transcript line on an app and keeps its line on the terminal', async ($, on) => {
+  const app = await start($, on, { surfaces: ['desktop'] })
+  const quiet: any = await $.command.run({ command: 'propagate' })
+  expect(quiet.text).toBeUndefined()
+  await app.clock.settle()
+})
+
+test('/propagate keeps its transcript line on the terminal', async ($, on) => {
+  await start($, on)
+  const loud: any = await $.command.run({ command: 'propagate' })
+  expect(loud.text).toContain('No column description has been written yet')
 })
 
 test('an edit that writes no new description traces nothing', async ($, on) => {

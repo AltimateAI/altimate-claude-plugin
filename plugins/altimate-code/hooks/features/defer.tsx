@@ -8,7 +8,9 @@
 import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
-import { runTool } from '../altimate-cli'
+import { later, runTool } from '../altimate-cli'
+import { appOnly } from '../dbt-mods-core'
+import { isApp } from '../desktop-kit'
 import { parseDbtCommand } from '../dbt-command'
 import { setStatusPart } from '../status-line'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
@@ -360,6 +362,13 @@ async function publish($: EngineInterface, state: DeferState) {
   await setStatusPart($, 'defer', statusText(state)).catch(() => {})
 }
 
+/** The state as a sentence for an app: "Deferral: off · target: dev". */
+function summary(state: DeferState | null): string {
+  if (!state?.projectDir) return 'No dbt project found in this folder.'
+  const on = state.override ?? state.enabled
+  return `Deferral: ${on && state.stateDir ? 'on' : 'off'} · target: ${state.target ?? state.defaultTarget ?? 'profile default'}`
+}
+
 function describe(state: DeferState | null): string {
   if (!state?.projectDir) return 'defer: no dbt project found in this folder.'
   const on = state.override ?? state.enabled
@@ -389,16 +398,18 @@ export function register(on: On, context: FeatureContext) {
       state = { ...state, override: word === 'on' }
       // A session that started while the setting was read has its own state.
       if (started === generation) await publish($, state)
+      if (await appOnly($)) return { text: `Deferral ${word} for this session.` }
       return { text: `Defer ${word} for this session.\n${describe(state)}` }
     }
     if (word === 'reset') {
       state = await load($, null)
       // A session that started before this command's reads finished has its own state.
       if (started === generation) await publish($, state)
+      if (await appOnly($)) return { text: `Deferral and target are back to the project's settings. ${summary(state)}` }
       return { text: `Defer and target back to the project's settings.\n${describe(state)}` }
     }
     if (word === '' || word === 'status') {
-      return { text: describe(state) }
+      return { text: (await appOnly($)) ? summary(state) : describe(state) }
     }
     return { text: 'Usage: /defer [status|on|off|reset]' }
   })
@@ -408,12 +419,14 @@ export function register(on: On, context: FeatureContext) {
     const started = generation
     let state = await ensure($)
     if (name === '') {
+      if (await appOnly($)) return { text: summary(state) }
       return { text: `target: ${state.target ?? state.defaultTarget ?? 'profile default'}${state.target ? ' (session)' : ''}${state.targets.length ? `\ntargets: ${state.targets.join(', ')}` : ''}` }
     }
     if (name === 'reset') {
       state = { ...state, target: null }
       // A session that started while the setting was read has its own state.
       if (started === generation) await publish($, state)
+      if (await appOnly($)) return { text: `dbt commands use the ${state.defaultTarget ?? 'profile default'} target again.` }
       return { text: `Target back to the profile default${state.defaultTarget ? ` (${state.defaultTarget})` : ''}.` }
     }
     if (!/^[\w.-]+$/.test(name)) return { text: `Not a target name: ${name}` }
@@ -423,6 +436,7 @@ export function register(on: On, context: FeatureContext) {
     if (!state.projectDir) return { text: 'No dbt project found in this folder, so there is no target to set.' }
     state = { ...state, target: name }
     if (started === generation) await publish($, state)
+    if (await appOnly($)) return { text: `dbt commands now use the ${name} target for this session.` }
     return { text: `dbt commands now run with --target ${name} (this session).` }
   })
 }
@@ -456,7 +470,22 @@ export async function sessionEnd($: EngineInterface, e: Args<'session.end'>) {}
 export async function bandLine($: EngineInterface, ui: BandUi): Promise<RenderElement | null> {
   const ran = await read($, ranAtom)
   if (!ran) return null
-  const { Text } = ui
+  const { Box, Button, Text } = ui
+  // The surface when the band's caller says it, else the session's.
+  if (ui.surface ? isApp(ui) : await appOnly($)) {
+    // What was added to the command: its flags, without the command words the transcript already shows.
+    const flags = ran.split('; ').map(part => part.replace(/^.*?\bdbt\s+[\w-]+\s*/, '').trim() || part).join('; ')
+    const state = await read($, deferAtom)
+    return (
+      <Box key="defer-band" flexDirection="row" alignItems="center" columnGap={2} flexWrap="wrap">
+        <Text>
+          <Text dimColor>↪ </Text>
+          <Text>Ran with {flags}</Text>
+        </Text>
+        {state?.target ? <Button key="defer-reset-target" variant="secondary" label="Reset target" onPress={() => later($, () => resetTarget($))} /> : null}
+      </Box>
+    )
+  }
   return (
     <Text>
       <Text dimColor>↪ ran as </Text>
@@ -464,6 +493,13 @@ export async function bandLine($: EngineInterface, ui: BandUi): Promise<RenderEl
       <Text dimColor> · /defer, /target</Text>
     </Text>
   )
+}
+
+/** The session's target back to the profile's default; the band's button and `/target reset` do the same. */
+async function resetTarget($: EngineInterface) {
+  const started = generation
+  const state = { ...(await ensure($)), target: null }
+  if (started === generation) await publish($, state)
 }
 
 /** The command to run in place of `e.command`; null keeps it. */

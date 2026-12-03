@@ -14,7 +14,9 @@ import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain
 import { later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { setStatusPart } from '../status-line'
-import { desktopTable } from '../desktop-table'
+import { desktopTable, type Cell } from '../desktop-table'
+import { appOnly } from '../dbt-mods-core'
+import { emptyState, isApp, notice, paneHeader } from '../desktop-kit'
 import type { BandUi, FeatureContext } from './index'
 
 const PANE = 'altimate-cte-profile'
@@ -291,7 +293,7 @@ async function settle($: EngineInterface, current: () => boolean) {
   if (timedAny && current()) {
     pendingContext = summaryOf(finished)
     const slowest = slowestFirst(finished.rows.filter(row => row.marginalMs !== undefined))[0]
-    if (slowest) $.ui.toast(`◆ profile-ctes · ${finished.model}: slowest is ${slowest.name} (+${ms(slowest.marginalMs)})`, { timeoutMs: 8000 })
+    if (slowest) $.ui.toast((await appOnly($)) ? `◆ ${finished.model}: slowest CTE is ${slowest.name} (+${ms(slowest.marginalMs)})` : `◆ profile-ctes · ${finished.model}: slowest is ${slowest.name} (+${ms(slowest.marginalMs)})`, { timeoutMs: 8000 })
   }
 }
 
@@ -301,7 +303,7 @@ export function register(on: On, context: FeatureContext) {
     // Claimed before anything is awaited: two commands in a row cannot both start a run.
     if (active) {
       await openPane($).catch(() => {})
-      return { text: 'A CTE profile is already running; the pane has a Stop button.' }
+      return (await appOnly($)) ? {} : { text: 'A CTE profile is already running; the pane has a Stop button.' }
     }
     const model = modelFor(e.args)
     if (!model) return { text: 'Name a model: /profile-ctes <model>, or read or edit one first.' }
@@ -317,14 +319,15 @@ export function register(on: On, context: FeatureContext) {
     }
     // The command answers now; the queries go on and the pane fills in.
     later($, () => profile($, model, generation))
-    return { text: `Profiling the CTEs of ${model}: each one is a warehouse query, the pane shows them as they finish.` }
+    return (await appOnly($)) ? {} : { text: `Profiling the CTEs of ${model}: each one is a warehouse query, the pane shows them as they finish.` }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     // Per render: the desktop's text is proportional, so its table is drawn on the monospaced cell.
-    const onDesktop = e.surface !== 'terminal'
+    const onDesktop = isApp(e)
     const state = await read($, stateAtom)
+    if (onDesktop) return desktopPane($, { Box, Button, Text }, state)
     if (!state) return <Text dimColor>Run /profile-ctes &lt;model&gt; to time a model's CTEs.</Text>
     const running = state.status === 'running' || state.status === 'listing'
     const timed = state.rows.filter(row => row.status === 'done').length
@@ -345,29 +348,7 @@ export function register(on: On, context: FeatureContext) {
           </Text>
         </Box>
         {state.message && <Text color="suggestion">{state.message}</Text>}
-        {onDesktop && state.rows.length > 0 && (
-          <Box flexDirection="column">
-            {desktopTable(
-              { Box, Text },
-              {
-                key: 'cte-table',
-                headers: ['CTE', 'Line', 'Own', 'Total', 'Rows'],
-                max: [30, 6, 20, 12, 10],
-                rows: slowestFirst(state.rows).map(row => [
-                  `${row.status === 'running' ? '… ' : row.status === 'failed' ? '✗ ' : ''}${row.name}`,
-                  String(row.line),
-                  row.marginalMs !== undefined ? `${ownPart(row)} (${row.tier})` : row.status === 'done' ? 'unknown' : '',
-                  row.status === 'done' ? ms(row.queryMs) : '',
-                  row.status === 'done' ? String(row.rows) : '',
-                ]),
-              },
-            )}
-            {slowestFirst(state.rows).filter(row => row.status === 'failed').map(row => (
-              <Text key={`failed-${row.clause}-${row.name}-${row.line}`} color="error">{row.name}: {row.error}</Text>
-            ))}
-          </Box>
-        )}
-        {!onDesktop && <Box flexDirection="column">
+        {<Box flexDirection="column">
           {slowestFirst(state.rows).map(row => (
             <Text key={`${row.clause}-${row.name}-${row.line}`} color={row.tier ? colour[row.tier] : row.status === 'failed' ? 'error' : undefined} dimColor={row.status === 'pending'}>
               {row.status === 'running' && '… '}
@@ -394,6 +375,83 @@ export function register(on: On, context: FeatureContext) {
       </Box>
     )
   })
+}
+
+/** The pane on an app: the state in the header, the timings as a table with the heat as a coloured word. */
+async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text: any }, state: CteProfileState | null) {
+  const { Box, Button, Text } = ui
+  if (!state) {
+    return (
+      <Box flexDirection="column">
+        {paneHeader({ Box, Text }, { key: 'cte-header', title: 'CTE timings' })}
+        {emptyState({ Box, Text }, { key: 'cte-empty', title: 'Nothing timed yet', body: "Ask Claude to time a dbt model's CTEs: each one is a warehouse query, and the timings fill in here." })}
+      </Box>
+    )
+  }
+  const running = state.status === 'running' || state.status === 'listing'
+  const timed = state.rows.filter(row => row.status === 'done').length
+  const failed = state.rows.filter(row => row.status === 'failed').length
+  const settled = timed + failed
+  const slowest = slowestFirst(state.rows.filter(row => row.status === 'done' && row.marginalMs !== undefined))[0]
+  const total = state.rows.reduce((sum, row) => sum + (row.marginalMs ?? 0), 0)
+  const heat = { hot: { word: 'Hot', tint: 'error' }, warm: { word: 'Warm', tint: 'warning' }, cool: { word: 'Cool', tint: 'success' } } as const
+  const failures = failed > 0 ? ` · ${failed} failed` : ''
+  const status: { text: string; tone: 'neutral' | 'success' | 'warning' | 'error' } | undefined =
+    state.status === 'listing' ? { text: 'Listing the CTEs…', tone: 'neutral' }
+    : state.status === 'running' ? { text: `Timing ${Math.min(settled + 1, state.rows.length)} of ${state.rows.length}…`, tone: 'neutral' }
+    : state.status === 'stopping' ? { text: 'Stopping after the running query…', tone: 'neutral' }
+    : state.status === 'stopped' ? { text: `Stopped: ${timed} of ${state.rows.length} timed${failures}`, tone: 'warning' }
+    : state.rows.length > 0 ? { text: `${timed} of ${state.rows.length} timed${slowest ? ` · slowest: ${slowest.name} (+${ms(slowest.marginalMs)})` : ''}${failures}`, tone: failed > 0 ? 'warning' : 'success' }
+    : state.status === 'failed' && state.message ? { text: state.message === NEEDS_NEWER ? 'Timing CTEs needs a newer Altimate version.' : state.message, tone: 'error' }
+    : undefined
+  const ordered = slowestFirst(state.rows)
+  const rows = ordered.map((row): Cell[] => {
+    const own: Cell =
+      row.status === 'failed'
+        ? { node: <Text color="error">Failed</Text>, text: 'Failed' }
+        : row.marginalMs !== undefined && row.tier
+          ? { node: <Text><Text>{row.underReads ? '≈0 ms' : `+${ms(row.marginalMs)}`}  </Text><Text color={heat[row.tier].tint}>{heat[row.tier].word}</Text></Text>, text: `${row.underReads ? '≈0 ms' : `+${ms(row.marginalMs)}`}  ${heat[row.tier].word}` }
+          : row.status === 'running' ? 'Timing…' : row.status === 'done' ? 'Unknown' : ''
+    return [
+      row.name,
+      String(row.line),
+      own,
+      row.status === 'done' ? ms(row.queryMs) : '',
+      row.status === 'done' ? String(row.rows) : '',
+      row.status === 'done' && row.marginalMs !== undefined && total > 0 ? `${Math.round((row.marginalMs / total) * 100)}%` : '',
+    ]
+  })
+  return (
+    <Box flexDirection="column">
+      {paneHeader(
+        { Box, Text },
+        {
+          key: 'cte-header',
+          title: 'CTE timings',
+          subtitle: state.model,
+          status,
+          actions: [
+            running ? <Button key="cte-stop" variant="secondary" label="Stop" onPress={() => later($, () => requestStop($))} /> : null,
+            !running && state.status !== 'stopping' && timed > 0 ? (
+              <Button key="cte-send" variant="secondary" label="Ask Claude about the slowest" onPress={() =>
+                later($, async () => {
+                  await $.prompt.submit({ text: `${summaryOf(state)}\n\nWhich CTE is worth optimizing first, and how?` })
+                  // Claude has it now: the next tool result does not carry it again.
+                  pendingContext = null
+                })
+              } />
+            ) : null,
+          ],
+        },
+      )}
+      {state.message && !(state.status === 'failed' && state.rows.length === 0) ? notice({ Box, Text }, { key: 'cte-message', tone: 'warning', text: state.message }) : null}
+      {state.rows.length > 0 ? desktopTable({ Box, Text }, { key: 'cte-table', headers: ['CTE', 'Line', 'Own time', 'Total', 'Rows', 'Share'], max: [30, 6, 24, 12, 10, 8], rows }) : null}
+      {ordered.filter(row => row.status === 'failed').map(row => (
+        <Text key={`failed-${row.clause}-${row.name}-${row.line}`} color="error">{row.name}: {row.error}</Text>
+      ))}
+      {state.rows.length === 0 && state.status !== 'listing' ? emptyState({ Box, Text }, { key: 'cte-none', title: 'This model has no CTEs to time.' }) : null}
+    </Box>
+  )
 }
 
 /** After the session started: the place to register commands. */

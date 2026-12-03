@@ -14,6 +14,8 @@ import { openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { desktopTable, type Cell } from '../desktop-table'
+import { appOnly } from '../dbt-mods-core'
+import { emptyState, isApp, notice, paneHeader, section } from '../desktop-kit'
 import type { BandUi, FeatureContext } from './index'
 
 const PANE = 'altimate-sql-graph'
@@ -210,6 +212,8 @@ export function register(on: On, context: FeatureContext) {
     }
     // One backend call and one warehouse metadata read, per command, never per edit.
     const landed = await within($, COMMAND_WAIT_MS, load($, model))
+    // On an app the pane shows the graph itself, so only the "opened" line is dropped.
+    if (landed === 'shown' && (await appOnly($))) return {}
     if (landed === null) return { text: `The SQL graph for ${shownModel} is loading; the pane shows it when it is ready.` }
     if (landed === 'replaced') return { text: `The SQL graph for ${shownModel} was replaced by a newer /sql-graph.` }
     return { text: landed === 'shown' ? `The SQL graph for ${shownModel} is open.` : ((await read($, stateAtom))?.shown?.message ?? `No SQL graph for ${shownModel}.`) }
@@ -219,9 +223,9 @@ export function register(on: On, context: FeatureContext) {
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
     // Per render: the desktop's text is proportional, so its table is drawn on the monospaced cell.
-    const onDesktop = e.surface !== 'terminal'
     const Code = 'Code' in ui ? (ui as any).Code : null
     const shown = (await read($, stateAtom))?.shown
+    if (isApp(e)) return desktopPane($, { Box, Button, Text, Code }, shown ?? null)
     if (!shown) {
       return (
         <Box key="sql-graph" flexDirection="column">
@@ -256,21 +260,7 @@ export function register(on: On, context: FeatureContext) {
         <Text key="title" bold>
           {`SQL graph · ${plain(shown.model)} · ${nodes.length} nodes`}
         </Text>
-        {onDesktop &&
-          desktopTable(
-            { Box, Text },
-            {
-              key: 'sql-graph-table',
-              headers: ['CTE', 'Type', 'Columns', 'From'],
-              max: [30, 14, 8, 50],
-              rows: nodes.map(node => {
-                const from = inputsOf(graph, node.id).map(id => nameOf.get(id) ?? id)
-                const label = `${node.id === shown.selected ? '▸ ' : ''}${plain(node.name)}`
-                return [{ node: <Button key={`node-${node.id}`} plain label={label} onPress={() => select(node.id)} />, text: label }, plain(node.type), String(node.columns.length), from.map(plain).join(', ')] as Cell[]
-              }),
-            },
-          )}
-        {!onDesktop && nodes.map(node => {
+        {nodes.map(node => {
           const from = inputsOf(graph, node.id).map(id => nameOf.get(id) ?? id)
           const text = `${plain(node.name)} (${plain(node.type)}) · ${node.columns.length} ${node.columns.length === 1 ? 'column' : 'columns'}${from.length ? ` · from ${from.map(plain).join(', ')}` : ''}`
           return <Button key={`node-${node.id}`} label={`${node.id === shown.selected ? '▸' : ' '} ${text}`} onPress={() => select(node.id)} />
@@ -278,14 +268,86 @@ export function register(on: On, context: FeatureContext) {
         {chosen ? (
           <Box key="sql" flexDirection="column" marginTop={1}>
             <Text key="node" bold>{plain(chosen.name)}</Text>
-            {onDesktop && Code && chosen.sql ? <Code key="text" source={sqlText(chosen.sql)} language="sql" /> : <Text key="text">{chosen.sql ? sqlText(chosen.sql) : '(no SQL)'}</Text>}
+            <Text key="text">{chosen.sql ? sqlText(chosen.sql) : '(no SQL)'}</Text>
           </Box>
         ) : (
-          <Text key="hint" dimColor>{onDesktop ? 'Select a CTE to see its SQL.' : 'Press a row to see its SQL.'}</Text>
+          <Text key="hint" dimColor>Press a row to see its SQL.</Text>
         )}
       </Box>
     )
   })
+}
+
+/** The pane on an app: the model's nodes as a table, the chosen one's SQL as code. */
+async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text: any; Code: any }, shown: NonNullable<SqlGraphState['shown']> | null) {
+  const { Box, Button, Text, Code } = ui
+  if (!shown) {
+    return (
+      <Box key="sql-graph" flexDirection="column">
+        {paneHeader({ Box, Text }, { key: 'sql-graph-header', title: PANE_TITLE })}
+        {emptyState({ Box, Text }, { key: 'sql-graph-empty', title: 'No model selected', body: 'Open or mention a dbt model, and ask Claude to graph its SQL.' })}
+      </Box>
+    )
+  }
+  const model = plain(shown.model)
+  if (shown.loading) {
+    return (
+      <Box key="sql-graph" flexDirection="column">
+        {paneHeader({ Box, Text }, { key: 'sql-graph-header', title: PANE_TITLE, subtitle: model, status: { text: 'Reading the model and its CTEs…', tone: 'neutral' } })}
+      </Box>
+    )
+  }
+  if (!shown.graph) {
+    return (
+      <Box key="sql-graph" flexDirection="column">
+        {paneHeader({ Box, Text }, { key: 'sql-graph-header', title: PANE_TITLE, subtitle: model })}
+        {notice({ Box, Text }, {
+          key: 'sql-graph-error',
+          tone: 'error',
+          text: `Couldn't read the SQL for ${model}`,
+          action: <Button key="sql-graph-retry" variant="secondary" label="Try again" onPress={() => later($, async () => void (await load($, shown.model)))} />,
+        })}
+        <Text dimColor>{plain(shown.message ?? `No SQL graph for ${shown.model}.`)}</Text>
+      </Box>
+    )
+  }
+  const graph = shown.graph
+  const nodes = orderNodes(graph)
+  const chosen = nodes.find(node => node.id === shown.selected)
+  const nameOf = new Map(nodes.map(node => [node.id, node.name]))
+  const ctes = nodes.filter(node => node.type === 'cte').length
+  // The final select is what nothing else reads.
+  const consumed = new Set(graph.edges.map(([from]) => from))
+  const finals = nodes.filter(node => node.type !== 'cte' && !consumed.has(node.id)).length
+  const select = (id: string) => later($, () => showing($, shown.request, { selected: id }))
+  return (
+    <Box key="sql-graph" flexDirection="column">
+      {paneHeader({ Box, Text }, { key: 'sql-graph-header', title: PANE_TITLE, subtitle: model, status: { text: `${ctes} ${ctes === 1 ? 'CTE' : 'CTEs'} · ${finals} final select${finals === 1 ? '' : 's'}`, tone: 'neutral' } })}
+      {section({ Box, Text }, {
+        key: 'sql-graph-nodes',
+        title: 'CTEs',
+        count: nodes.length,
+        children: desktopTable(
+          { Box, Text },
+          {
+            key: 'sql-graph-table',
+            headers: ['CTE', 'Type', 'Columns', 'Reads from'],
+            max: [30, 14, 8, 50],
+            rows: nodes.map(node => {
+              const from = inputsOf(graph, node.id).map(id => nameOf.get(id) ?? id)
+              const label = `${node.id === shown.selected ? '▸ ' : ''}${plain(node.name)}`
+              return [{ node: <Button key={`node-${node.id}`} plain label={label} onPress={() => select(node.id)} />, text: label }, plain(node.type), String(node.columns.length), from.map(plain).join(', ')] as Cell[]
+            }),
+          },
+        ),
+      })}
+      {section({ Box, Text }, {
+        key: 'sql-graph-sql',
+        title: chosen ? `SQL · ${plain(chosen.name)}` : 'SQL',
+        children: chosen ? (chosen.sql && Code ? <Code key="text" source={sqlText(chosen.sql)} language="sql" /> : <Text key="text">{chosen.sql ? sqlText(chosen.sql) : '(no SQL)'}</Text>) : <Text dimColor>Select a CTE to see its SQL.</Text>,
+      })}
+    </Box>
+  )
 }
 
 /** After the session started: the place to register commands. */

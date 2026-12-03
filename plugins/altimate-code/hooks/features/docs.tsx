@@ -10,6 +10,9 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import type { DocsCandidate, DocsCoverageView, DocsGroup, DocsState } from '../../types'
 import { later, runTool, within } from '../altimate-cli'
+import { appOnly } from '../dbt-mods-core'
+import { desktopTable, type Cell } from '../desktop-table'
+import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import { nextCheckOf, type CheckLanded } from '../dbt-mods'
 import { setStatusPart } from '../status-line'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
@@ -590,6 +593,154 @@ async function openPane($: EngineInterface) {
   await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true })
 }
 
+/** Sends the ticked columns of the offers drawn to Claude as one request, and clears what was sent. */
+function applyOffers($: EngineInterface, drawn: Set<string>) {
+  // The conversation the press was made in: a /clear while the offers are read starts another.
+  const pressedIn = conversation
+  return later($, async () => {
+    if (applying) return
+    // What is ticked now, not what was drawn: a tick or a withdrawn offer may have landed since the render.
+    const state = (await read($, docsAtom)) ?? empty()
+    // An offer that arrived after the draw waits for the next Apply: it was never shown.
+    const groups = state.groups.filter(group => group.candidates.length > 0 && drawn.has(offerKey(group)))
+    const prompt = applyPrompt(groups, state.skipped)
+    if (!prompt || applying || pressedIn !== conversation) return
+    applying = true
+    const marks: string[] = []
+    const sent = new Set(sentGroups(groups, state.skipped).map(group => offerKey(group)))
+    try {
+      for (const group of groups) {
+        for (const one of group.candidates) {
+          if (state.skipped.includes(candidateKey(group, one))) continue
+          const key = appliedKey(group.manifest, one.model, one.column)
+          applied.set(key, group.description)
+          marks.push(key)
+        }
+      }
+      try {
+        const answer = (await $.prompt.submit({ text: prompt })) as { drop?: unknown } | undefined
+        // A request the engine or a hook refused was not sent: the offers stay for the next Apply.
+        if (answer && typeof answer === 'object' && answer.drop !== undefined) {
+          for (const key of marks) applied.delete(key)
+          return
+        }
+      } catch (error) {
+        // A request that was not sent asked for nothing.
+        for (const key of marks) applied.delete(key)
+        throw error
+      }
+      if (pressedIn === conversation) copiedThisSession += marks.length
+      // Only what was sent is cleared: an offer that arrived meanwhile stays.
+      await update($, docsAtom, prev => {
+        const left = (prev?.groups ?? []).filter(group => !sent.has(offerKey(group)))
+        return { ...(prev ?? empty()), groups: left, skipped: (prev?.skipped ?? []).filter(key => left.some(group => key.startsWith(groupPrefix(group)))) }
+      })
+      await showStatus($)
+    } finally {
+      applying = false
+    }
+  })
+}
+
+/** Drops every offer, the pane's Dismiss and the band's. */
+function dismissOffers($: EngineInterface) {
+  return later($, async () => {
+    await update($, docsAtom, prev => ({ ...(prev ?? empty()), groups: [], skipped: [] }))
+    await showStatus($)
+  })
+}
+
+/** The pane on an app: the offers as a table of tick, column, model and match, Apply as the one primary action. */
+async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text: any }, state: DocsState, groups: DocsGroup[], drawn: Set<string>, picked: number) {
+  const { Box, Button, Text } = ui
+  const total = groups.reduce((sum, group) => sum + group.candidates.length, 0)
+  const coverage = state.coverage
+  const only = groups.length === 1 ? groups[0]! : null
+  const header = paneHeader(
+    { Box, Text },
+    {
+      key: 'docs-header',
+      title: 'Copy column descriptions',
+      status: total
+        ? { text: only ? `${plural(total, 'downstream column')} can use ${only.model}.${only.column}'s description` : `${plural(total, 'downstream column')} can use the descriptions Claude wrote`, tone: 'neutral' }
+        : undefined,
+      actions: total
+        ? [
+            picked > 0 ? <Button key="docs-apply" variant="primary" label={`Apply to ${plural(picked, 'column')}`} onPress={() => applyOffers($, drawn)} /> : null,
+            <Button
+              key="docs-select"
+              variant="secondary"
+              label={picked === total ? 'Select none' : 'Select all'}
+              onPress={() =>
+                update($, docsAtom, prev => ({
+                  ...(prev ?? empty()),
+                  skipped: picked === total ? groups.flatMap(group => group.candidates.map(one => candidateKey(group, one))) : [],
+                }))
+              }
+            />,
+            <Button key="docs-dismiss" plain label="Dismiss" onPress={() => dismissOffers($)} />,
+          ]
+        : [],
+    },
+  )
+  return (
+    <Box flexDirection="column">
+      {header}
+      {total === 0
+        ? emptyState({ Box, Text }, copiedThisSession > 0
+            ? { key: 'docs-empty', title: 'Nothing left to copy.', body: `${plural(copiedThisSession, 'downstream column')} went to Claude. When Claude writes another column description, matching downstream columns show up here.` }
+            : { key: 'docs-empty', title: 'Nothing to copy yet.', body: 'When Claude writes a column description, matching downstream columns show up here.' })
+        : null}
+      {groups.map(group =>
+        section({ Box, Text }, {
+          key: `docs-${groupKey(group.manifest, group.model, group.column)}`,
+          title: `${group.model}.${group.column}`,
+          count: group.candidates.length,
+          children: (
+            <Box flexDirection="column">
+              <Text dimColor>{group.description}</Text>
+              {desktopTable(
+                { Box, Text },
+                {
+                  key: `docs-table-${groupKey(group.manifest, group.model, group.column)}`,
+                  headers: ['Copy', 'Column', 'Model', 'Match'],
+                  max: [6, 30, 30, 12],
+                  rows: group.candidates.map((one): Cell[] => {
+                    const key = candidateKey(group, one)
+                    const ticked = !state.skipped.includes(key)
+                    const mark = ticked ? '☑' : '☐'
+                    return [
+                      { node: <Button key={`docs-pick-${key}`} plain label={mark} onPress={() => update($, docsAtom, prev => ({ ...(prev ?? empty()), skipped: ticked ? [...(prev?.skipped ?? []), key] : (prev?.skipped ?? []).filter(k => k !== key) }))} />, text: mark },
+                      one.column,
+                      one.model,
+                      one.lens === 'Alias' ? 'Renamed' : 'Same name',
+                    ]
+                  }),
+                },
+              )}
+            </Box>
+          ),
+        }),
+      )}
+      {coverage
+        ? section({ Box, Text }, {
+            key: 'docs-coverage',
+            title: 'Documentation coverage',
+            children: (
+              <Box flexDirection="column">
+                <Text>
+                  {coverage.model}: {coverage.documented} of {coverage.total} columns documented ({coverage.percent}%)
+                </Text>
+                {coverage.missing.length ? <Text dimColor>No description: {coverage.missing.slice(0, MAX_NAMES).join(', ')}</Text> : null}
+                {coverage.stale ? <Text dimColor>Read from before the last edit; the next check reads it again.</Text> : null}
+              </Box>
+            ),
+          })
+        : null}
+    </Box>
+  )
+}
+
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async $ => {
@@ -598,6 +749,8 @@ export function register(on: On, context: FeatureContext) {
     } catch (error) {
       return { text: `Could not open Altimate docs: ${String(error)}` }
     }
+    // On an app the pane opening is the feedback.
+    if (await appOnly($)) return {}
     const state = await read($, docsAtom)
     const text = state?.groups.length
       ? 'Descriptions to copy are in the side pane.'
@@ -614,6 +767,7 @@ export function register(on: On, context: FeatureContext) {
     const drawn = new Set(groups.map(group => offerKey(group)))
     const picked = groups.reduce((sum, group) => sum + group.candidates.filter(one => !state.skipped.includes(candidateKey(group, one))).length, 0)
     const coverage = state.coverage
+    if (isApp(e)) return desktopPane($, { Box, Button, Text }, state, groups, drawn, picked)
     return (
       <Box flexDirection="column">
         <Text bold>docs</Text>
@@ -652,53 +806,7 @@ export function register(on: On, context: FeatureContext) {
             <Button
               key="docs-apply"
               label={`Apply to ${plural(picked, 'column')}`}
-              onPress={() => {
-                // The conversation the press was made in: a /clear while the offers are read starts another.
-                const pressedIn = conversation
-                return later($, async () => {
-                  if (applying) return
-                  // What is ticked now, not what was drawn: a tick or a withdrawn offer may have landed since the render.
-                  const state = (await read($, docsAtom)) ?? empty()
-                  // An offer that arrived after the draw waits for the next Apply: it was never shown.
-                  const groups = state.groups.filter(group => group.candidates.length > 0 && drawn.has(offerKey(group)))
-                  const prompt = applyPrompt(groups, state.skipped)
-                  if (!prompt || applying || pressedIn !== conversation) return
-                  applying = true
-                  const marks: string[] = []
-                  const sent = new Set(sentGroups(groups, state.skipped).map(group => offerKey(group)))
-                  try {
-                    for (const group of groups) {
-                      for (const one of group.candidates) {
-                        if (state.skipped.includes(candidateKey(group, one))) continue
-                        const key = appliedKey(group.manifest, one.model, one.column)
-                        applied.set(key, group.description)
-                        marks.push(key)
-                      }
-                    }
-                    try {
-                      const answer = (await $.prompt.submit({ text: prompt })) as { drop?: unknown } | undefined
-                      // A request the engine or a hook refused was not sent: the offers stay for the next Apply.
-                      if (answer && typeof answer === 'object' && answer.drop !== undefined) {
-                        for (const key of marks) applied.delete(key)
-                        return
-                      }
-                    } catch (error) {
-                      // A request that was not sent asked for nothing.
-                      for (const key of marks) applied.delete(key)
-                      throw error
-                    }
-                    if (pressedIn === conversation) copiedThisSession += marks.length
-                    // Only what was sent is cleared: an offer that arrived meanwhile stays.
-                    await update($, docsAtom, prev => {
-                      const left = (prev?.groups ?? []).filter(group => !sent.has(offerKey(group)))
-                      return { ...(prev ?? empty()), groups: left, skipped: (prev?.skipped ?? []).filter(key => left.some(group => key.startsWith(groupPrefix(group)))) }
-                    })
-                    await showStatus($)
-                  } finally {
-                    applying = false
-                  }
-                })
-              }}
+              onPress={() => applyOffers($, drawn)}
             />
             <Button
               key="docs-dismiss"
@@ -752,6 +860,23 @@ export async function bandLine($: EngineInterface, ui: BandUi): Promise<RenderEl
   const group = [...(state?.groups ?? [])].reverse().find(one => one.candidates.length > 0)
   if (!state || !group) return null
   const { Box, Button, Text } = ui
+  // The surface when the band's caller says it, else the session's.
+  if (ui.surface ? isApp(ui) : await appOnly($)) {
+    return (
+      <Box key="docs-band" flexDirection="column">
+        <Text>
+          <Text color="warning">◆ </Text>
+          <Text>
+            {group.model}.{group.column}'s description can go to {plural(group.candidates.length, 'downstream column')}
+          </Text>
+        </Text>
+        <Box>
+          <Button key="docs-open" variant="secondary" label="Review" onPress={() => later($, () => openPane($))} />
+          <Button key="docs-dismiss-band" role="dismiss" label="Dismiss" onPress={() => dismissOffers($)} />
+        </Box>
+      </Box>
+    )
+  }
   return (
     <Box key="docs-band" flexDirection="column">
       <Text>

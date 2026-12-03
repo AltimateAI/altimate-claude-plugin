@@ -1305,3 +1305,40 @@ test('desktop: the band says not-traced short with a Run dbt compile button that
   expect(tools.length).toBeGreaterThan(traced)
   await band.unmount()
 })
+
+test('desktop: the band has a primary Open report, a secondary Open lineage and a Dismiss that is the native close control; the terminal buttons carry none of them', async ($, on) => {
+  const { turn } = await start($, on, { openers: { 'xdg-open': 0 } })
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  const band: any = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await band.find({ key: 'lineage-report-open' }))?.props).toMatchObject({ variant: 'primary', label: 'Open report' })
+  expect((await band.find({ key: 'lineage-open' }))?.props).toMatchObject({ variant: 'secondary', label: 'Open lineage' })
+  expect((await band.find({ key: 'lineage-summary-dismiss' }))?.props).toMatchObject({ role: 'dismiss', label: 'Dismiss' })
+  await band.unmount()
+  const terminal: any = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  for (const key of ['lineage-report-open', 'lineage-open', 'lineage-summary-dismiss']) {
+    const props = (await terminal.find({ key }))?.props
+    expect(props?.variant).toBeUndefined()
+    expect(props?.role).toBeUndefined()
+  }
+  await terminal.unmount()
+})
+
+test('desktop: a plan going up for approval reads "Before you approve" with one plain row per model; the terminal keeps its lines', async ($, on) => {
+  const impact = (args: Record<string, any>) => (args.column ? {} : { test_count: 12, exposures: [], exposures_declared: 0 })
+  const { clock } = await start($, on, { impact })
+  await $.turn.start({ text: 'plan it', turnId: 'p1' })
+  await clock.settle()
+  await $.tool.call({ tool: 'ExitPlanMode', plan: 'Round revenue in `fct_orders` (models/fct_orders.sql); check `stg_payments`.', planFilePath: '/plans/p.md' } as any)
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: 'Before you approve: this plan touches 2 dbt models' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no dashboards' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /model level|nothing has changed/ })).toBeUndefined()
+  expect(await band.find({ key: 'lineage-report-open' })).toBeUndefined()
+  await band.unmount()
+  const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await terminal.find({ type: 'Text', text: /^◆ Before this plan · it names 2 dbt models/ })).toBeDefined()
+  await terminal.unmount()
+})

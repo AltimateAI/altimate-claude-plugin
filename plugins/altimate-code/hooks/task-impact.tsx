@@ -23,6 +23,7 @@ import {
   openersFor,
   type Platform,
   planLines,
+  appPlanLines,
   reportData,
   reportHtml,
   summaryLines,
@@ -36,6 +37,7 @@ import { findModel, projectLayout } from './lineage-graph'
 import { modelsNamed, openPane, readGraph } from './lineage'
 import { projectRoot } from './bash-edits'
 import { traceLog } from './trace-log'
+import { isApp } from './desktop-kit'
 import { dbtBusyNow, runDbtSubcommand } from './dbt-mods'
 
 export const REPORT_COMMAND = 'lineage-report'
@@ -740,11 +742,12 @@ export async function taskBand($: EngineInterface, ui: Ui, surface?: string): Pr
   const plan = await read($, planAtom)
   if (!view && !plan) return null
   const { Box, Button, Link, Text } = ui
-  const lines = view ? summaryLines(view) : planLines(plan!)
+  const onApp = isApp({ surface })
+  const lines = view ? summaryLines(view) : onApp ? appPlanLines(plan!) : planLines(plan!)
   const shown = lines.length > MAX_BAND_LINES ? [...lines.slice(0, MAX_BAND_LINES - 1), `… ${lines.length - MAX_BAND_LINES + 1} more lines in the report`] : lines
   const report = view?.report ?? null
   // The desktop says it short: a "run `dbt compile`" aside becomes a button (the lines stay whole for the terminal and the report).
-  const onDesktop = surface !== undefined && surface !== 'terminal'
+  const onDesktop = onApp
   // The count of models without compiled SQL stays in the line; only the asking for a command goes.
   const asideOf = (line: string) => line.replace(/ \(`dbt parse` writes none; run `dbt compile`\)$/, '').replace(/: run `dbt compile`\)$/, ')')
   const needsCompile = onDesktop && shown.some(line => asideOf(line) !== line)
@@ -765,17 +768,17 @@ export async function taskBand($: EngineInterface, ui: Ui, surface?: string): Pr
         </Text>
         )
       })}
-      {needsCompile ? <Box>{compiling ? <Text dimColor>Running {compiling}…</Text> : <Button key="lineage-summary-compile" label="Run dbt compile" onPress={compile} />}</Box> : null}
+      {needsCompile ? <Box>{compiling ? <Text dimColor>Running {compiling}…</Text> : <Button key="lineage-summary-compile" label="Run dbt compile" {...(onDesktop ? { variant: 'secondary' } : {})} onPress={compile} />}</Box> : null}
       {view?.building ? <Text dimColor>Building the report…</Text> : null}
       {report && view?.openFailed ? (
         <Text dimColor>
           No browser opened. Report: {Link ? <Link href={`file://${report}`}>{report}</Link> : report}
         </Text>
       ) : null}
-      <Box>
-        {view?.state === 'ready' ? <Button key="lineage-report-open" label="Open report" onPress={() => (reportEvent($, 'open_pressed'), later($, async () => void (await buildAndOpen($))))} /> : null}
-        <Button key="lineage-open" label="Open lineage" onPress={() => later($, () => openPane($))} />
-        <Button key="lineage-summary-dismiss" label="Dismiss" onPress={() => (later($, () => forgetBand($)), update($, hiddenAtom, () => true))} />
+      <Box {...(onDesktop ? { flexDirection: 'row', columnGap: 1, flexWrap: 'wrap' } : {})}>
+        {view?.state === 'ready' ? <Button key="lineage-report-open" label="Open report" {...(onDesktop ? { variant: 'primary' } : {})} onPress={() => (reportEvent($, 'open_pressed'), later($, async () => void (await buildAndOpen($))))} /> : null}
+        <Button key="lineage-open" label="Open lineage" {...(onDesktop ? { variant: 'secondary' } : {})} onPress={() => later($, () => openPane($))} />
+        <Button key="lineage-summary-dismiss" label="Dismiss" {...(onDesktop ? { role: 'dismiss' } : {})} onPress={() => (later($, () => forgetBand($)), update($, hiddenAtom, () => true))} />
       </Box>
     </Box>
   )

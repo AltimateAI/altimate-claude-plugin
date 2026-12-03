@@ -482,3 +482,43 @@ test('a rewrite the chain gave up on, which finishes while the command runs as w
   expect(seen.bash.at(-1)).toBe('dbt build -s x')
   expect((ran.context ?? []).some((line: string) => line.startsWith('◆ dbt · this command ran as'))).toBe(false)
 })
+
+const composer = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } }
+const NO_DEFER = { enabled: false, mode: 'none', defaultTarget: 'dev', targets: ['dev', 'prod'] }
+
+test('on an app the band says what the command ran with and offers Reset target, with no slash commands', async ($, on) => {
+  const seen = start($, on, NO_DEFER)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('ui.render', ($$: any, e: any) => {
+    const { Box } = $$.ui.resolve(e)
+    return h(Box, { key: 'engine' }) as any
+  })
+  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'target', args: 'prod', ...composer })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s x' })
+  expect(seen.bash.at(-1)).toBe('dbt build --target prod -s x')
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: 'Ran with --target prod' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /\/defer|\/target/ })).toBeUndefined()
+  const reset: any = await band.find({ key: 'defer-reset-target' })
+  expect([reset.props.label, reset.props.variant]).toEqual(['Reset target', 'secondary'])
+  await band.press({ key: 'defer-reset-target' })
+  await seen.clock.settle()
+  // The session's target is gone: the next command is not given one.
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s y' })
+  expect(seen.bash.at(-1)).toBe('dbt build -s y')
+  await band.unmount()
+})
+
+test('on an app the replies are plain sentences; the terminal keeps its own', async ($, on) => {
+  start($, on, DEFER)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  const reply = async (command: string, args: string) => ((await $.command.run({ command, args, ...composer })) as any).text
+  expect(await reply('target', 'dev')).toBe('dbt commands now use the dev target for this session.')
+  expect(await reply('defer', 'status')).toBe('Deferral: on · target: dev')
+  expect(await reply('defer', 'off')).toBe('Deferral off for this session.')
+  expect(await reply('target', '')).toBe('Deferral: off · target: dev')
+  expect(await reply('target', 'reset')).toBe('dbt commands use the dev target again.')
+})

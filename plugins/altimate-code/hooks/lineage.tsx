@@ -19,6 +19,7 @@ import { bashChanged, commandDir, forgetProjects, normalize, projectRoot, projec
 import { traceLog } from './trace-log'
 import { dbtBusyNow, runDbtSubcommand } from './dbt-mods'
 import { desktopTable, type Cell } from './desktop-table'
+import { emptyState, facts, isApp, notice, paneHeader, section, type Tone } from './desktop-kit'
 import { forgetPaneSizes, loadPaneSizesOnce, noteTerminal, paneTerminalColumns, paneRequest, sizeControls, type PaneSpec } from './pane-size'
 import { columnOf, drawingSize, drawLayered, drawStack, endsView, foldersView, graphView, sliceRows, type Layered, type ViewKind } from './lineage-layout'
 import {
@@ -186,6 +187,8 @@ const relative = (root: string, path: string) => path.slice(root.length).replace
 
 // The model the person last asked for (/lineage, a press, r): the only one warehouse lineage is asked about.
 let askedFor: string | null = null
+// The model the person last asked for by name: what Try again looks up when nothing is shown.
+let lastAsked: string | null = null
 // The follow sequence when this conversation began: a follow from before it sets nothing of this one's.
 let conversationSeq = 0
 // Set once a dbt project is seen this session: until then an answer never walks the session's folder.
@@ -1276,7 +1279,30 @@ function desktopNote(text: string): { text: string; run: 'compile' | 'parse' | n
   if (then) return { text: `${then[1]}.`, run: then[2] as 'compile' | 'parse', retry: false }
   if (/ Run `dbt parse` for columns and dashboards\.$/.test(text)) return { text: 'No target/manifest.json: lineage from the SQL files only.', run: 'parse', retry: false }
   if (/ Press r to retry\.$/.test(text)) return { text: `${text.replace(/ Press r to retry\.$/, '').replace(/: is dbt still writing it\?$/, '')}.`, run: null, retry: true }
-  return { text, run: null, retry: false }
+  const failed = /^(dbt_lineage|impact_analysis) failed: (.*)$/.exec(text)
+  if (failed) return { text: `${failed[1] === 'dbt_lineage' ? "Couldn't read column lineage" : "Couldn't trace the column"}: ${plainWords(failed[2]!)}`, run: null, retry: true }
+  if (/^Column reach failed: /.test(text)) return { text: text.replace(/^Column reach failed: /, "Couldn't trace the column: "), run: null, retry: true }
+  return { text: plainWords(text), run: null, retry: false }
+}
+
+/** Tool names read as plain words on an app. */
+const plainWords = (text: string) =>
+  text
+    .replace(/^Column reach needs an altimate-code build whose impact_analysis reports column_reach\.$/, 'Column reach needs a newer Altimate version.')
+    .replace(/needs an altimate-code build whose dbt_lineage supports include_graph/, 'needs a newer Altimate version')
+    .replace(/\bcolumn_reach\b/g, 'column reach')
+    .replace(/\bdbt_lineage\b/g, 'column lineage')
+    .replace(/\bimpact_analysis\b/g, 'impact analysis')
+    .replace(/\baltimate-code did not answer\b/g, 'Altimate did not answer')
+
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+/** How a column source such as `"int_orders"."order_id"` reads on an app. */
+const sourceName = (source: string) => source.replace(/"/g, '')
+const RISK: Record<ImpactView['severity'], { text: string; tone: Tone }> = {
+  SAFE: { text: 'Safe', tone: 'success' },
+  LOW: { text: 'Low', tone: 'success' },
+  MEDIUM: { text: 'Medium', tone: 'warning' },
+  HIGH: { text: 'High', tone: 'error' },
 }
 
 const DESKTOP_LIST_ROWS = 12
@@ -1396,6 +1422,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // Fullscreen docks the pane beside the chat from 110 columns; otherwise it sits above the prompt.
     const where = e.presentation?.isFullscreen && e.presentation.columns >= DOCK_COLUMNS ? 'beside the chat' : 'above the prompt'
     if (model) {
+      lastAsked = model
       // The reply says what the lookup found, when it lands in time; a slow one (a manifest read through
       // altimate-code) goes on, and the pane shows its answer. A message left from before is not this one's.
       await update($, messageAtom, () => null)
@@ -1611,8 +1638,9 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
     const Svg = 'Svg' in ui ? (ui as any).Svg : null
+    const Select = (ui as any).Select
     // Every surface but the terminal draws proportional text: no character art there, the Svg or a plain list instead.
-    const onDesktop = e.surface !== 'terminal'
+    const onDesktop = isApp(e)
     const useSvg = !!Svg && onDesktop
     const focus = await read($, focusAtom)
     const graph = await read($, graphAtom)
@@ -1631,6 +1659,33 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const node = focus && graph ? graph.nodes[focus.model] : null
 
     if (!focus || !graph || !node) {
+      if (onDesktop) {
+        const busy = await dbtBusyNow($)
+        const again = () => later($, async () => void (lastAsked ? await follow($, { model: lastAsked, open: true }) : await openPane($)))
+        const parse = () =>
+          later($, async () => {
+            const root = (await projectRoot($, await $.session.root().catch(() => '.'), false).catch(() => null)) ?? (await $.session.root().catch(() => '.'))
+            if ((await runDbtSubcommand($, root, 'parse')) && lastAsked) await follow($, { model: lastAsked, open: true })
+          })
+        const body = !message
+          ? emptyState(ui, { key: 'lineage-empty', title: 'Open or mention a dbt model to see its lineage.' })
+          : /^No dbt manifest/.test(message)
+            ? emptyState(ui, {
+                key: 'lineage-no-manifest',
+                title: 'No dbt manifest yet',
+                body: 'dbt writes one when it parses the project. Lineage fills in once it exists.',
+                action: busy ? <Text dimColor>Running {busy}…</Text> : <Button key="lineage-run-parse" label="Run dbt parse" variant="primary" onPress={parse} />,
+              })
+            : /^Not inside a dbt project/.test(message) || /^No dbt model matches/.test(message)
+              ? emptyState(ui, { key: 'lineage-empty', title: /^No dbt model matches/.test(message) ? message : 'Open or mention a dbt model to see its lineage.', body: /^Not inside/.test(message) ? "This folder isn't inside a dbt project." : undefined })
+              : notice(ui, { key: 'lineage-load-error', tone: 'error', text: desktopNote(message).text, action: <Button key="lineage-try-again" label="Try again" variant="secondary" onPress={again} /> })
+        return (
+          <Box flexDirection="column">
+            {paneHeader(ui, { key: 'lineage-header', title: 'Lineage' })}
+            {body}
+          </Box>
+        )
+      }
       return (
         <Box flexDirection="column">
           <Text bold>lineage</Text>
@@ -1807,15 +1862,10 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const reload = () => later($, async () => void (await follow($, { model: focus.model, refresh: true })))
     const dbtBusy = await dbtBusyNow($)
     // The desktop's note: a short line, and the command it asks for as a button.
-    const noteLine = (text: string, key: string, mark = '') => {
-      const note = desktopNote(text)
-      return (
-        <Box key={key} flexDirection="row" flexWrap="wrap" columnGap={1}>
-          <Text color="warning">{mark}{note.text}</Text>
-          {note.run && (dbtBusy ? <Text dimColor>Running {dbtBusy}…</Text> : <Button key={`${key}-run`} label={`Run dbt ${note.run}`} onPress={() => runThenReload(note.run!)} />)}
-          {note.retry && <Button key={`${key}-retry`} label="Try again" onPress={reload} />}
-        </Box>
-      )
+    const noteLine = (text: string, key: string, mark = '', built?: ReturnType<typeof desktopNote>) => {
+      const note = built ?? desktopNote(text)
+      const action = note.run ? (dbtBusy ? <Text dimColor>Running {dbtBusy}…</Text> : <Button key={`${key}-run`} label={`Run dbt ${note.run}`} variant="secondary" onPress={() => runThenReload(note.run!)} />) : note.retry ? <Button key={`${key}-retry`} label="Try again" variant="secondary" onPress={reload} /> : undefined
+      return notice(ui, { key, text: `${mark}${note.text}`, action })
     }
     // Rows of one direction as a table: no drawn boxes, so nothing depends on the font.
     const nodeTable = (key: string, rows: { node: GraphNode; depth: number }[], side: 'up' | 'down') => {
@@ -1863,6 +1913,236 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       }
       return rows
     }
+    if (onDesktop) {
+      const fromText = focus.via === 'tools' ? 'From Altimate column lineage' : focus.via === 'sql' ? 'From SQL files' : 'From dbt manifest'
+      const cut = [graph.upTruncated && 'upstream', graph.truncated && 'downstream'].filter(Boolean).join(' and ')
+      const kind = node.materialized ? sentence(node.materialized) : node.type === 'model' ? 'Model' : sentence(node.type)
+      const risk = RISK[counts.severity]
+      const ask = () => later($, async () => void (await $.prompt.submit({ text: `Explain the lineage of ${node.name}${column ? `.${column}` : ''} and what a change to it would affect.` })))
+      const pickView = async (value: string) => {
+        await update($, viewAtom, () => (value === 'list' ? 'list' : 'graph'))
+        await update($, viewChosenAtom, () => true)
+      }
+      const dashboardsLine =
+        unseenDashboards.length > 0 ? (
+          <Text key="lineage-dashboards" color="warning">
+            ◆ {plural(dashboards.length, 'dashboard')} downstream{unseenDashboards.length < dashboards.length ? ` (${unseenDashboards.length} not drawn)` : ''}: {unseenDashboards.slice(0, 6).map(row => row.node.label ?? row.node.name).join(' · ')}
+            {unseenDashboards.length > 6 ? ` · +${unseenDashboards.length - 6} more` : ''}
+          </Text>
+        ) : null
+      const chip = (id: string) => <Button key={`follow-${id}`} plain label={graph.nodes[id]!.name} onPress={() => later($, async () => void (await follow($, { model: id })))} />
+      const graphBody = desktopSvg ? (
+        <Box flexDirection="column" rowGap={1}>
+          <Svg key="lineage-svg" source={toSvg(graph, focus.model)} alt={describeGraph(graph, focus.model)} isInteractive />
+          {neighbours.length > 0 && (
+            <Box key="lineage-follow" flexDirection="row" flexWrap="wrap" columnGap={1} alignItems="center">
+              <Text dimColor>Related models</Text>
+              {neighbours.map(chip)}
+              {allNeighbours > neighbours.length && <Text dimColor>+ {allNeighbours - neighbours.length} more</Text>}
+              {allNeighbours > neighbours.length && <Button key="lineage-show-list" plain label="Show list" onPress={() => pickView('list')} />}
+            </Box>
+          )}
+          {dashboardsLine}
+        </Box>
+      ) : (
+        <Box flexDirection="column" rowGap={1}>
+          <Box flexDirection="column">
+            <Text weight="bold">Upstream · {upstreamRows().length}</Text>
+            {nodeTable('lineage-up-list', upstreamRows(), 'up')}
+          </Box>
+          <Box flexDirection="column">
+            <Text weight="bold">Downstream · {downstreamOf(graph, focus.model).rows.length}</Text>
+            {nodeTable('lineage-down-list', downstreamOf(graph, focus.model).rows, 'down')}
+          </Box>
+        </Box>
+      )
+      const stateNotes = [
+        stale && noteLine(stale, 'lineage-stale', '⚠ '),
+        message && noteLine(message, 'lineage-message'),
+        columns?.note && (/no compiled sql/i.test(columns.note) ? noteLine('', 'lineage-columns-note', '⚠ ', { text: `No compiled SQL for ${node.name}, so column lineage is unknown.`, run: 'compile', retry: false }) : <Text key="lineage-columns-note" color="warning">⚠ {plainWords(columns.note)}</Text>),
+      ].filter(Boolean)
+      const reachOf1 = (key: string) => (
+        <Box key={key} flexDirection="column" rowGap={0}>
+          {reach ? (
+            <>
+              <Text weight="bold">
+                {column} · used by {plural(reach.models.length, 'model')}
+                {reach.uncertain.length + reach.untraced.length > 0 ? ` (+${reach.uncertain.length + reach.untraced.length} may)` : ''} ·{' '}
+                {reach.exposures.length === 0 ? 'no dashboards' : plural(reach.exposures.length, 'dashboard')}
+                {reach.truncated ? ' (stopped early)' : ''}
+              </Text>
+              {reach.exposuresError ? <Text color="warning">Dashboards could not be read: {firstLine(reach.exposuresError)}</Text> : null}
+              {reach.exposures.length > 0 ? <Text dimColor>{reach.exposures.join(' · ')}</Text> : null}
+              {reach.uncertainExposures.length > 0 ? (
+                <Text color="warning">
+                  + {plural(reach.uncertainExposures.length, 'dashboard')} on models that may read it: {reach.uncertainExposures.slice(0, 3).join(' · ')}
+                </Text>
+              ) : null}
+              {reach.uncertain.length > 0 ? (
+                <Text color="warning">
+                  + {reach.uncertain.length} may read it: {reach.uncertain.slice(0, 4).map(one => one.name).join(', ')}
+                </Text>
+              ) : null}
+              {reach.untraced.length > 0 ? (
+                <Box flexDirection="row" flexWrap="wrap" columnGap={1} alignItems="center">
+                  <Text color="warning">
+                    {reach.untraced.length} not traced ({/no compiled sql/i.test(reach.untraced[0]!.reason) ? 'no compiled SQL' : reach.untraced[0]!.reason}): {reach.untraced.slice(0, 4).map(one => one.name).join(', ')}
+                  </Text>
+                  {/no compiled sql/i.test(reach.untraced[0]!.reason) && (dbtBusy ? <Text dimColor>Running {dbtBusy}…</Text> : <Button key="reach-compile" label="Run dbt compile" variant="secondary" onPress={() => runThenReload('compile')} />)}
+                </Box>
+              ) : null}
+              {reach.models.length > 0 ? (
+                <Text dimColor>
+                  {reach.models.slice(0, 6).map(one => one.name).join(', ')}
+                  {reach.models.length > 6 ? `, +${reach.models.length - 6}` : ''}
+                </Text>
+              ) : null}
+            </>
+          ) : focus.via === 'sql' ? (
+            <Box flexDirection="row" flexWrap="wrap" columnGap={1} alignItems="center">
+              <Text dimColor>Column reach needs a compiled manifest.</Text>
+              {dbtBusy ? <Text dimColor>Running {dbtBusy}…</Text> : <Button key="reach-needs-compile" label="Run dbt compile" variant="secondary" onPress={() => runThenReload('compile')} />}
+            </Box>
+          ) : (
+            <Text dimColor>Tracing {column} through downstream models…</Text>
+          )}
+        </Box>
+      )
+      const confidence = columns ? `${sentence(String(columns.confidence))}-confidence column lineage` : loading ? 'Reading column lineage…' : null
+      return (
+        <Box flexDirection="column" gap={1}>
+          {paneHeader(ui, {
+            key: 'lineage-header',
+            title: node.name,
+            subtitle: `${kind} · ${node.path ?? node.id}`,
+            actions: [
+              <Button key="lineage-refresh" variant="secondary" hotkey="r" label="Refresh" onPress={reload} />,
+              <Button key="lineage-ask" variant="secondary" hotkey="a" label="Ask Claude" onPress={ask} />,
+            ],
+          })}
+          {stateNotes}
+          {answer.length > 0 &&
+            section(ui, {
+              key: 'lineage-answer',
+              title: "Models in Claude's answer",
+              count: answer.length,
+              children: (
+                <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+                  {answer.map(one => (
+                    <Button key={`answer-${one.id}`} plain label={one.id === focus.model ? `▸${one.name}` : one.name} onPress={() => later($, async () => void (await follow($, { model: one.id, root: one.root, manifest: one.manifest, open: true })))} />
+                  ))}
+                </Box>
+              ),
+            })}
+          {section(ui, {
+            key: 'lineage-graph-section',
+            title: 'Graph',
+            children: (
+              <Box flexDirection="column" rowGap={1}>
+                <Box flexDirection="row" justifyContent="space-between" alignItems="center" columnGap={2} flexWrap="wrap">
+                  <Text dimColor>
+                    {fromText}
+                    {cut ? ` · ${cut} cut at 500 nodes` : ''}
+                  </Text>
+                  {useSvg &&
+                    (Select ? (
+                      <Select
+                        key="lineage-view"
+                        label="View"
+                        value={desktopSvg ? 'graph' : 'list'}
+                        options={[
+                          { value: 'graph', label: 'Graph' },
+                          { value: 'list', label: 'List' },
+                        ]}
+                        onSelect={pickView}
+                      />
+                    ) : (
+                      <Button key="lineage-view" label={desktopSvg ? 'Show list' : 'Show graph'} onPress={() => pickView(desktopSvg ? 'list' : 'graph')} />
+                    ))}
+                </Box>
+                {graphBody}
+              </Box>
+            ),
+          })}
+          {facts(ui, {
+            key: 'lineage-facts',
+            items: [
+              { label: 'Downstream', value: `${counts.direct} direct, ${counts.transitive}${graph.truncated ? '+' : ''} further` },
+              { label: 'Tests', value: column ? testCountText(graph, focus.model, column, counts.tests).replace(/ tests?\b/, '') : String(counts.tests) },
+              { label: 'Risk', value: risk.text, tone: risk.tone },
+            ],
+          })}
+          {warehouse &&
+            section(ui, {
+              key: 'lineage-warehouse',
+              title: 'Observed in the warehouse',
+              children: (
+                <Box flexDirection="column">
+                  <Text dimColor>{warehouse.server}</Text>
+                  {warehouse.edges.length === 0 ? (
+                    <Text dimColor>No warehouse lineage for {warehouse.table}</Text>
+                  ) : (
+                    warehouse.edges.slice(0, 8).map((edge, i) => {
+                      const table = edge.target ?? '(stage)'
+                      const known = edge.target ? relationNames.get(edge.target.toLowerCase()) : undefined
+                      return (
+                        <Box key={`wh-${i}`} justifyContent="space-between">
+                          <Text>{known ? known.name : table}</Text>
+                          <Text dimColor>hop {edge.hop}</Text>
+                        </Box>
+                      )
+                    })
+                  )}
+                  {warehouse.complete &&
+                    (graph.children[focus.model] ?? [])
+                      .map(child => graph.nodes[child])
+                      .filter(child => FOLLOWABLE.has(child?.type ?? '') && child!.relation && !warehouse.edges.some(edge => edge.target?.toLowerCase() === child!.relation))
+                      .slice(0, 3)
+                      .map(child => (
+                        <Box key={`wh-miss-${child!.id}`} justifyContent="space-between">
+                          <Text>{child!.name}</Text>
+                          <Text color="error">not seen in the warehouse</Text>
+                        </Box>
+                      ))}
+                </Box>
+              ),
+            })}
+          {section(ui, {
+            key: 'lineage-columns',
+            title: 'Columns',
+            count: columnNames.length,
+            children: (
+              <Box flexDirection="column" rowGap={1}>
+                {confidence && <Text dimColor>{confidence}</Text>}
+                {columnNames.length === 0 ? (
+                  <Text dimColor>No columns known for {node.name}.</Text>
+                ) : (
+                  desktopTable(
+                    { Box, Text },
+                    {
+                      key: 'lineage-columns-table',
+                      headers: ['Column', 'Comes from', 'Used by'],
+                      rows: columnNames.slice(0, 12).map(name => {
+                        const sources = columns?.columns.find(one => one.name === name)?.sources ?? []
+                        const label = `${name === column ? '▸ ' : ''}${name}`
+                        const used: Cell = name === column ? (reach ? plural(reach.models.length, 'model') : '…') : { node: <Button key={`col-${name}-reach`} plain label="Show" onPress={() => selectColumn(name)} />, text: 'Show' }
+                        return [{ node: <Button key={`col-${name}-pick`} plain label={label} onPress={() => selectColumn(name === column ? null : name)} />, text: label }, sources.map(sourceName).join(', '), used] as Cell[]
+                      }),
+                    },
+                  )
+                )}
+                {columnNames.length > 12 && <Text dimColor>+ {columnNames.length - 12} more</Text>}
+                {column && (
+                  <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1}>
+                    {reachOf1('lineage-column-card')}
+                  </Box>
+                )}
+              </Box>
+            ),
+          })}
+        </Box>
+      )
+    }
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
@@ -1886,7 +2166,6 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             </Box>
           )}
           {/* altimate-code's "No compiled SQL found" says what to run, not why or what then: a `dbt parse` manifest, and the reload. */}
-          {columns?.note && onDesktop && (/no compiled sql/i.test(columns.note) ? noteLine(`No compiled SQL for ${node.name}, so column lineage is unknown: run \`dbt compile\`, then press r`, 'lineage-columns-note', '⚠ ') : <Text color="warning">⚠ {columns.note}</Text>)}
           {columns?.note && !onDesktop && <Text color="warning">⚠ {/no compiled sql/i.test(columns.note) ? `no compiled SQL for ${node.name} in this manifest (\`dbt parse\` writes none), so its column lineage is unknown: run \`dbt compile\`, then press r (a compile Claude runs reloads the pane by itself)` : columns.note}</Text>}
           {sizes}
         </Box>

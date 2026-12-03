@@ -1,6 +1,8 @@
 // What the dbt mods read from dbt's own output and files, with no engine calls: dbt's JSON log
 // lines, run_results.json, the manifest, `dbt --version` and `dbt debug`. Kept apart from the hooks so
 // each reading is tested on dbt's real output.
+import type { EngineInterface } from 'claude-code'
+
 import type { DbtFailure, DoctorCheck, ModelContext, QueryResult } from '../types'
 import { isDbtSubcommand, parseDbtCommand, type DbtInvocation } from './dbt-command'
 import { withoutComment } from './lineage-graph'
@@ -585,6 +587,86 @@ export function failuresFrom(runResults: unknown, manifest?: { nodes?: Record<st
   return out
 }
 
+/** The failures with each generic test's readable name from the manifest's test metadata, where it gives one. */
+export function labelled(failures: DbtFailure[], manifest?: { nodes?: Record<string, any> } | null): DbtFailure[] {
+  return failures.map(one => {
+    const label = testLabel(manifest?.nodes?.[one.id])
+    return label ? { ...one, label } : one
+  })
+}
+
+/** A generic test's name as a person reads it, from the manifest's test metadata: "accepted_values on stg_orders.status". Null for a node that is not a generic test. */
+export function testLabel(node: any): string | null {
+  const generic = node?.test_metadata?.name
+  if (typeof generic !== 'string' || !generic) return null
+  const nodes: unknown[] = Array.isArray(node.depends_on?.nodes) ? node.depends_on.nodes : []
+  const attached = typeof node.attached_node === 'string' ? node.attached_node : nodes.find(one => typeof one === 'string' && /^(model|seed|snapshot|source)\./.test(one))
+  const model = typeof attached === 'string' ? attached.split('.').slice(2).join('.') : ''
+  const column = typeof node.column_name === 'string' && node.column_name ? node.column_name : typeof node.test_metadata?.kwargs?.column_name === 'string' ? node.test_metadata.kwargs.column_name : ''
+  if (model) return `${generic} on ${model}${column ? `.${column}` : ''}`
+  return column ? `${generic} on ${column}` : generic
+}
+
+const BUILTIN_TESTS = ['not_null', 'unique', 'accepted_values', 'relationships']
+const BUILTIN_NAME = new RegExp(`^(${BUILTIN_TESTS.join('|')})_(.+?)(?:__.*)?$`)
+// A test name that a generic test can start with, up to the model it is attached to.
+const GENERIC_PREFIX = new RegExp(`^(?:${BUILTIN_TESTS.join('|')}|dbt_utils_[a-z0-9_]+|dbt_expectations_[a-z0-9_]+)$`)
+const PACKAGE_NAME = /^(?:dbt_utils|dbt_expectations)_/
+
+/**
+ * A run's test row as Test and Model cells, from its name alone (a run has no manifest): a generic test is
+ * `<test>_<model>_<column>[__<arguments and hash>]`, split at a model the same run lists when there is one. A
+ * package test (dbt_utils, dbt_expectations) has no fixed length, so it is split only at a known model; otherwise
+ * it keeps its whole name, as does a singular test.
+ */
+export function testParts(name: string, uniqueId: string, models: readonly string[] = []): { test: string; model: string } {
+  if (!uniqueId.startsWith('test.')) return { test: '', model: name }
+  const base = name.replace(/__.*$/, '')
+  for (const model of [...models].sort((a, b) => b.length - a.length)) {
+    const at = base.indexOf(`_${model}`)
+    if (at <= 0) continue
+    const after = base.slice(at + model.length + 1)
+    if (after !== '' && !after.startsWith('_')) continue
+    if (!GENERIC_PREFIX.test(base.slice(0, at))) continue
+    return { test: base.slice(0, at), model: after === '' ? model : `${model}.${after.slice(1)}` }
+  }
+  if (PACKAGE_NAME.test(name)) return { test: name, model: '' }
+  const match = BUILTIN_NAME.exec(name)
+  // A singular test (no hash on its id) that happens to start like a generic one is not split.
+  if (!match || uniqueId.split('.').length === 3) return { test: name, model: '' }
+  return { test: match[1]!, model: match[2]! }
+}
+
+/** What a test row is called when its name says nothing: the unique_id's own name, without the hash of its arguments. */
+export function testLabelFromId(uniqueId: string): string {
+  const parts = uniqueId.split('.')
+  if (parts.length >= 4 && /^[0-9a-f]{5,}$/.test(parts[parts.length - 1]!)) parts.pop()
+  return parts.length >= 3 ? parts[parts.length - 1]! : ''
+}
+
+/** The first line of a dbt error that says what went wrong: dbt's "Runtime Error in model …" headers and the like are not the cause. */
+export function causeLine(text: string, max = 200): string {
+  const lines = stripAnsi(text)
+    .split('\n')
+    .map(line => line.replace(/^\d\d:\d\d:\d\d\s+/, '').trim())
+    .filter(Boolean)
+  const header = /^(Encountered an error:?|(Compilation|Database|Runtime|Parsing|Binder|Catalog|Conversion|Invalid Input)? ?Error( in [^:]*)?:?)$/i
+  const line = lines.find(one => !header.test(one)) ?? lines[0] ?? ''
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+}
+
+/** Whether the session draws only on apps: a terminal's transcript is where routine lines go, an app's pane and band say it. */
+export async function appOnly($: EngineInterface): Promise<boolean> {
+  const surfaces = await $.session.surfaces().catch(() => [] as readonly string[])
+  return surfaces.length > 0 && !surfaces.includes('terminal')
+}
+
+/** A path with the home folder written `~`. */
+export async function shortHome($: EngineInterface, path: string): Promise<string> {
+  const home = (await $.env.get('HOME').catch(() => undefined))?.replace(/\/+$/, '')
+  return home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path
+}
+
 /** dbt's output as text, in the order it was printed: a `--log-format json` line becomes its message, a plain line stays. */
 function logText(output: string): string {
   const lines: string[] = []
@@ -968,4 +1050,16 @@ export function columnWidths(result: Pick<QueryResult, 'columns' | 'rows'>, colu
     }
   }
   return widths
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** When something happened, as a person says it: "just now", "5 min ago", "2 h ago", then the date ("3 Dec"). */
+export function whenText(at: number, now: number): string {
+  const minutes = Math.floor((now - at) / 60_000)
+  if (!(at > 0)) return ''
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} h ago`
+  const date = new Date(at)
+  return `${date.getDate()} ${MONTHS[date.getMonth()]}`
 }
