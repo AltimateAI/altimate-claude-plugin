@@ -396,3 +396,18 @@ test('a malformed node or edge from the backend is dropped, and a node without c
   expect(await ui.find({ type: 'Text', text: '(no SQL)' })).toBeDefined()
   await ui.unmount()
 })
+
+test('desktop: the nodes are a table with CTE, Type, Columns and From, each row pressable, and the SQL is code', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const header of ['CTE', 'Type', 'Columns', 'From']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Select a CTE to see its SQL.' })).toBeDefined()
+  await ui.press({ key: 'node-paid' })
+  await clock.settle()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(code.props.language).toBe('sql')
+  expect(code.props.source).toContain("where status = 'paid'")
+  await ui.unmount()
+})

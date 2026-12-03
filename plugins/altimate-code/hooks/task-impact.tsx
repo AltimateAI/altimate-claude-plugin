@@ -35,6 +35,8 @@ import {
 import { findModel, projectLayout } from './lineage-graph'
 import { modelsNamed, openPane, readGraph } from './lineage'
 import { projectRoot } from './bash-edits'
+import { traceLog } from './trace-log'
+import { dbtBusyNow, runDbtSubcommand } from './dbt-mods'
 
 export const REPORT_COMMAND = 'lineage-report'
 // Under the project's target/, which dbt already keeps out of git.
@@ -201,7 +203,7 @@ async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[
     const id = changeId(await projects.get(key)!, relative(one.root, file), modelName(file))
     changes.push({ model: modelName(file), ...(id ?? {}), file: relative(one.root, file), root: one.root, columns, ...(all.length > columns.length ? { more: all.length - columns.length } : {}), ...(values.length ? { values } : {}), ended: fingerprint(current) })
   }
-  if (changes.length > MAX_MODELS) $.ui.log(`lineage-summary · ${changes.length} models changed; tracing the first ${MAX_MODELS}`)
+  if (changes.length > MAX_MODELS) await traceLog($, `lineage-summary · ${changes.length} models changed; tracing the first ${MAX_MODELS}`)
   return changes.slice(0, MAX_MODELS)
 }
 
@@ -405,6 +407,29 @@ async function finishTask($: EngineInterface, t: Task) {
   reportEvent($, 'summary_shown')
   // One line: a log line draws a newline as a replacement glyph.
   $.ui.log(summaryLines(view).map(line => line.trim()).join(' · '))
+}
+
+/** Compiles each project the task changed a model in, then traces the task's columns again from the fresh manifests. */
+async function compileTaskProjects($: EngineInterface) {
+  const done = finished
+  const roots = [...new Set(done?.changes.map(one => one.root) ?? [])]
+  if (!done || roots.length === 0) {
+    $.ui.toast('No dbt project to compile for this task.', { timeoutMs: 6000 })
+    return
+  }
+  let compiled = false
+  for (const root of roots) {
+    if (await runDbtSubcommand($, root, 'compile')) {
+      compiled = true
+      // The copy of the manifest the task was traced from is the old one: read the project's own again.
+      done.manifests = { ...done.manifests, [root]: null }
+    }
+  }
+  if (!compiled) return
+  done.full = null
+  const traces = await (done.downs = traceDown($, done))
+  if (finished !== done) return
+  await update($, summaryAtom, () => summaryOf(done.changes, traces, null))
 }
 
 export type ReportAction = 'summary_shown' | 'open_pressed' | 'command_run' | 'built' | 'build_failed' | 'no_browser'
@@ -709,7 +734,7 @@ export async function startTaskImpact($: EngineInterface) {
 type Ui = { Box: any; Button: any; Text: any; Link?: any }
 
 /** The summary of the last task that changed a model, or a plan's models; drawn by the plugin's one band hook. */
-export async function taskBand($: EngineInterface, ui: Ui): Promise<RenderElement | null> {
+export async function taskBand($: EngineInterface, ui: Ui, surface?: string): Promise<RenderElement | null> {
   if (await read($, hiddenAtom)) return null
   const view = await read($, summaryAtom)
   const plan = await read($, planAtom)
@@ -718,9 +743,18 @@ export async function taskBand($: EngineInterface, ui: Ui): Promise<RenderElemen
   const lines = view ? summaryLines(view) : planLines(plan!)
   const shown = lines.length > MAX_BAND_LINES ? [...lines.slice(0, MAX_BAND_LINES - 1), `… ${lines.length - MAX_BAND_LINES + 1} more lines in the report`] : lines
   const report = view?.report ?? null
+  // The desktop says it short: a "run `dbt compile`" aside becomes a button (the lines stay whole for the terminal and the report).
+  const onDesktop = surface !== undefined && surface !== 'terminal'
+  // The count of models without compiled SQL stays in the line; only the asking for a command goes.
+  const asideOf = (line: string) => line.replace(/ \(`dbt parse` writes none; run `dbt compile`\)$/, '').replace(/: run `dbt compile`\)$/, ')')
+  const needsCompile = onDesktop && shown.some(line => asideOf(line) !== line)
+  const compiling = needsCompile ? await dbtBusyNow($) : null
+  const compile = () => later($, () => compileTaskProjects($))
   return (
     <Box key="lineage-summary" flexDirection="column">
-      {shown.map((line, i) => (
+      {shown.map((full, i) => {
+        const line = onDesktop ? asideOf(full) : full
+        return (
         <Text
           key={`lineage-summary-${i}`}
           color={i === 0 ? 'claude' : line.startsWith('⚠') ? 'warning' : line.startsWith('✓') ? 'success' : undefined}
@@ -729,7 +763,9 @@ export async function taskBand($: EngineInterface, ui: Ui): Promise<RenderElemen
         >
           {line}
         </Text>
-      ))}
+        )
+      })}
+      {needsCompile ? <Box>{compiling ? <Text dimColor>Running {compiling}…</Text> : <Button key="lineage-summary-compile" label="Run dbt compile" onPress={compile} />}</Box> : null}
       {view?.building ? <Text dimColor>Building the report…</Text> : null}
       {report && view?.openFailed ? (
         <Text dimColor>

@@ -36,6 +36,8 @@ const status = atom({ plugin: 'altimate-code', key: 'status' } as const, null, {
 })
 const busy = atom({ plugin: 'altimate-code', key: 'busy' } as const, null as Busy | null)
 const message = atom({ plugin: 'altimate-code', key: 'message' } as const, null as string | null)
+// Whether this session's background scans have started: the terminal's start does them, an app's first draw does.
+const scansStarted = atom({ plugin: 'altimate-code', key: 'scansStarted' } as const, false)
 const isBandHidden = atom({ plugin: 'altimate-code', key: 'isBandHidden' } as const, false)
 // What the person dismissed, by provider: the state, source and account it was found in. Kept in the plugin
 // store, so a dismissal holds across sessions and ends by itself when that provider is found anew.
@@ -589,6 +591,33 @@ function nameOf(id: ProviderId): string {
   return { github: 'GitHub', jira: 'Jira', linear: 'Linear' }[id]
 }
 
+// A refresh an attach started is running: the session start must not clear its busy mark.
+let attachScanning = false
+
+async function codeNotice($: EngineInterface) {
+  const notice = await altimateCodeNotice($)
+  if (notice) await setStatusPart($, 'altimateCode', notice)
+}
+
+/**
+ * The desktop app hosts a session like the SDK (not interactive at start, no surface), so the scans a terminal
+ * starts at session start begin when an app attaches instead; a `-p` run never attaches, so never scans.
+ */
+async function startScansOnAttach($: EngineInterface, surface: string | null | undefined) {
+  if (!surface || surface === 'terminal') return
+  // Claimed inside the update, so two clients attaching at once scan once.
+  let claimed = false
+  await update($, scansStarted, prev => {
+    claimed = !prev
+    return true
+  })
+  if (!claimed) return
+  attachScanning = true
+  later($, () => codeNotice($))
+  void refresh($, 'detect').finally(() => (attachScanning = false))
+  startReviewNotices($, (await $.session.cwd().catch(() => null)) ?? '.')
+}
+
 export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -605,20 +634,24 @@ export const register: Register = (on, options) => {
     await clearStatusParts($).catch(error => $.ui.log(`status line · could not clear: ${String(error)}`))
     // Each feature's own start (its commands); one failing is logged and the rest go on.
     await featuresSessionStart($, e)
+    // An app that attached before this start has claimed the scans already.
+    await update($, scansStarted, prev => prev || !!e.isInteractive)
     // An old or missing altimate-code stays on the status line; the check runs in the background.
-    if (e.isInteractive) later($, async () => {
-      const notice = await altimateCodeNotice($)
-      if (notice) await setStatusPart($, 'altimateCode', notice)
-    })
+    if (e.isInteractive) later($, () => codeNotice($))
     await loadDismissed($)
     // A press that was running when an earlier session ended can never finish, so it must not block this one.
-    await update($, busy, () => null)
+    if (!attachScanning) await update($, busy, () => null)
     // A `-p` run or the SDK has nobody to show the band to, so it does not scan the machine.
     if (e.isInteractive) void refresh($, 'detect')
     // Decisions on the person's skill and knowledge requests, as toasts: only someone at the terminal reads them.
     if (e.isInteractive) startReviewNotices($, e.cwd)
 
     return started
+  })
+
+  on('session.attach', async ($, e, next) => {
+    await startScansOnAttach($, e.surface)
+    return next(e)
   })
 
   on('command.run', { command: COMMAND }, async ($, e) => {
@@ -643,7 +676,7 @@ export const register: Register = (on, options) => {
     // feature's line rides under the lineage one.
     if (e.props.hasSurvey) return next(e)
     const ui = $.ui.resolve(e)
-    const lineage = await taskBand($, ui)
+    const lineage = await taskBand($, ui, e.surface)
     // The dbt helpers' lines are one of the features' lines (features/index.ts), under the lineage one.
     const extra = await featureBandLines($, ui)
     // The lineage pane waiting on a narrow terminal keeps its reason here until it can open.
@@ -882,7 +915,11 @@ export const register: Register = (on, options) => {
             </Box>
           </Box>
         )}
-        <Text dimColor>The band above the prompt appears only for a new connection found on this machine. Turn it off with the "Offer found integrations" plugin setting, or bring a dismissed offer back with /integrations restore.</Text>
+        {e.surface !== 'terminal' ? (
+          <Text dimColor>The band shows only new connections. Turn it off in the plugin settings.</Text>
+        ) : (
+          <Text dimColor>The band above the prompt appears only for a new connection found on this machine. Turn it off with the "Offer found integrations" plugin setting, or bring a dismissed offer back with /integrations restore.</Text>
+        )}
       </Box>
     )
   })

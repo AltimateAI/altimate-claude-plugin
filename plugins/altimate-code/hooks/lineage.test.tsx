@@ -62,7 +62,7 @@ const REACH = {
   },
 }
 
-type Options = { duringTool?: () => Promise<void>; fileText?: (path: string) => string | undefined; shell?: (argv: readonly string[]) => { exitCode: number; stdout: string } | undefined; mcp?: boolean; warehouse?: boolean; structured?: boolean; size?: number; mtime?: () => number; reach?: Record<string, unknown>; capped?: boolean; lineageText?: string; toolResult?: (e: { tool: string }) => unknown; failColumn?: string; holdFirstManifestRead?: Promise<void>; holdReach?: { column: string; until: Promise<void> }; modelLineage?: Record<string, unknown>; cliTooLarge?: boolean; cliCutOff?: (tool?: string) => boolean; cliCutOffExit?: number; cliStdout?: string; cliFailure?: boolean; sqlFiles?: Record<string, string>; holdFirstSqlRead?: Promise<void>; holdManifestStat?: { at: number; until: Promise<void> }; noRootProject?: boolean; mcpHang?: string; narrow?: string; fileMtime?: (path: string) => number | undefined; manifest?: unknown; cliLineage?: Record<string, unknown>; persisted?: { readable: boolean }; holdCliLineage?: Promise<void>; cliGraph?: (graph: any) => any; packageRepo?: boolean; runnerManifestGone?: () => boolean; cliId?: (model: string) => string; cliModels?: string[]; present?: string[]; listed?: string[]; missing?: (path: string) => boolean; holdRead?: (path: string) => Promise<void> | undefined; holdExists?: (path: string) => Promise<void> | undefined }
+type Options = { surfaces?: string[]; duringTool?: () => Promise<void>; fileText?: (path: string) => string | undefined; shell?: (argv: readonly string[]) => { exitCode: number; stdout: string } | undefined; mcp?: boolean; warehouse?: boolean; structured?: boolean; size?: number; mtime?: () => number; reach?: Record<string, unknown>; capped?: boolean; lineageText?: string; toolResult?: (e: { tool: string }) => unknown; failColumn?: string; holdFirstManifestRead?: Promise<void>; holdReach?: { column: string; until: Promise<void> }; modelLineage?: Record<string, unknown>; cliTooLarge?: boolean; cliCutOff?: (tool?: string) => boolean; cliCutOffExit?: number; cliStdout?: string; cliFailure?: boolean; sqlFiles?: Record<string, string>; holdFirstSqlRead?: Promise<void>; holdManifestStat?: { at: number; until: Promise<void> }; noRootProject?: boolean; mcpHang?: string; narrow?: string; fileMtime?: (path: string) => number | undefined; manifest?: unknown; cliLineage?: Record<string, unknown>; persisted?: { readable: boolean }; holdCliLineage?: Promise<void>; cliGraph?: (graph: any) => any; packageRepo?: boolean; runnerManifestGone?: () => boolean; cliId?: (model: string) => string; cliModels?: string[]; present?: string[]; listed?: string[]; missing?: (path: string) => boolean; holdRead?: (path: string) => Promise<void> | undefined; holdExists?: (path: string) => Promise<void> | undefined }
 
 /**
  * A dbt project at /repo, the plugin's MCP server (or the CLI when it is not connected), and the
@@ -102,6 +102,7 @@ async function start($: any, on: any, options: Options = {}) {
     return { value: undefined }
   })
   // The transcript's lines, and the debug log's apart.
+  if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
   on('ui.log', (_: unknown, e: { text: string; to?: string }) => {
     ;(e.to === 'debug' ? debug : logs).push(e.text)
     if (e.to === 'debug' && e.text.startsWith('◆ impact-first · ')) notes.push(e.text)
@@ -3069,4 +3070,101 @@ test('desktop: a pane seated as a widget is a glance, with nothing to press', as
   expect(await widget.findAll({ type: 'Button' })).toHaveLength(0)
   expect(await widget.findAll({ type: 'Svg' })).toHaveLength(0)
   await widget.unmount()
+})
+
+const BOX_ART = /[┌┐└┘│─├┤┬┴┼┏┓┗┛┃━]/
+
+test('desktop: the list view is plain node rows by direction, with no drawn boxes, no size control and no key hints', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await desktop.find({ key: 'lineage-size-max' })).toBeUndefined()
+  await desktop.press({ key: 'lineage-view' })
+  await clock.settle()
+  expect(await desktop.find({ type: 'Text', text: /^Upstream/ })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: /^Downstream/ })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: 'Depth' })).toBeDefined()
+  const texts = (await desktop.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts.filter(text => BOX_ART.test(text))).toEqual([])
+  expect(texts.filter(text => /press r|\bv: |\[c\]/.test(text))).toEqual([])
+  // The columns are a table with a header.
+  expect(await desktop.find({ type: 'Text', text: 'Column' })).toBeDefined()
+  await desktop.unmount()
+})
+
+test('desktop: a note that asks for a dbt command is a short line and a Run dbt compile button', async ($, on) => {
+  const lineageText = JSON.stringify({ ...LINEAGE, confidence: 'low', confidence_factors: ['No compiled SQL found — run `dbt compile` first'], columns: {}, edges: [], report: 'Model: fct_orders' })
+  const { clock } = await start($, on, { manifest: PARSE_MANIFEST, lineageText })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^⚠ No compiled SQL for fct_orders, so column lineage is unknown/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: 'Run dbt compile' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /press r/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('desktop: the out-of-date warning is a short line and a Run dbt compile button; the terminal keeps its text', async ($, on) => {
+  const { clock } = await start($, on, { mtime: () => 1, fileMtime: path => (path === FILE ? 5 : undefined) })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '⚠ fct_orders.sql changed after the manifest was written.' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: 'Run dbt compile' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a surface that is not the terminal never draws box art, with or without the Svg', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.findAll({})).some((node: any) => /^graph-\d+/.test(String(node.props?.key ?? '')))).toBe(false)
+    expect((await ui.findAll({ type: 'Text' })).filter((one: any) => BOX_ART.test(String(one.text)))).toEqual([])
+    await ui.unmount()
+  }
+})
+
+test('desktop: Run dbt compile runs the compile in the project, then reloads the pane as r does', async ($, on) => {
+  const ran: string[][] = []
+  const lineageText = JSON.stringify({ ...LINEAGE, confidence: 'low', confidence_factors: ['No compiled SQL found — run `dbt compile` first'], columns: {}, edges: [], report: 'Model: fct_orders' })
+  const { clock, calls } = await start($, on, {
+    manifest: PARSE_MANIFEST,
+    lineageText,
+    shell: argv => {
+      if (!argv.includes('compile')) return undefined
+      ran.push([...argv])
+      return { exitCode: 0, stdout: '' }
+    },
+  })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.settle()
+  const before = calls.length
+  await ui.press({ key: 'lineage-columns-note-run' })
+  await clock.settle()
+  expect(ran).toHaveLength(1)
+  expect(ran[0]!.slice(-3)).toEqual(['compile', '--log-format', 'text'])
+  expect(calls.length).toBeGreaterThan(before)
+  await ui.unmount()
+})
+
+test('routine trace lines go to the transcript with a terminal attached and to the debug log when only an app draws', async ($, on) => {
+  const { clock, logs, debug } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  expect(logs.some(line => line.startsWith('lineage-pane · '))).toBe(true)
+  expect(debug.some(line => line.startsWith('lineage-pane · '))).toBe(false)
+})
+
+test('routine trace lines go to the debug log when no terminal is attached', async ($, on) => {
+  const { clock, logs, debug } = await start($, on, { surfaces: ['desktop'] })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  expect(logs.some(line => line.startsWith('lineage-pane · '))).toBe(false)
+  expect(debug.some(line => line.startsWith('lineage-pane · '))).toBe(true)
 })

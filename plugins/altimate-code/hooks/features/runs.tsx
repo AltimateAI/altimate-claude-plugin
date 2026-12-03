@@ -11,6 +11,7 @@ import { runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { parseDbtCommand, type DbtInvocation } from '../dbt-command'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
+import { desktopTable, type Cell } from '../desktop-table'
 import type { BandUi, FeatureContext } from './index'
 
 const PANE = 'altimate-runs'
@@ -607,6 +608,8 @@ export function register(on: On, context: FeatureContext) {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
+    // Per render: the desktop's text is proportional, so its tables are drawn on the monospaced cell.
+    const onDesktop = e.surface !== 'terminal'
     const state = await read($, runsAtom)
     const runs = state?.runs ?? []
     const open = state?.open ? runs.find(run => run.id === state.open) : undefined
@@ -619,6 +622,15 @@ export function register(on: On, context: FeatureContext) {
           <Text bold>dbt runs</Text>
           {runs.length === 0 ? (
             <Text dimColor>No dbt command has run in this project yet.</Text>
+          ) : onDesktop ? (
+            desktopTable(
+              { Box, Text },
+              {
+                key: 'runs-table',
+                headers: ['Command', 'Time', 'Result'],
+                rows: runs.map(run => [{ node: <Button key={`run-${run.id}`} label={run.command} onPress={() => show(run.id)} />, text: run.command }, seconds(run.elapsedSec), `${run.passed}/${run.total} passed`] as Cell[]),
+              },
+            )
           ) : (
             runs.map(run => (
               <Button
@@ -648,7 +660,15 @@ export function register(on: On, context: FeatureContext) {
         <Text dimColor>
           {open.command} · {seconds(open.elapsedSec)} · {open.passed}/{open.total} passed · {open.completedAt}
         </Text>
-        {rows.map(row => (
+        {onDesktop && (
+          <Box flexDirection="column">
+            {desktopTable({ Box, Text }, { key: 'runs-detail', headers: ['Status', 'Test', 'Time'], max: [10, 60, 10], rows: rows.map(row => [row.status, row.name, seconds(row.executionTimeSec)]) })}
+            {rows.filter(row => isFailure(row.status) && row.message).map(row => (
+              <Text key={`message-${rows.indexOf(row)}-${row.uniqueId}`} dimColor>{row.name}: {row.message}</Text>
+            ))}
+          </Box>
+        )}
+        {!onDesktop && rows.map(row => (
           <Box key={`row-${rows.indexOf(row)}-${row.uniqueId}`} flexDirection="column">
             <Text color={isFailure(row.status) ? 'error' : undefined}>
               {row.status} {row.name} {seconds(row.executionTimeSec)}

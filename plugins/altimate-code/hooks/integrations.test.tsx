@@ -838,7 +838,7 @@ test('Dismiss hides the offer in every later session, until the provider is foun
   // The pane says what was dismissed and how to bring it back.
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await pane.find({ type: 'Text', text: /You dismissed the offer to connect GitHub/ })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: /\/integrations restore/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /\/integrations restore/ })).toBeUndefined()
   await pane.press({ key: 'restore-offers' })
   await clock.settle()
   expect(kept.get('integrations-band-dismissed')).toEqual({})
@@ -960,4 +960,41 @@ test('a choice that cannot be kept for later sessions says so', async ($, on) =>
   await clock.settle()
   expect(toasts.join(' ')).toMatch(/Could not save this choice/)
   await band.unmount()
+})
+
+test('an app session that is not interactive at start scans when an app attaches, once', async ($, on) => {
+  const kept = new Map<string, unknown>()
+  const { clock } = await offerSession($, on, FOUND, kept)
+  on('session.attach', (_: unknown, e: { clientId: string }) => ({ clientId: e.clientId }))
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await clock.settle()
+  const before = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await before.find({ key: 'connect-all' })).toBeUndefined()
+  await before.unmount()
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await band.find({ key: 'connect-all' })).toBeDefined()
+  await band.unmount()
+})
+
+test('a second app attaching does not scan again, and a session with no attach does no scan', async ($, on) => {
+  let scans = 0
+  const clock = mock.clock(on)
+  on('command.register', () => ({ value: { command: 'integrations' } }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('session.attach', (_: unknown, e: { clientId: string }) => ({ clientId: e.clientId }))
+  on('store.get', () => ({ value: undefined }))
+  on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
+    if (e.argv.includes('detect')) scans++
+    return { value: { exitCode: 0, stdout: JSON.stringify({ workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers: FOUND }), stderr: '' } }
+  })
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await clock.settle()
+  expect(scans).toBe(0)
+  await Promise.all([$.session.attach({ surface: 'desktop', clientId: 'desktop:a' }), $.session.attach({ surface: 'desktop', clientId: 'desktop:b' })])
+  await clock.settle()
+  await $.session.attach({ surface: 'vscode', clientId: 'vscode:a' })
+  await clock.settle()
+  expect(scans).toBe(1)
 })

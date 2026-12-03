@@ -10,6 +10,7 @@ import { openTracked } from './usage'
 import { bashChanged, MTIME_SLACK_MS, WRITES } from './bash-edits'
 import { doctorFacts, noteProblem, type DoctorFacts } from './last-problem'
 import { normalize, projectName, runnerOf } from './package-runner'
+import { desktopTable } from './desktop-table'
 import { loadPaneSizesOnce, noteTerminal, paneTerminalColumns, paneRequest, sizeControls, type PaneSpec } from './pane-size'
 import {
   cellText,
@@ -1754,6 +1755,36 @@ async function parseNow($: EngineInterface, root: string) {
   noteDoctor(root, view, asked)
 }
 
+/** The dbt command a pane button is running, so the button says so instead of starting a second one. */
+const dbtRunning = atom({ plugin: 'altimate-code', key: 'dbtButtonRunning' } as const, null as string | null)
+
+export function dbtBusyNow($: EngineInterface) {
+  return read($, dbtRunning)
+}
+
+/** Runs `dbt parse` or `dbt compile` where the doctor runs dbt, and says how it ended; true when the manifest was written. */
+export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'parse' | 'compile'): Promise<boolean> {
+  if (await read($, dbtRunning)) return false
+  await update($, dbtRunning, () => `dbt ${sub}`)
+  try {
+    return await runDbtSubcommandNow($, root, sub)
+  } finally {
+    await update($, dbtRunning, () => null)
+  }
+}
+
+async function runDbtSubcommandNow($: EngineInterface, root: string, sub: 'parse' | 'compile'): Promise<boolean> {
+  const place = await doctorPlaceOf($, root)
+  const run = await runDbt($, place, [sub, '--log-format', 'text'], 300_000).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
+  if (run.exitCode !== 0) {
+    const reason = dbtTail({ stdout: run.stdout || run.stderr, stderr: '' }, 3, true, ' ').slice(0, 200)
+    $.ui.toast(`✖ dbt ${sub} failed · ${reason}`, { timeoutMs: 10000 })
+    return false
+  }
+  infoToast($, `✓ dbt ${sub} finished`, 6000)
+  return true
+}
+
 function doctorSummary(view: DoctorView) {
   const bad = view.checks.filter(one => one.status !== 'ok')
   return { bad, text: bad.length === 0 ? `${view.checks.length} checks passed` : bad.map(one => `${one.label} ${one.status === 'fail' ? 'failed' : 'needs attention'}`).join(' · ') }
@@ -2328,6 +2359,8 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
 
   on('ui.render', { component: 'Pane', requestId: RESULTS_PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
+    // Per render: the desktop's text is proportional, so its table is drawn on the monospaced cell and scrolls sideways.
+    const onDesktop = e.surface !== 'terminal'
     const result = await read($, resultAtom)
     const history = await read($, historyAtom)
     const busy = await read($, resultBusyAtom)
@@ -2338,11 +2371,21 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     const recent = history.filter(one => !one.bookmarked && one.id !== result?.id).slice(0, HISTORY_SHOWN)
     // Clear history is offered while any query that is not bookmarked is kept, the one shown included.
     const clearable = history.some(one => !one.bookmarked)
-    const sizes = await sizeControls($, { Box, Button, Text }, { id: RESULTS_PANE, title: RESULTS_TITLE, spec: RESULTS_SIZES, keyPrefix: 'results', terminal: paneTerminalColumns(e), placement: (e.props as { placement?: string } | undefined)?.placement }, work => later($, work))
+    // Desktop seats and resizes the pane itself (its own expand control and drag), and a pane's `columns` request is in terminal cells.
+    const sizes = onDesktop ? null : await sizeControls($, { Box, Button, Text }, { id: RESULTS_PANE, title: RESULTS_TITLE, spec: RESULTS_SIZES, keyPrefix: 'results', terminal: paneTerminalColumns(e), placement: (e.props as { placement?: string } | undefined)?.placement }, work => later($, work))
 
     const table = (() => {
       if (!result) return <Text dimColor>Run /dbt-show &lt;model&gt;, or ask Claude to `dbt show` a model.</Text>
       if (result.error) return <Text color="error">{result.error.slice(0, 600)}</Text>
+      if (onDesktop) {
+        const cells = (value: unknown) => cellText(value, 40)
+        return (
+          <Box flexDirection="column">
+            {desktopTable({ Box, Text }, { key: 'results-table', headers: result.columns.map(name => cells(name)), rows: result.rows.map(row => row.map(cells)) })}
+            {result.rows.length === 0 ? <Text dimColor>No rows.</Text> : null}
+          </Box>
+        )
+      }
       if (result.rows.length === 0) return <Text dimColor>No rows.</Text>
       const widths = columnWidths(result, width)
       const line = (cells: string[]) => cells.map((cell, i) => cell.padEnd(widths[i]!)).join(' │ ')
@@ -2374,7 +2417,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
             <Box>
               <Button key="results-bookmark" label={saved?.bookmarked ? '★ Bookmarked' : '☆ Bookmark'} onPress={() => later($, () => toggleBookmark($, result))} />
               {!busy && result.replayable !== false ? <Button key="results-rerun" label="Re-run" onPress={() => { const asked = generation; later($, async () => void (await rerun($, result, asked))) }} /> : null}
-              {result.replayable === false ? <Text dimColor>  Re-run is off: Claude's command depended on its shell (variables, `~`, other commands before it)</Text> : null}
+              {result.replayable === false ? <Text dimColor>{onDesktop ? '  Re-run is off: it depended on Claude\'s shell.' : "  Re-run is off: Claude's command depended on its shell (variables, `~`, other commands before it)"}</Text> : null}
             </Box>
           ) : null}
         </Box>
@@ -2485,6 +2528,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
 
   on('ui.render', { component: 'Pane', requestId: DOCTOR_PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
+    const onDesktop = e.surface !== 'terminal'
     // The manifest line as the files are now: the pane may have been open since before Claude's edits.
     const doctor = await doctorNow($)
     if (!doctor) return (
@@ -2503,7 +2547,22 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
           {doctor.busy ? <Text color="suggestion">{doctor.busy}</Text> : null}
         </Box>
         <Box flexDirection="column">
-          {doctor.checks.map(one => (
+          {onDesktop
+            ? desktopTable(
+                { Box, Text },
+                {
+                  key: 'doctor-table',
+                  headers: ['Check', 'Status', 'Detail'],
+                  max: [14, 8, 120],
+                  // The manifest's fix is the Run dbt parse button below; the others have no button, so the command stays in the detail.
+                  rows: doctor.checks.map(one => [
+                    one.label,
+                    { node: <Text color={color[one.status]}>{icon[one.status]} {one.status}</Text>, text: `${icon[one.status]} ${one.status}` },
+                    one.fix && one.id !== 'manifest' ? `${one.detail} (fix: ${one.fix})` : one.detail,
+                  ]),
+                },
+              )
+            : doctor.checks.map(one => (
             <Text key={`check-${one.id}`}>
               <Text color={color[one.status]}>{icon[one.status]} {one.label.padEnd(11)}</Text>
               <Text>{one.detail}</Text>

@@ -13,6 +13,7 @@ import { later, runTool, within } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
+import { desktopTable, type Cell } from '../desktop-table'
 import type { BandUi, FeatureContext } from './index'
 
 const PANE = 'altimate-sql-graph'
@@ -215,7 +216,11 @@ export function register(on: On, context: FeatureContext) {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Button, Text } = ui
+    // Per render: the desktop's text is proportional, so its table is drawn on the monospaced cell.
+    const onDesktop = e.surface !== 'terminal'
+    const Code = 'Code' in ui ? (ui as any).Code : null
     const shown = (await read($, stateAtom))?.shown
     if (!shown) {
       return (
@@ -251,7 +256,21 @@ export function register(on: On, context: FeatureContext) {
         <Text key="title" bold>
           {`SQL graph · ${plain(shown.model)} · ${nodes.length} nodes`}
         </Text>
-        {nodes.map(node => {
+        {onDesktop &&
+          desktopTable(
+            { Box, Text },
+            {
+              key: 'sql-graph-table',
+              headers: ['CTE', 'Type', 'Columns', 'From'],
+              max: [30, 14, 8, 50],
+              rows: nodes.map(node => {
+                const from = inputsOf(graph, node.id).map(id => nameOf.get(id) ?? id)
+                const label = `${node.id === shown.selected ? '▸ ' : ''}${plain(node.name)}`
+                return [{ node: <Button key={`node-${node.id}`} plain label={label} onPress={() => select(node.id)} />, text: label }, plain(node.type), String(node.columns.length), from.map(plain).join(', ')] as Cell[]
+              }),
+            },
+          )}
+        {!onDesktop && nodes.map(node => {
           const from = inputsOf(graph, node.id).map(id => nameOf.get(id) ?? id)
           const text = `${plain(node.name)} (${plain(node.type)}) · ${node.columns.length} ${node.columns.length === 1 ? 'column' : 'columns'}${from.length ? ` · from ${from.map(plain).join(', ')}` : ''}`
           return <Button key={`node-${node.id}`} label={`${node.id === shown.selected ? '▸' : ' '} ${text}`} onPress={() => select(node.id)} />
@@ -259,10 +278,10 @@ export function register(on: On, context: FeatureContext) {
         {chosen ? (
           <Box key="sql" flexDirection="column" marginTop={1}>
             <Text key="node" bold>{plain(chosen.name)}</Text>
-            <Text key="text">{chosen.sql ? sqlText(chosen.sql) : '(no SQL)'}</Text>
+            {onDesktop && Code && chosen.sql ? <Code key="text" source={sqlText(chosen.sql)} language="sql" /> : <Text key="text">{chosen.sql ? sqlText(chosen.sql) : '(no SQL)'}</Text>}
           </Box>
         ) : (
-          <Text key="hint" dimColor>Press a row to see its SQL.</Text>
+          <Text key="hint" dimColor>{onDesktop ? 'Select a CTE to see its SQL.' : 'Press a row to see its SQL.'}</Text>
         )}
       </Box>
     )

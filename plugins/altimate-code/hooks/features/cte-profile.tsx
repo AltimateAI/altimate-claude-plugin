@@ -14,6 +14,7 @@ import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain
 import { later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { setStatusPart } from '../status-line'
+import { desktopTable } from '../desktop-table'
 import type { BandUi, FeatureContext } from './index'
 
 const PANE = 'altimate-cte-profile'
@@ -321,6 +322,8 @@ export function register(on: On, context: FeatureContext) {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
+    // Per render: the desktop's text is proportional, so its table is drawn on the monospaced cell.
+    const onDesktop = e.surface !== 'terminal'
     const state = await read($, stateAtom)
     if (!state) return <Text dimColor>Run /profile-ctes &lt;model&gt; to time a model's CTEs.</Text>
     const running = state.status === 'running' || state.status === 'listing'
@@ -342,7 +345,29 @@ export function register(on: On, context: FeatureContext) {
           </Text>
         </Box>
         {state.message && <Text color="suggestion">{state.message}</Text>}
-        <Box flexDirection="column">
+        {onDesktop && state.rows.length > 0 && (
+          <Box flexDirection="column">
+            {desktopTable(
+              { Box, Text },
+              {
+                key: 'cte-table',
+                headers: ['CTE', 'Line', 'Own', 'Total', 'Rows'],
+                max: [30, 6, 20, 12, 10],
+                rows: slowestFirst(state.rows).map(row => [
+                  `${row.status === 'running' ? '… ' : row.status === 'failed' ? '✗ ' : ''}${row.name}`,
+                  String(row.line),
+                  row.marginalMs !== undefined ? `${ownPart(row)} (${row.tier})` : row.status === 'done' ? 'unknown' : '',
+                  row.status === 'done' ? ms(row.queryMs) : '',
+                  row.status === 'done' ? String(row.rows) : '',
+                ]),
+              },
+            )}
+            {slowestFirst(state.rows).filter(row => row.status === 'failed').map(row => (
+              <Text key={`failed-${row.clause}-${row.name}-${row.line}`} color="error">{row.name}: {row.error}</Text>
+            ))}
+          </Box>
+        )}
+        {!onDesktop && <Box flexDirection="column">
           {slowestFirst(state.rows).map(row => (
             <Text key={`${row.clause}-${row.name}-${row.line}`} color={row.tier ? colour[row.tier] : row.status === 'failed' ? 'error' : undefined} dimColor={row.status === 'pending'}>
               {row.status === 'running' && '… '}
@@ -353,7 +378,7 @@ export function register(on: On, context: FeatureContext) {
               {row.status === 'failed' && ` · ${row.error}`}
             </Text>
           ))}
-        </Box>
+        </Box>}
         <Box>
           {running && <Button key="cte-stop" label="Stop" onPress={() => later($, () => requestStop($))} />}
           {!running && state.status !== 'stopping' && timed > 0 && (

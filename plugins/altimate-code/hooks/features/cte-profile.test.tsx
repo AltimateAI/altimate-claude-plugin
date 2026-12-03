@@ -422,3 +422,16 @@ test('a CTE whose count took less than the CTEs it reads is shown as ≈0 with t
   expect(await ui.find({ type: 'Text', text: /^customer_orders .*\+0 ms/ })).toBeUndefined()
   await ui.unmount()
 })
+
+test('desktop: the CTEs are a table with CTE, Line, Own, Total and Rows, slowest first, with Tell Claude kept', async ($, on) => {
+  const { clock, run } = await start($, on, { times: { orders: 100, payments: 350, final: 380 } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const header of ['CTE', 'Line', 'Own', 'Total', 'Rows']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts.indexOf('payments')).toBeLessThan(texts.indexOf('orders'))
+  expect(texts.find(text => text.includes('(hot)'))).toBeDefined()
+  expect(await ui.find({ key: 'cte-send' })).toBeDefined()
+  await ui.unmount()
+})

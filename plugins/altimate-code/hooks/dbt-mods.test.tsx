@@ -1721,7 +1721,13 @@ test('Claude\'s dbt show opens its rows in the results pane; a bookmark is kept 
     const ui = await $.ui.mount({ ...RESULTS, surface })
     expect(await ui.find({ type: 'Text', text: /^select status, count\(\*\) as orders/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /2 rows · 2 columns · .* · Claude's dbt show/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^completed\s+│ 67/ })).toBeDefined()
+    // The desktop's text is proportional: its table is cells in a monospaced box, a header always drawn.
+    if (surface === 'terminal') expect(await ui.find({ type: 'Text', text: /^completed\s+│ 67/ })).toBeDefined()
+    else {
+      expect(await ui.find({ type: 'Text', text: 'status' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: '67' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /│/ })).toBeUndefined()
+    }
     await ui.unmount()
   }
 
@@ -1808,9 +1814,9 @@ test('a pane drawn on another surface does not change the recorded terminal widt
   await clock.settle()
   // The desktop app reports the pane's own width.
   const desktop = await $.ui.mount({ ...RESULTS, plugin: 'altimate-code', surface: 'desktop', viewport: { columns: 50, rows: 30 } })
-  await desktop.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 90, rows: 60 })
+  // Desktop seats and resizes the pane itself: no Size control, so nothing is requested from it.
+  expect(await desktop.find({ key: 'results-size-max' })).toBeUndefined()
+  expect(sizes.at(-1)).not.toMatchObject({ rows: 60 })
   await desktop.unmount()
 })
 
@@ -5332,5 +5338,14 @@ test('a doctor shown before an edit reads the manifest again after it: it no lon
   await $.tool.call({ tool: 'Bash', command: 'dbt parse' } as any)
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /^current \(written \d+ min ago\)$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: the doctor lists its checks as a table with Check, Status and Detail, the fix not as arrow text', async ($, on) => {
+  const { clock } = await start($, on, { interactive: true })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
+  for (const header of ['Check', 'Status', 'Detail']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /→/ })).toBeUndefined()
   await ui.unmount()
 })

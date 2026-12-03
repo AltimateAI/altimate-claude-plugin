@@ -1286,3 +1286,22 @@ test('a task that changes four output columns traces three and says one more cha
   expect(await band.find({ type: 'Text', text: '  + 1 more changed column, not traced here (/lineage-report monthly_region_revenue.<column> traces one)' })).toBeDefined()
   await band.unmount()
 })
+
+test('desktop: the band says not-traced short with a Run dbt compile button that compiles the task\'s project and traces again; the terminal keeps its line', async ($, on) => {
+  const { turn, runs, tools, clock } = await start($, on, { openers: { dbt: 0 }, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await terminal.find({ type: 'Text', text: /run `dbt compile`/ })).toBeDefined()
+  expect(await terminal.find({ type: 'Button', text: 'Run dbt compile' })).toBeUndefined()
+  await terminal.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: '  revenue  not traced: 2 downstream models have no compiled SQL' })).toBeDefined()
+  const traced = tools.length
+  await band.press({ key: 'lineage-summary-compile' })
+  await clock.settle()
+  expect(runs.filter(argv => argv.includes('compile') && argv.includes('dbt')).length).toBe(1)
+  expect(tools.length).toBeGreaterThan(traced)
+  await band.unmount()
+})
