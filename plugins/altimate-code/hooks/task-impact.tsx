@@ -465,12 +465,20 @@ type SavedTask = {
   turns?: number | null
 }
 
-async function saveTask($: EngineInterface, root: string, saved: SavedTask, stillCurrent: () => boolean = () => true) {
-  await $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 }).catch(() => null)
-  if (!stillCurrent()) return
-  await $.fs
-    .write(`${root}/${LINEAGE_DIR}/${TASK_FILE}`, JSON.stringify(saved))
-    .catch(error => $.ui.log(`lineage-summary · the task could not be saved: ${String(error)}`, { to: 'debug' }))
+// Saves run one after another, so a guarded save decides on the state its own write follows.
+let saveQueue: Promise<void> = Promise.resolve()
+
+function saveTask($: EngineInterface, root: string, saved: SavedTask, stillCurrent: () => boolean = () => true): Promise<void> {
+  const run = async () => {
+    if (!stillCurrent()) return
+    await $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 }).catch(() => null)
+    await $.fs
+      .write(`${root}/${LINEAGE_DIR}/${TASK_FILE}`, JSON.stringify(saved))
+      .catch(error => $.ui.log(`lineage-summary · the task could not be saved: ${String(error)}`, { to: 'debug' }))
+  }
+  const next = saveQueue.then(run, run)
+  saveQueue = next.catch(() => undefined)
+  return next
 }
 
 async function readSaved($: EngineInterface): Promise<{ root: string; saved: SavedTask } | null> {
