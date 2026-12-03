@@ -1226,6 +1226,65 @@ test('idle clusters and jobs on all-purpose compute get their own evidence and f
   await ui.unmount()
 })
 
+const SUBMITTED = {
+  check_id: 'submit_run_on_all_purpose_compute',
+  title: 'Repeated Submitted Runs on All-Purpose Compute',
+  resource_type: 'workload',
+  resource_id: 'ADF:pl_load_orders',
+  resource_name: 'pl_load_orders',
+  severity: 'medium',
+  daily_min: 6.86,
+  daily_max: 10.29,
+  monthly_min: 205.8,
+  monthly_max: 308.7,
+  evidence: { kind: 'submit_run_on_all_purpose', orchestrator: 'ADF', host_cluster_id: '0101-abc', host_cluster_name: 'shared-analytics', submit_runs: 1234, run_hours: 20, estimated_dbus: 200, all_purpose_rate_per_dbu: 0.55, jobs_rate_per_dbu: 0.15, jobs_rate_estimated: false, wasted_cost: 80 },
+}
+
+test('a workload submitted again and again is counted, names who submits it, and its fix is drafted in the submitting pipeline', async ($, on) => {
+  const answer = JSON.parse(JSON.stringify(ANSWER))
+  answer.metadata.clusters_checked = 3
+  answer.metadata.jobs_checked = 12
+  answer.metadata.submitted_workloads_checked = 4
+  answer.metadata.report = { lookback_days: 7, findings: [SUBMITTED], total: { monthly_min: 205.8, monthly_max: 308.7, resources: 1 }, what_if: [] }
+  const { clock, fills } = await start($, on, { answer })
+  await savings($)
+  await clock.settle()
+  const ui = await mountFull($)
+  expect(await ui.find({ type: 'Text', text: /^5 SQL warehouses, 3 all-purpose clusters, 12 jobs and 4 submitted workloads · / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^pl_load_orders · Repeated Submitted Runs on All-Purpose Compute · \$206–\$309 a month$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^1,234 one-time runs submitted by Azure Data Factory, 20\.0 hours on all-purpose compute, about 200\.0 DBUs, most on cluster "shared-analytics"$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\$0\.550 a DBU now; submitted to job compute it would be about \$0\.150$/ })).toBeDefined()
+  await ui.press({ key: 'fix-0' })
+  await clock.settle()
+  expect(fills[0]).toContain('Workload "pl_load_orders" (id ADF:pl_load_orders)')
+  expect(fills[0]).toContain('Do not apply or run it.')
+  expect(fills[0]).toContain('newClusterNodeType, newClusterNumOfWorker and newClusterVersion in place of existingClusterId')
+  expect(fills[0]).toContain('sized like the cluster it uses now (id 0101-abc)')
+  expect(fills[0]).toContain('nothing in Databricks itself changes')
+  await ui.unmount()
+})
+
+test('each orchestrator gets its own fix, and one the check does not know still gets a plain one', () => {
+  const fix = (orchestrator: string) => fixRequest({ ...SUBMITTED, evidence: { ...SUBMITTED.evidence, orchestrator } } as never)
+  expect(fix('API_SUBMIT')).toContain('new_cluster for each task instead of existing_cluster_id in the runs submit request')
+  expect(fix('MLFLOW')).toContain('MLflow Databricks backend config a new_cluster spec')
+  expect(fix('AUTOML')).toContain('run its experiments on job compute')
+  expect(fix('SOMETHING_NEW')).toContain('submit it to job compute instead of an existing all-purpose cluster')
+  expect(evidenceLines({ ...SUBMITTED.evidence, orchestrator: 'SOMETHING_NEW', submit_runs: 1 })[0]).toMatch(/^1 one-time run submitted by SOMETHING_NEW, /)
+})
+
+test('a view kept from before the submitted-run check reads its counts as before', async ($, on) => {
+  const answer = JSON.parse(JSON.stringify(ANSWER))
+  answer.metadata.clusters_checked = 3
+  answer.metadata.jobs_checked = 12
+  const { clock } = await start($, on, { answer })
+  await savings($)
+  await clock.settle()
+  const ui = await mountFull($)
+  expect(await ui.find({ type: 'Text', text: /^5 SQL warehouses, 3 all-purpose clusters and 12 jobs · / })).toBeDefined()
+  await ui.unmount()
+})
+
 test('a job line reads right for one short run, and a cluster name cannot add a line or hide characters', () => {
   const [line] = evidenceLines({ ...JOB.evidence, task_runs: 1, task_hours: 0.01, estimated_dbus: 0.01, trigger_type: 'CRON', host_cluster_name: ' a\n\u2028\u001b[2J\u200b"b ' })
   expect(line).toBe('1 task run (cron), under 0.1 hours on all-purpose compute, under 0.1 DBUs, most on cluster "a [2J\'b"')

@@ -738,7 +738,8 @@ export type SavingsView = {
   /** The window the check read (YYYY-MM-DD, UTC) and its length in days; `days` is derived from the ends when the CLI did not send `lookback_days`, and is absent only on reports saved before it was kept. */
   window: { start: string; end: string; days?: number }
   /** What was read; `workspaces` counts the Databricks workspaces the run read warehouses, clusters or jobs from. */
-  checked: { warehouses: number; clusters: number; jobs: number; workspaces: number }
+  /** `submitted`: workloads of one-time submissions; absent in a view kept from before that check. */
+  checked: { warehouses: number; clusters: number; jobs: number; submitted?: number; workspaces: number }
   /**
    * What did not run in full, each with the CLI's reason in brackets: a check whose system tables the connection
    * could not read, that hit the run's time limit (its query may still be running) or whose facts core refused;

@@ -293,6 +293,26 @@ const priced = (finding: Pick<ToolFinding, 'monthly_min' | 'monthly_max'>) => kn
 const titleOf = (finding: Pick<ToolFinding, 'title'>) => oneLine(finding.title) || 'Savings opportunity'
 
 
+/** Who submits a workload, as a reader names them, and where its cluster is chosen. */
+const SUBMITTERS: Record<string, { name: string; change: string }> = {
+  ADF: {
+    name: 'Azure Data Factory',
+    change: "point its Azure Data Factory Databricks linked service at a new job cluster instead of an existing interactive cluster (newClusterNodeType, newClusterNumOfWorker and newClusterVersion in place of existingClusterId)",
+  },
+  API_SUBMIT: {
+    name: 'the Jobs API',
+    change: 'submit it with a new_cluster for each task instead of existing_cluster_id in the runs submit request, or make it a job with a job cluster',
+  },
+  MLFLOW: {
+    name: 'MLflow',
+    change: 'run it on a new job cluster: give the MLflow Databricks backend config a new_cluster spec instead of an existing cluster id',
+  },
+  AUTOML: {
+    name: 'AutoML',
+    change: 'run its experiments on job compute instead of the interactive cluster they are launched from',
+  },
+}
+
 /** What a finding rests on, one short line each, from the measured values core returned. */
 export function evidenceLines(evidence: Record<string, unknown> | undefined, days = 7): string[] {
   if (!evidence) return []
@@ -323,6 +343,14 @@ export function evidenceLines(evidence: Record<string, unknown> | undefined, day
       return [
         `${count(evidence.task_runs)} task ${Number(evidence.task_runs) === 1 ? 'run' : 'runs'}${trigger ? ` (${trigger})` : ''}, ${tenths(evidence.task_hours)} hours on all-purpose compute, ${approxTenths(evidence.estimated_dbus)} DBUs${cluster ? `, most on cluster ${quoted(cluster)}` : ''}`,
         `$${fixed(evidence.all_purpose_rate_per_dbu, 3)} a DBU now; a job cluster would be about $${fixed(evidence.jobs_rate_per_dbu, 3)}${evidence.jobs_rate_estimated ? ' (estimated: the workspace billed no jobs compute)' : ''}`,
+      ]
+    }
+    case 'submit_run_on_all_purpose': {
+      const cluster = shownName(evidence.host_cluster_name, evidence.host_cluster_id)
+      const by = SUBMITTERS[oneLine(evidence.orchestrator)]?.name ?? oneLine(evidence.orchestrator)
+      return [
+        `${count(evidence.submit_runs)} one-time ${Number(evidence.submit_runs) === 1 ? 'run' : 'runs'}${by ? ` submitted by ${by}` : ''}, ${tenths(evidence.run_hours)} hours on all-purpose compute, ${approxTenths(evidence.estimated_dbus)} DBUs${cluster ? `, most on cluster ${quoted(cluster)}` : ''}`,
+        `$${fixed(evidence.all_purpose_rate_per_dbu, 3)} a DBU now; submitted to job compute it would be about $${fixed(evidence.jobs_rate_per_dbu, 3)}${evidence.jobs_rate_estimated ? ' (estimated: the workspace billed no jobs compute)' : ''}`,
       ]
     }
     case 'high_idle_time':
@@ -399,6 +427,8 @@ function factOf(evidence: Record<string, unknown>, title: string): string {
       return known(evidence.p99_utilization) ? `used at most ${(Number(evidence.p99_utilization) * 100).toFixed(1)}% of its cores` : title
     case 'job_on_all_purpose':
       return `${count(evidence.task_runs)} task ${Number(evidence.task_runs) === 1 ? 'run' : 'runs'} on all-purpose compute`
+    case 'submit_run_on_all_purpose':
+      return `${count(evidence.submit_runs)} one-time ${Number(evidence.submit_runs) === 1 ? 'run' : 'runs'} on all-purpose compute`
     default:
       return title
   }
@@ -480,6 +510,13 @@ function changeOf(finding: ToolFinding): { noun: string; change: string; defines
         // A task listed in `jobs update` replaces that whole task, so the draft starts from the job as it is.
         otherwise: `write the JSON for \`databricks jobs update --json\`: start from \`databricks jobs get ${id}\` and give each task you change whole, with only its cluster changed`,
       }
+    case 'submit_run_on_all_purpose':
+      return {
+        noun: 'Workload',
+        change: `${SUBMITTERS[oneLine(e.orchestrator)]?.change ?? 'submit it to job compute instead of an existing all-purpose cluster'}, sized like the cluster it uses now${oneLine(e.host_cluster_id) ? ` (id ${oneLine(e.host_cluster_id)})` : ''}`,
+        defines: 'the pipeline or code that submits it: an Azure Data Factory linked service, a script calling the runs submit API, or an MLflow backend config',
+        otherwise: 'say which setting of the submitting pipeline to change, and to what; nothing in Databricks itself changes',
+      }
     case 'high_idle_time':
       return {
         noun: 'Warehouse',
@@ -552,6 +589,7 @@ type ToolMetadata = {
   warehouses_checked?: number
   clusters_checked?: number
   jobs_checked?: number
+  submitted_workloads_checked?: number
   /** Distinct workspaces among every warehouse, cluster and job the run read, findings or not. */
   workspaces_checked?: number
   skipped?: { check: string; reason: string }[]
@@ -618,7 +656,13 @@ export function toView(metadata: ToolMetadata | null, platform: SavingsPlatform 
     // Core always sends both ends; a missing one reads as unknown, never "undefined". The length is the one the
     // evidence is measured over, so the header, the rate and the monthly figures say the same.
     window: { start: oneLine(metadata.window.start), end: oneLine(metadata.window.end), days },
-    checked: { warehouses: metadata.warehouses_checked ?? 0, clusters: metadata.clusters_checked ?? 0, jobs: metadata.jobs_checked ?? 0, workspaces: Math.max(1, workspaces) },
+    checked: {
+      warehouses: metadata.warehouses_checked ?? 0,
+      clusters: metadata.clusters_checked ?? 0,
+      jobs: metadata.jobs_checked ?? 0,
+      submitted: metadata.submitted_workloads_checked ?? 0,
+      workspaces: Math.max(1, workspaces),
+    },
     // Each with the CLI's reason: a check can be skipped for a refused read, for the run's time limit
     // (its query may still be running), or because core refused its facts.
     skipped: (Array.isArray(metadata.skipped) ? metadata.skipped : []).map(one => {
@@ -833,7 +877,11 @@ function checkedText(view: SavingsView): string {
   if (view.platform === 'snowflake') return `${count(view.checked.warehouses)} warehouse${view.checked.warehouses === 1 ? '' : 's'}`
   const across = view.checked.workspaces > 1 ? ` in ${view.checked.workspaces} workspaces` : ''
   const many = (value: number, one: string) => `${value} ${one}${value === 1 ? '' : 's'}`
-  return `${many(view.checked.warehouses, 'SQL warehouse')}, ${many(view.checked.clusters, 'all-purpose cluster')} and ${many(view.checked.jobs, 'job')}${across}`
+  // A view kept from before the submitted-run check has no count for it.
+  const submitted = view.checked.submitted ?? 0
+  const jobs = many(view.checked.jobs, 'job')
+  const last = submitted > 0 ? `${jobs} and ${many(submitted, 'submitted workload')}` : `and ${jobs}`
+  return `${many(view.checked.warehouses, 'SQL warehouse')}, ${many(view.checked.clusters, 'all-purpose cluster')}${submitted > 0 ? ', ' : ' '}${last}${across}`
 }
 
 /** How many findings an answer has that carry no dollar figure. */
@@ -1531,7 +1579,7 @@ async function bandFor($: EngineInterface, text: string, aboutCompute: boolean):
   const kept = keptViews(liveKept(await read($, reportsAtom), await $.clock.now()))
   // An id only counts where it is long enough to mean something: a Snowflake id is a small number, a job's too.
   const matches = kept
-    .flatMap(({ view }) => view.findings.map(one => ({ one, view, byId: view.platform === 'databricks' && one.resourceType !== 'job' })))
+    .flatMap(({ view }) => view.findings.map(one => ({ one, view, byId: view.platform === 'databricks' && one.resourceType !== 'job' && one.resourceType !== 'workload' })))
     .filter(({ one, byId }) => mentions(text, one.matchName) || (byId && mentions(text, one.resourceId)))
   const named = matches[0]?.one
   // A file does not say which workspace or account it deploys to: a name flagged in several is not pinned on one of them.
