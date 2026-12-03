@@ -434,7 +434,8 @@ async function compileTaskProjects($: EngineInterface) {
   const view = summaryOf(done.changes, traces, null)
   await update($, summaryAtom, () => view)
   const found = await readSaved($)
-  if (found) await saveTask($, found.root, { ...found.saved, manifests: done.manifests, view, ...(await conversationMark($)) })
+  if (finished !== done) return
+  if (found && found.saved.finishedAt === done.finishedAt) await saveTask($, found.root, { ...found.saved, manifests: done.manifests, view, ...(await conversationMark($)) })
 }
 
 export type ReportAction = 'summary_shown' | 'open_pressed' | 'command_run' | 'built' | 'build_failed' | 'no_browser'

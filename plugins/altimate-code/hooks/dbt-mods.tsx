@@ -1794,9 +1794,8 @@ export function dbtBusyNow($: EngineInterface) {
 export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'parse' | 'compile'): Promise<boolean> {
   let claimed = false
   await update($, dbtRunning, current => {
-    if (current) return current
-    claimed = true
-    return `dbt ${sub}`
+    claimed = !current
+    return current ?? `dbt ${sub}`
   })
   if (!claimed) return false
   try {
