@@ -434,8 +434,9 @@ async function compileTaskProjects($: EngineInterface) {
   const view = summaryOf(done.changes, traces, null)
   await update($, summaryAtom, () => view)
   const found = await readSaved($)
-  if (finished !== done) return
-  if (found && found.saved.finishedAt === done.finishedAt) await saveTask($, found.root, { ...found.saved, manifests: done.manifests, view, ...(await conversationMark($)) })
+  const mark = await conversationMark($)
+  const current = () => finished === done
+  if (current() && found && found.saved.finishedAt === done.finishedAt) await saveTask($, found.root, { ...found.saved, manifests: done.manifests, view, ...mark }, current)
 }
 
 export type ReportAction = 'summary_shown' | 'open_pressed' | 'command_run' | 'built' | 'build_failed' | 'no_browser'
@@ -464,8 +465,9 @@ type SavedTask = {
   turns?: number | null
 }
 
-async function saveTask($: EngineInterface, root: string, saved: SavedTask) {
+async function saveTask($: EngineInterface, root: string, saved: SavedTask, stillCurrent: () => boolean = () => true) {
   await $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 }).catch(() => null)
+  if (!stillCurrent()) return
   await $.fs
     .write(`${root}/${LINEAGE_DIR}/${TASK_FILE}`, JSON.stringify(saved))
     .catch(error => $.ui.log(`lineage-summary · the task could not be saved: ${String(error)}`, { to: 'debug' }))
