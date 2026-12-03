@@ -1574,6 +1574,16 @@ test('the published 0.12.12, with neither savings tool nor assessment mode, is n
   expect(statuses.filter(Boolean)).toEqual([])
 })
 
+test('a wrapper that prints an older version and then an update notice is not started, at session start or for /savings', async ($, on) => {
+  const { atStart, clock, runs, versionRuns, toasts } = await start($, on, { list: BOTH, version: `0.12.12\nupdate available: ${SAVINGS_MIN_ALTIMATE_CODE}` })
+  expect(atStart).toEqual({ versionRuns: 1, listRuns: 0, runs: 0 })
+  await savings($)
+  await clock.settle()
+  expect(versionRuns.length).toBe(1)
+  expect(runs).toEqual([])
+  expect(toasts.at(-1)).toContain(`It is 0.12.12; update it to ${SAVINGS_MIN_ALTIMATE_CODE} or later`)
+})
+
 test('a finding the answer gives no check id is counted apart from another on the same resource', async ($, on) => {
   const answer = JSON.parse(JSON.stringify(ANSWER))
   const findings = answer.metadata.report.findings
@@ -2384,6 +2394,21 @@ test('after /clear during a pressed run that reads the warehouse, Run again wait
   await clock.settle()
   expect(runs.length).toBe(3)
   await ui.unmount()
+})
+
+test('after /clear, the status line stops saying a check is running once the earlier check ends', async ($, on) => {
+  const options: Options = {}
+  const { clock, statuses } = await start($, on, options)
+  let release = () => {}
+  options.hold = new Promise<void>(done => (release = done))
+  await savings($)
+  await clock.settle()
+  await $.session.end({ reason: 'clear' } as any)
+  await clock.settle()
+  expect(statuses.at(-1)).toContain('checking savings…')
+  release()
+  await clock.settle()
+  expect(statuses.at(-1) ?? '').not.toContain('checking savings…')
 })
 
 test('a finding past its seven days no longer reaches the band', async ($, on) => {

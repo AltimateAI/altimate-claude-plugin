@@ -1384,8 +1384,13 @@ async function runCheck($: EngineInterface, mine: Claim) {
     try {
       // A run from before a /clear clears the flag the /clear left for it: no other run can start while it holds
       // its claim.
-      await update($, busyAtom, now => (live() || now?.carryover ? null : now))
-      if (live()) await drawStatus($)
+      let carried = false
+      await update($, busyAtom, now => {
+        carried = !!now?.carryover
+        return live() || carried ? null : now
+      })
+      // The flag a /clear left is on the new conversation's status line too: it is redrawn when that flag clears.
+      if (live() || carried) await drawStatus($)
     } finally {
       letGo(mine)
     }
