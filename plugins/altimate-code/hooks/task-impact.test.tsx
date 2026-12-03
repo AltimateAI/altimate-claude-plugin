@@ -1346,6 +1346,23 @@ test('desktop: a plan going up for approval reads "Before you approve" with one 
   await terminal.unmount()
 })
 
+test('desktop: a restored band still compiles the task\'s project and saves the refreshed task', async ($, on) => {
+  const { turn, runs, writes, clock } = await start($, on, { openers: { dbt: 0 }, conversation: () => 1_000, turns: () => 1, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  const before = JSON.parse(writes.get(TASK_FILE)!)
+  expect(before.manifests[ROOT]).not.toBeNull()
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await band.press({ key: 'lineage-summary-compile' })
+  await clock.settle()
+  expect(runs.filter(argv => argv.includes('compile') && argv.includes('dbt')).length).toBe(1)
+  expect(JSON.parse(writes.get(TASK_FILE)!).manifests[ROOT]).toBeNull()
+  await band.unmount()
+})
+
 test('desktop: two simultaneous presses of Run dbt compile run the command once', async ($, on) => {
   let release = () => {}
   let held = false

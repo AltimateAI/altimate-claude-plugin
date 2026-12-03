@@ -413,7 +413,7 @@ async function finishTask($: EngineInterface, t: Task) {
 
 /** Compiles each project the task changed a model in, then traces the task's columns again from the fresh manifests. */
 async function compileTaskProjects($: EngineInterface) {
-  const done = finished
+  const done = await lastTask($)
   const roots = [...new Set(done?.changes.map(one => one.root) ?? [])]
   if (!done || roots.length === 0) {
     $.ui.toast('No dbt project to compile for this task.', { timeoutMs: 6000 })
@@ -431,7 +431,10 @@ async function compileTaskProjects($: EngineInterface) {
   done.full = null
   const traces = await (done.downs = traceDown($, done))
   if (finished !== done) return
-  await update($, summaryAtom, () => summaryOf(done.changes, traces, null))
+  const view = summaryOf(done.changes, traces, null)
+  await update($, summaryAtom, () => view)
+  const found = await readSaved($)
+  if (found) await saveTask($, found.root, { ...found.saved, manifests: done.manifests, view, ...(await conversationMark($)) })
 }
 
 export type ReportAction = 'summary_shown' | 'open_pressed' | 'command_run' | 'built' | 'build_failed' | 'no_browser'
