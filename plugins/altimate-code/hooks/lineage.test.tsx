@@ -3185,6 +3185,8 @@ test('desktop: the header is the model name, a Table subtitle, secondary Refresh
   expect((await ui.find({ key: 'lineage-refresh' })).props).toMatchObject({ variant: 'secondary', label: 'Refresh' })
   expect((await ui.find({ key: 'lineage-ask' })).props).toMatchObject({ variant: 'secondary', label: 'Ask Claude' })
   expect((await ui.findAll({ type: 'Button' })).filter((one: any) => one.props?.variant === 'primary')).toEqual([])
+  // Key-hint badges are the terminal's; no desktop button carries one.
+  expect((await ui.findAll({ type: 'Button' })).filter((one: any) => one.props?.hotkey)).toEqual([])
   await ui.unmount()
   // The terminal keeps its own title and link.
   const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })

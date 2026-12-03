@@ -2016,8 +2016,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             title: node.name,
             subtitle: `${kind} · ${node.path ?? node.id}`,
             actions: [
-              <Button key="lineage-refresh" variant="secondary" hotkey="r" label="Refresh" onPress={reload} />,
-              <Button key="lineage-ask" variant="secondary" hotkey="a" label="Ask Claude" onPress={ask} />,
+              <Button key="lineage-refresh" variant="secondary" label="Refresh" onPress={reload} />,
+              <Button key="lineage-ask" variant="secondary" label="Ask Claude" onPress={ask} />,
             ],
           })}
           {stateNotes}
@@ -2125,7 +2125,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                       rows: columnNames.slice(0, 12).map(name => {
                         const sources = columns?.columns.find(one => one.name === name)?.sources ?? []
                         const label = `${name === column ? '▸ ' : ''}${name}`
-                        const used: Cell = name === column ? (reach ? plural(reach.models.length, 'model') : '…') : { node: <Button key={`col-${name}-reach`} plain label="Show" onPress={() => selectColumn(name)} />, text: 'Show' }
+                        const used: Cell = name === column ? (reach ? plural(reach.models.length, 'model') : '…') : { node: <Button key={`col-${name}-reach`} plain label="Show downstream" onPress={() => selectColumn(name)} />, text: 'Show downstream' }
                         return [{ node: <Button key={`col-${name}-pick`} plain label={label} onPress={() => selectColumn(name === column ? null : name)} />, text: label }, sources.map(sourceName).join(', '), used] as Cell[]
                       }),
                     },
@@ -2208,13 +2208,13 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             {fitted && <Text dimColor>the whole graph is {wide} columns wide, wider than the pane: ends only · v for the whole graph</Text>}
             {view === 'graph' && (
               <Box flexDirection="row" gap={2}>
-                {drawn.canvas > room && <Button key="lineage-pan-left" plain hotkey="h" label="◀ pan" onPress={() => panBy(-Math.max(8, Math.floor(room / 2)))} />}
-                {drawn.canvas > room && <Button key="lineage-pan-right" plain hotkey="l" label="pan ▶" onPress={() => panBy(Math.max(8, Math.floor(room / 2)))} />}
+                {drawn.canvas > room && <Button key="lineage-pan-left" plain hotkey={onDesktop ? undefined : "h"} label="◀ pan" onPress={() => panBy(-Math.max(8, Math.floor(room / 2)))} />}
+                {drawn.canvas > room && <Button key="lineage-pan-right" plain hotkey={onDesktop ? undefined : "l"} label="pan ▶" onPress={() => panBy(Math.max(8, Math.floor(room / 2)))} />}
                 {/* On a tall canvas the model can be scrolled out of view, whatever its width. */}
                 <Button
                   key="lineage-pan-focus"
                   plain
-                  hotkey="f"
+                  hotkey={onDesktop ? undefined : "f"}
                   label="the model"
                   onPress={async () => {
                     await update($, panAtom, () => null)
@@ -2395,15 +2395,15 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         {/* The keys wrap to a second line in a narrow pane rather than squeezing the last ones a letter a line. */}
         <Box key="lineage-keys" flexDirection="row" flexWrap="wrap" columnGap={2}>
           {/* Only the ends and list views fold; the graph and folders draw everything. */}
-          {!desktopSvg && (view === 'ends' || view === 'list') && <Button key="lineage-up" plain hotkey="u" label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
-          {!desktopSvg && (view === 'ends' || view === 'list') && <Button key="lineage-down" plain hotkey="d" label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
-          <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />
+          {!desktopSvg && (view === 'ends' || view === 'list') && <Button key="lineage-up" plain hotkey={onDesktop ? undefined : "u"} label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
+          {!desktopSvg && (view === 'ends' || view === 'list') && <Button key="lineage-down" plain hotkey={onDesktop ? undefined : "d"} label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
+          <Button key="lineage-column" plain hotkey={onDesktop ? undefined : "c"} label="column" onPress={nextColumn} />
           {/* The desktop has two views: the Svg and the list that reaches every node. */}
           {((onDesktop && useSvg) || (!onDesktop && width >= MIN_GRAPH_COLUMNS)) && (
             <Button
               key="lineage-view"
               plain
-              hotkey="v"
+              hotkey={onDesktop ? undefined : "v"}
               label={onDesktop ? (desktopSvg ? 'list' : 'graph') : VIEW_TITLE[view].toLowerCase()}
               onPress={async () => {
                 if (onDesktop) {
@@ -2420,7 +2420,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           <Button
             key="lineage-refresh"
             plain
-            hotkey="r"
+            hotkey={onDesktop ? undefined : "r"}
             label="refresh"
             onPress={() =>
               later($, async () => void (await follow($, { model: focus.model, refresh: true })))
@@ -2429,7 +2429,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           <Button
             key="lineage-ask"
             plain
-            hotkey="a"
+            hotkey={onDesktop ? undefined : "a"}
             label="ask Claude"
             onPress={() =>
               later($, async () => {

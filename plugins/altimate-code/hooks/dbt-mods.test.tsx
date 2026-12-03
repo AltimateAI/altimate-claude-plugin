@@ -5387,6 +5387,29 @@ test('desktop: Query results has a header with the query, rows and time, Run aga
   await ui.unmount()
 })
 
+test('desktop: a long result shows its first 20 rows with a control for all, and numbers sit flush right', async ($, on) => {
+  const rows = Array.from({ length: 50 }, (_, i) => ({ id: i + 1, name: `order ${i + 1}` }))
+  const { clock } = await start($, on, { show: { rows } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...RESULTS, plugin: 'altimate-code', surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'order 20' })).toBeDefined()
+  expect(await ui.findAll({ type: 'Text', text: 'order 21' })).toEqual([])
+  const header: any = await ui.find({ key: 'results-table-h-0' })
+  const text: any = await ui.find({ key: 'results-table-h-1' })
+  expect([header.props.justifyContent, text.props.justifyContent]).toEqual(['flex-end', undefined])
+  expect(label(await ui.find({ key: 'results-all' }))).toBe('Show all 50 rows')
+  await ui.press({ key: 'results-all' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'order 50' })).toBeDefined()
+  expect(label(await ui.find({ key: 'results-all' }))).toBe('Show first 20 rows')
+  // Another result starts at its first 20 rows again.
+  await $.command.run({ command: 'dbt-show', args: 'customers' })
+  await clock.settle()
+  expect(label(await ui.find({ key: 'results-all' }))).toBe('Show all 50 rows')
+  await ui.unmount()
+})
+
 test('desktop: a query with no rows says so', async ($, on) => {
   const { clock } = await start($, on, { show: { rows: [] } })
   await $.command.run({ command: 'dbt-show', args: 'orders' })

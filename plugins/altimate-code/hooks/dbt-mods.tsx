@@ -94,6 +94,9 @@ const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 const MAX_SCANNED = 3000
 // The history the results pane lists: every saved query, most recent first.
 const HISTORY_SHOWN = HISTORY_SIZE
+// A long result shows its first rows; the rest are one press away.
+const RESULT_ROWS_SHOWN = 20
+const isNumeric = (value: unknown) => value === null || value === undefined || value === '' || (typeof value === 'number' && Number.isFinite(value)) || (typeof value === 'string' && /^-?\d[\d,]*(\.\d+)?([eE][+-]?\d+)?$|^-?\.\d+$/.test(value.trim()))
 
 const checkAtom = atom({ plugin: 'altimate-code', key: 'dbtCheck' } as const, null as CheckView | null)
 const failureAtom = atom({ plugin: 'altimate-code', key: 'dbtFailure' } as const, null as FailureView | null)
@@ -2428,6 +2431,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       const Code = (($.ui.resolve(e) as any).Code ?? null) as any
       const now = await $.clock.now()
       const detailsOpen = (await read($, detailsAtom))[RESULTS_PANE] === true
+      const showAll = !!result && (await read($, detailsAtom))[`rows:${result.id}`] === true
       const rows = result && !result.error ? result.rows.length : 0
       const counted = result && !result.error ? `${rows} row${rows === 1 ? '' : 's'}${result.limit > 0 && rows >= result.limit ? ' (limit)' : ''}${result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)} s` : ''}` : null
       const confirmClear = () =>
@@ -2458,7 +2462,27 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       ) : rows === 0 ? (
         emptyState({ Box, Text }, { key: 'results-none', title: 'The query returned no rows.' })
       ) : (
-        section({ Box, Text }, { key: 'results-rows', title: 'Rows', count: rows, children: desktopTable({ Box, Text }, { key: 'results-table', mono: true, headers: result.columns.map(name => cellText(name, 40)), rows: result.rows.map(row => row.map(value => cellText(value, 40))) }) })
+        section({ Box, Text }, {
+          key: 'results-rows',
+          title: 'Rows',
+          count: rows,
+          children: (
+            <Box flexDirection="column" rowGap={1}>
+              {desktopTable({ Box, Text }, {
+                key: 'results-table',
+                mono: true,
+                headers: result.columns.map(name => cellText(name, 40)),
+                right: result.columns.map((_, i) => result.rows.some(row => row[i] !== null && row[i] !== undefined && row[i] !== '') && result.rows.every(row => isNumeric(row[i]))),
+                rows: (showAll ? result.rows : result.rows.slice(0, RESULT_ROWS_SHOWN)).map(row => row.map(value => cellText(value, 40))),
+              })}
+              {rows > RESULT_ROWS_SHOWN && (
+                <Box>
+                  <Button key="results-all" plain label={showAll ? `Show first ${RESULT_ROWS_SHOWN} rows` : `Show all ${rows} rows`} onPress={() => later($, () => toggleDetails($, `rows:${result.id}`))} />
+                </Box>
+              )}
+            </Box>
+          ),
+        })
       )
       return (
         <Box flexDirection="column">

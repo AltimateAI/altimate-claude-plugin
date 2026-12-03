@@ -12,9 +12,9 @@ const cut = (text: string, width: number) => (text.length > width ? `${text.slic
 /**
  * A table for an app surface: each column a fixed-width cell, so rows line up in the app's proportional font, a
  * dim bold header row that is always drawn, cells cut with … rather than wrapped, and a sideways scroll when the
- * table is wider than the pane. `mono` draws the cells in the code face, for data such as query results.
+ * table is wider than the pane. `right` sets the columns drawn flush right, for numbers. `mono` draws the cells in the code face, for data such as query results.
  */
-export function desktopTable(ui: Ui, table: { key: string; headers: string[]; rows: Cell[][]; max?: number | number[]; mono?: boolean }) {
+export function desktopTable(ui: Ui, table: { key: string; headers: string[]; rows: Cell[][]; max?: number | number[]; mono?: boolean; right?: boolean[] }) {
   const { Box, Text } = ui
   const { key, headers, rows } = table
   const widths = headers.map((header, i) => {
@@ -27,7 +27,7 @@ export function desktopTable(ui: Ui, table: { key: string; headers: string[]; ro
     <Box key={key} mono={table.mono || undefined} overflowX="scroll" flexDirection="column" rowGap={0}>
       <Box flexDirection="row" columnGap={2}>
         {headers.map((header, i) => (
-          <Box key={`${key}-h-${i}`} width={widths[i]}>
+          <Box key={`${key}-h-${i}`} width={widths[i]} justifyContent={table.right?.[i] ? 'flex-end' : undefined}>
             <Text size="footnote" weight="bold" dimColor wrap="truncate-end">
               {header}
             </Text>
@@ -39,7 +39,7 @@ export function desktopTable(ui: Ui, table: { key: string; headers: string[]; ro
           {widths.map((width, i) => {
             const cell = row[i] ?? ''
             return (
-              <Box key={`${key}-r-${r}-${i}`} width={width}>
+              <Box key={`${key}-r-${r}-${i}`} width={width} justifyContent={table.right?.[i] ? 'flex-end' : undefined}>
                 {typeof cell === 'string' ? <Text wrap="truncate-end">{cut(cell, width)}</Text> : cell.node}
               </Box>
             )
