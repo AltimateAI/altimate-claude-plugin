@@ -4,7 +4,17 @@ All notable changes to this plugin will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `integrationsBand` setting (on by default) and `/integrations restore`: the integrations band can be turned off, and a dismissed offer brought back from the command or from the `/integrations` pane (**Show offers again**).
+- The lineage pane has a glance form for the desktop app's minimised pane (`placement: widget`): the model, its direct and transitive reach and the severity, with nothing to press.
+
+### Changed
+- The integrations band appears only for something new: a GitHub, Jira or Linear credential found on this machine that is not yet decided or dismissed. It says these are Altimate workspace connections, and has a **Dismiss** that is kept across sessions (**Later** still hides it for the session only). A provider found in another place or account is a new offer. What Claude's own MCP reaches no longer raises the band by itself.
+- On a terminal too narrow for the lineage pane to open by itself, the band beside the reason has an **Open lineage** button; opening it by hand works at any width. The reason no longer suggests shrinking the text.
+- On the desktop app the lineage Svg drops a level with nothing on it, so the drawing is only as wide as the lineage is deep.
+
 ### Fixed
+- Claude Desktop drew the lineage graph twice in the pane: the terminal's text rows and then the Svg. The desktop now draws only the Svg, with a **FOLLOW** row of the model's parents and children to move on, and the terminal is unchanged.
 - On a manifest from `dbt parse`, which has no compiled SQL, the plugin says why column lineage and reach are missing, and what to run. The lineage pane says "no compiled SQL for <model> in this manifest (`dbt parse` writes none), so its column lineage is unknown: run `dbt compile`, then press r (a compile Claude runs reloads the pane by itself)", in place of altimate-code's "No compiled SQL found — run `dbt compile` first", and its column box says "not traced (no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`)". The task band, the per-edit note and `/lineage-report` say "N downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)". Claude's note on an edit of a model with no compiled SQL and no column to trace adds "column reach unknown: the manifest has no compiled SQL for <model> (`dbt parse` writes none); `dbt compile` traces it", so Claude can offer the compile. The report's upstream section gives the missing compiled SQL as the reason, not "a constant, say".
 - A skill or knowledge request a reviewer sends back for changes now toasts as `Changes requested on your skill "naming" by <reviewer> — <comment>.` with how to send it again (`altimate-code skill publish naming`, or the workspace's Knowledge tab for a knowledge base), instead of "is now changes_requested". `/altimate-code:rules` lists it as "changes requested", with the comment and the same resend steps.
 

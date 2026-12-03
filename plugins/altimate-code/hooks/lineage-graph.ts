@@ -668,9 +668,9 @@ const escape = (text: string) => text.replace(/[&<>"]/g, ch => ({ '&': '&amp;', 
  * The desktop drawing: upstream (two levels) on the left, the model in the middle, downstream (two
  * levels) on the right, one column per level.
  */
-export function toSvg(graph: LineageGraph, id: string, maxPerColumn = 8): string {
+export function svgColumns(graph: LineageGraph, id: string, maxPerColumn = 8): GraphNode[][] {
   const focus = graph.nodes[id]
-  if (!focus) return '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
+  if (!focus) return []
   const up = upstreamOf(graph, id)
   const { rows } = downstreamOf(graph, id)
   const unique = (nodes: GraphNode[]) => [...new Map(nodes.map(node => [node.id, node])).values()].slice(0, maxPerColumn)
@@ -681,6 +681,14 @@ export function toSvg(graph: LineageGraph, id: string, maxPerColumn = 8): string
     unique(rows.filter(row => row.depth === 1).map(row => row.node)),
     unique(rows.filter(row => row.depth === 2).map(row => row.node)),
   ]
+  // A level with nothing on it takes no room: the drawing is as wide as the lineage is deep.
+  return columns.filter(col => col.length > 0)
+}
+
+export function toSvg(graph: LineageGraph, id: string, maxPerColumn = 8): string {
+  const focus = graph.nodes[id]
+  if (!focus) return '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
+  const columns = svgColumns(graph, id, maxPerColumn)
   const colWidth = 170
   const rowHeight = 34
   const height = Math.max(...columns.map(col => col.length), 1) * rowHeight + 20

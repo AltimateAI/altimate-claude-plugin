@@ -19,6 +19,7 @@ Thanks for taking the time to contribute. This plugin lives in one repo (`Altima
    ```bash
    bash tests/resolve-cli.sh         # the CLI resolver block: every copy identical, resolves in bash and zsh
    bash tests/workspace-rules-hook.sh # the workspace-rules hook against a stub CLI (needs python3 and git)
+   bash tests/versions.sh             # plugin.json, marketplace.json and the newest CHANGELOG release name one version
    ```
 4. Open a PR against `AltimateAI/altimate-claude-plugin:main`.
 

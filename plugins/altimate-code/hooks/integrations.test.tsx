@@ -778,3 +778,122 @@ test("a status line that cannot be drawn is logged and does not stop the rest of
   // The busy state was reset after the clearing: the rest of the start ran.
   expect([...store.keys()].some(key => key.includes('busy'))).toBe(true)
 })
+
+const BAND_PROPS = { plugin: 'altimate-code', component: 'AbovePrompt', props: { hasSurvey: false } } as const
+
+/** A session whose CLI finds the given providers, with the plugin store kept in `kept` across sessions. */
+async function offerSession($: any, on: any, providers: unknown[], kept: Map<string, unknown>) {
+  const clock = mock.clock(on)
+  on('command.register', () => ({ value: { command: 'integrations' } }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('store.get', (_: unknown, e: { key: string }) => ({ value: kept.get(e.key) }))
+  on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
+    kept.set(e.key, JSON.parse(JSON.stringify(e.value)))
+    return { value: undefined }
+  })
+  on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => ({
+    value: { exitCode: 0, stdout: JSON.stringify({ workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers }), stderr: '' },
+  }))
+  const start = async () => {
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await clock.settle()
+  }
+  return { clock, start }
+}
+
+const FOUND = [
+  provider('github', 'GitHub', 'detected', { source: { kind: 'cli', label: 'gh' } }),
+  provider('jira', 'Jira', 'not_found'),
+  provider('linear', 'Linear', 'available', { source: { kind: 'mcp-remote', label: 'Claude MCP (linear)' }, syncable: false }),
+]
+
+test('desktop: a newly found integration is offered as an Altimate workspace connection, with Dismiss', async ($, on) => {
+  const { start } = await offerSession($, on, FOUND, new Map())
+  await start()
+  const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await band.find({ type: 'Text', text: /Altimate workspace/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /Found GitHub \(gh\) on this machine: connect it to your Altimate workspace\?/ })).toBeDefined()
+  for (const key of ['connect-all', 'keep-local', 'details', 'hide', 'dismiss']) expect(await band.find({ key })).toBeDefined()
+  await band.unmount()
+})
+
+test('Dismiss hides the offer in every later session, until the provider is found anew or the offers are restored', async ($, on) => {
+  const kept = new Map<string, unknown>()
+  const { clock, start } = await offerSession($, on, FOUND, kept)
+  await start()
+  const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  await band.press({ key: 'dismiss' })
+  await clock.settle()
+  expect(await band.find({ key: 'connect-all' })).toBeUndefined()
+  await band.unmount()
+  expect(kept.get('integrations-band-dismissed')).toEqual({ github: 'detected|gh|' })
+
+  // The next session finds the same GitHub again and stays quiet.
+  await start()
+  const later = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await later.find({ key: 'connect-all' })).toBeUndefined()
+  await later.unmount()
+
+  // The pane says what was dismissed and how to bring it back.
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /You dismissed the offer to connect GitHub/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /\/integrations restore/ })).toBeDefined()
+  await pane.press({ key: 'restore-offers' })
+  await clock.settle()
+  expect(kept.get('integrations-band-dismissed')).toEqual({})
+  await pane.unmount()
+  const back = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await back.find({ key: 'connect-all' })).toBeDefined()
+  await back.unmount()
+})
+
+test('/integrations restore brings a dismissed offer back without opening the pane', async ($, on) => {
+  const kept = new Map<string, unknown>([['integrations-band-dismissed', { github: 'detected|gh|' }]])
+  const { clock, start } = await offerSession($, on, FOUND, kept)
+  await start()
+  const hidden = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await hidden.find({ key: 'connect-all' })).toBeUndefined()
+  await hidden.unmount()
+  const reply: any = await $.command.run({ command: 'integrations', args: 'restore', origin: { kind: 'composer' } } as any)
+  await clock.settle()
+  expect(reply.text).toMatch(/offers are back/)
+  expect(kept.get('integrations-band-dismissed')).toEqual({})
+  const shown = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await shown.find({ key: 'connect-all' })).toBeDefined()
+  await shown.unmount()
+})
+
+test('a dismissed provider found in another place or account is a new offer', async ($, on) => {
+  const kept = new Map<string, unknown>([['integrations-band-dismissed', { github: 'detected|gh|' }]])
+  const { start } = await offerSession($, on, [provider('github', 'GitHub', 'detected', { source: { kind: 'env', label: 'GITHUB_TOKEN' } }), provider('jira', 'Jira', 'not_found')], kept)
+  await start()
+  const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await band.find({ key: 'connect-all' })).toBeDefined()
+  await band.unmount()
+})
+
+test('nothing found, or only what Claude reaches over MCP: no band', async ($, on) => {
+  const { start } = await offerSession($, on, [provider('github', 'GitHub', 'connected', { sync: 'synced' }), provider('jira', 'Jira', 'not_found'), FOUND[2]], new Map())
+  await start()
+  const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await band.find({ key: 'details' })).toBeUndefined()
+  expect(await band.find({ type: 'Text', text: /Altimate workspace/ })).toBeUndefined()
+  await band.unmount()
+})
+
+kitTest('the "Offer found integrations" setting off keeps the band away', { options: { dbt_mods: false, integrationsBand: false } }, async ($: any, on: any) => {
+  const { start } = await offerSession($, on, FOUND, new Map())
+  await start()
+  const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await band.find({ key: 'connect-all' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a connected provider with no credential source on this machine is not said to be missing from it', async ($, on) => {
+  const { start } = await offerSession($, on, [provider('github', 'GitHub', 'connected', { sync: 'synced', account: 'octo' }), provider('jira', 'Jira', 'not_found'), provider('linear', 'Linear', 'not_found')], new Map())
+  await start()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /connected · synced to workspace/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /not found on this machine · synced/ })).toBeUndefined()
+  await pane.unmount()
+})

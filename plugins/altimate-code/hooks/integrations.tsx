@@ -37,12 +37,35 @@ const status = atom({ plugin: 'altimate-code', key: 'status' } as const, null, {
 const busy = atom({ plugin: 'altimate-code', key: 'busy' } as const, null as Busy | null)
 const message = atom({ plugin: 'altimate-code', key: 'message' } as const, null as string | null)
 const isBandHidden = atom({ plugin: 'altimate-code', key: 'isBandHidden' } as const, false)
+// What the person dismissed, by provider: the state, source and account it was found in. Kept in the plugin
+// store, so a dismissal holds across sessions and ends by itself when that provider is found anew.
+const DISMISSED_KEY = 'integrations-band-dismissed'
+const dismissed = atom({ plugin: 'altimate-code', key: 'dismissed' } as const, {} as Record<string, string>)
 const expanded = atom({ plugin: 'altimate-code', key: 'expanded' } as const, null as Expanded | null)
 const form = atom({ plugin: 'altimate-code', key: 'form' } as const, null as Form | null)
 const formMessage = atom({ plugin: 'altimate-code', key: 'formMessage' } as const, null as string | null)
 // The workspaces the user can link this folder to; null while the picker is closed.
 const workspaces = atom({ plugin: 'altimate-code', key: 'workspaces' } as const, null as WorkspaceChoice[] | null)
 const typed = atom({ plugin: 'altimate-code', key: 'typed' } as const, {} as Record<string, string>)
+
+/** What a dismissal is held against: the same provider found in the same place with the same account is the same offer. */
+const offerKey = (one: Provider) => [one.state, (one.found?.source ?? one.source)?.label ?? '', one.account ?? ''].join('|')
+
+async function loadDismissed($: EngineInterface) {
+  const saved = await Promise.resolve().then(() => $.store.get(DISMISSED_KEY)).catch(() => null)
+  const valid = saved && typeof saved === 'object' ? Object.entries(saved as Record<string, unknown>).filter(([, one]) => typeof one === 'string') : []
+  await update($, dismissed, () => Object.fromEntries(valid) as Record<string, string>)
+}
+
+async function saveDismissed($: EngineInterface, next: Record<string, string>) {
+  await update($, dismissed, () => next)
+  await Promise.resolve().then(() => $.store.set(DISMISSED_KEY, next)).catch(() => {})
+}
+
+/** Dismisses what the band offers now, for good: it comes back only for a provider found anew, or from the pane. */
+async function dismissOffers($: EngineInterface, offered: Provider[]) {
+  await saveDismissed($, { ...(await read($, dismissed)), ...Object.fromEntries(offered.map(one => [one.id, offerKey(one)])) })
+}
 
 const ICON: Record<Provider['state'], string> = {
   connected: '●',
@@ -586,6 +609,7 @@ export const register: Register = (on, options) => {
       const notice = await altimateCodeNotice($)
       if (notice) await setStatusPart($, 'altimateCode', notice)
     })
+    await loadDismissed($)
     // A press that was running when an earlier session ended can never finish, so it must not block this one.
     await update($, busy, () => null)
     // A `-p` run or the SDK has nobody to show the band to, so it does not scan the machine.
@@ -596,8 +620,14 @@ export const register: Register = (on, options) => {
     return started
   })
 
-  on('command.run', { command: COMMAND }, async $ => {
+  on('command.run', { command: COMMAND }, async ($, e) => {
     try {
+      // `/integrations restore` brings the offers back without opening the pane.
+      if (/^\s*restore\s*$/i.test(String((e as { args?: string }).args ?? ''))) {
+        await saveDismissed($, {})
+        await update($, isBandHidden, () => false)
+        return { text: 'Integration offers are back: the band above the prompt shows again for any integration found on this machine.' }
+      }
       await openPane($)
       void refresh($, 'detect')
 
@@ -631,12 +661,16 @@ export const register: Register = (on, options) => {
       )
     const pass = async () => tail ?? next(e)
     const current = await read($, status)
-    if (!current || (await read($, isBandHidden))) return pass()
+    if (!current || options.integrationsBand === false || (await read($, isBandHidden))) return pass()
 
-    const stopped = current.providers.filter(one => one.state === 'rejected' || one.state === 'expired')
-    const found = current.providers.filter(one => one.state === 'detected' || one.found)
-    const remote = current.providers.filter(one => one.state === 'available')
-    if (stopped.length + found.length + remote.length === 0) return pass()
+    // Only what is new to the person: a provider they dismissed, in the place and account it was dismissed in, stays quiet.
+    const turnedDown = await read($, dismissed)
+    const undecided = (one: Provider) => turnedDown[one.id] !== offerKey(one)
+    const stopped = current.providers.filter(one => (one.state === 'rejected' || one.state === 'expired') && undecided(one))
+    const found = current.providers.filter(one => (one.state === 'detected' || one.found) && undecided(one))
+    // What Claude's own MCP reaches is mentioned beside an offer, never an offer by itself.
+    const remote = found.length + stopped.length > 0 ? current.providers.filter(one => one.state === 'available') : []
+    if (stopped.length + found.length === 0) return pass()
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const running = await read($, busy)
@@ -646,15 +680,15 @@ export const register: Register = (on, options) => {
 
     return (
       <Box flexDirection="column">
-        <Box>
+        <Text>
           <Text color="claude" bold>
-            ⚡ Altimate{' '}
+            ⚡ Altimate workspace{' '}
           </Text>
-          {foundText !== '' && <Text>Found {foundText}. </Text>}
+          {foundText !== '' && <Text>Found {foundText} on this machine: connect {found.length === 1 ? 'it' : 'them'} to your Altimate workspace? </Text>}
           {remote.length > 0 && (
             <Text dimColor>{remote.map(one => one.name).join(', ')} available via Claude MCP. </Text>
           )}
-        </Box>
+        </Text>
         {stopped.map(one => (
           <Box key={`stopped-${one.id}`}>
             <Text color="warning">
@@ -676,13 +710,14 @@ export const register: Register = (on, options) => {
         ))}
         {running ? (
           <Text dimColor>{running.label}</Text>
-        ) : ready.length + remote.length === 0 ? null : (
-          <Box>
+        ) : ready.length + stopped.length === 0 ? null : (
+          <Box flexWrap="wrap" columnGap={1}>
             {ready.length > 0 && !signedOut && <Button key="connect-all" label="Connect" onPress={() => connectFound($, ready, false)} />}
             {ready.length > 0 && <Button key="keep-local" label="Keep local" onPress={() => connectFound($, ready, true)} />}
             {signedOut && <Button key="sign-in" label="Sign in to sync" onPress={() => later($, () => signIn($))} />}
             <Button key="details" label="Review" onPress={() => later($, () => openPane($))} />
             <Button key="hide" label="Later" onPress={() => update($, isBandHidden, () => true)} />
+            <Button key="dismiss" label="Dismiss" onPress={() => later($, () => dismissOffers($, [...found, ...stopped]))} />
           </Box>
         )}
         {tail}
@@ -696,6 +731,7 @@ export const register: Register = (on, options) => {
     // The mobile app draws no field yet: there a value is shown, not edited.
     const Input = 'Input' in ui ? ui.Input : null
     const current = await read($, status)
+    const turnedDown = await read($, dismissed)
     const running = await read($, busy)
     const note = await read($, message)
     const open = await read($, expanded)
@@ -749,7 +785,7 @@ export const register: Register = (on, options) => {
             </Text>
             <Text dimColor>
               {'  '}
-              {one.source ? `via ${one.source.label}` : 'not found on this machine'}
+              {one.source ? `via ${one.source.label}` : one.state === 'connected' ? 'connected' : 'not found on this machine'}
               {one.state === 'connected' ? ` · ${SYNC_LABEL[one.sync]}` : ''}
             </Text>
             {one.state === 'rejected' && <Text color="warning">{'  '}⚠ Token rejected · Update</Text>}
@@ -831,10 +867,19 @@ export const register: Register = (on, options) => {
           </Box>
         ))}
         {note && <Text color="suggestion">{note}</Text>}
-        <Box>
+        <Box flexWrap="wrap" columnGap={1}>
           <Button key="refresh" label="Rescan" onPress={() => later($, () => act($, 'all', 'Rescanning…', ['detect', '--json']))} />
           {!signedOut && <Button key="sync-everything" label="Sync all" onPress={() => later($, () => syncAll($))} />}
         </Box>
+        {Object.keys(turnedDown).length > 0 && (
+          <Box key="offers-dismissed" flexDirection="column">
+            <Text dimColor>You dismissed the offer to connect {Object.keys(turnedDown).map(id => nameOf(id as ProviderId)).join(', ')} to your Altimate workspace.</Text>
+            <Box>
+              <Button key="restore-offers" label="Show offers again" onPress={() => later($, () => saveDismissed($, {}))} />
+            </Box>
+          </Box>
+        )}
+        <Text dimColor>The band above the prompt appears only for a new connection found on this machine. Turn it off with the "Offer found integrations" plugin setting, or bring a dismissed offer back with /integrations restore.</Text>
       </Box>
     )
   })

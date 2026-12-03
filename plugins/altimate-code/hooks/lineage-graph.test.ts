@@ -18,6 +18,7 @@ import {
   type Segment,
   severityOf,
   subgraph,
+  svgColumns,
   toSvg,
   touchedColumns,
   upstreamArt,
@@ -473,4 +474,12 @@ test('a model with raw_code and no compiled_code (a `dbt parse` manifest) is mar
   })
   expect(graph.nodes['model.shop.parsed']!.uncompiled).toBe(true)
   for (const id of ['model.shop.compiled', 'model.shop.old', 'test.shop.nn', 'source.shop.raw.orders']) expect(graph.nodes[id]!.uncompiled).toBeUndefined()
+})
+
+test('the Svg leaves out a level with nothing on it: a model with no downstream is two columns narrower', () => {
+  const graph = buildGraph(MANIFEST)
+  const leaf = svgColumns(graph, 'model.shop.fct_orders')
+  expect(leaf.every(column => column.length > 0)).toBe(true)
+  const width = (id: string) => Number(/width="(\d+)"/.exec(toSvg(graph, id))![1])
+  expect(width('model.shop.fct_orders')).toBe(170 * leaf.length + 20)
 })

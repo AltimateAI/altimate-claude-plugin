@@ -39,6 +39,7 @@ import {
   reachFromMetadata,
   type Segment,
   subgraph,
+  svgColumns,
   toSvg,
   touchedColumns,
   upstreamArt,
@@ -906,7 +907,7 @@ async function narrowHint($: EngineInterface, reason: string) {
   const floor = /below (\d+) columns/.exec(reason)?.[1]
   const now = /\((\d+) now\)/.exec(reason)?.[1]
   // The band stays until the pane can open, so the reason is not lost with the toast.
-  const text = `◆ lineage · the pane needs ${floor ? `${floor} columns` : 'a wider terminal'}${now ? ` (${now} now)` : ''}: make the text smaller (Cmd -) or type /lineage`
+  const text = `◆ lineage · the pane opens by itself from ${floor ? `${floor} columns` : 'a wider terminal'}${now ? ` (${now} now)` : ''}; open it now at this width:`
   await update($, narrowAtom, () => ({ text, floor: floor ? Number(floor) : null }))
   if (narrowHintShown) return
   narrowHintShown = true
@@ -915,10 +916,16 @@ async function narrowHint($: EngineInterface, reason: string) {
 }
 
 /** The band line that keeps the narrow-terminal reason on screen; null once the terminal is wide enough or the pane was opened. */
-export async function narrowBand($: EngineInterface, ui: { Text: any }, viewportColumns?: number) {
+export async function narrowBand($: EngineInterface, ui: { Box: any; Button: any; Text: any }, viewportColumns?: number) {
   const narrow = await read($, narrowAtom)
   if (!narrow || (narrow.floor !== null && typeof viewportColumns === 'number' && viewportColumns >= narrow.floor)) return null
-  return <ui.Text key="lineage-narrow" color="warning">{narrow.text}</ui.Text>
+  // A pane the person asks for opens at any width: the button is that ask.
+  return (
+    <ui.Box key="lineage-narrow" flexWrap="wrap" columnGap={1}>
+      <ui.Text color="warning">{narrow.text}</ui.Text>
+      <ui.Button key="lineage-narrow-open" label="Open lineage" onPress={() => later($, () => openPane($))} />
+    </ui.Box>
+  )
 }
 
 /** The pane a person opens (/lineage, the summary's Open lineage): counted as a use of it, unlike the pane following Claude. */
@@ -1587,6 +1594,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
     const Svg = 'Svg' in ui ? (ui as any).Svg : null
+    // The desktop app draws the graph as one Svg: the text rows below it would be a second copy of it.
+    const desktopSvg = !!Svg && e.surface === 'desktop'
     const focus = await read($, focusAtom)
     const graph = await read($, graphAtom)
     const columns = await read($, columnsAtom)
@@ -1613,6 +1622,17 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     }
 
     const counts = impactOf(graph, focus.model)
+    // A minimised pane on the desktop app is a glance: the model, what a change reaches, nothing to press.
+    if ((e.props as { placement?: string } | undefined)?.placement === 'widget') {
+      return (
+        <Box flexDirection="column">
+          <Text bold>lineage · {node.name}</Text>
+          <Text dimColor>
+            {counts.direct} direct · {counts.transitive}{graph.truncated ? '+' : ''} transitive · <Text color={SEVERITY_COLOR[counts.severity]}>{counts.severity}</Text>
+          </Text>
+        </Box>
+      )
+    }
     const columnNames = columns?.columns.length ? columns.columns.map(one => one.name) : node.columns
     const lensOf = (name: string) => columns?.edges.find(edge => edge.target === name && edge.lineageType === 'direct')?.lens ?? null
     const selectColumn = (name: string | null) =>
@@ -1707,7 +1727,10 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // Dashboards downstream that the drawing leaves out (past the pane, or folded): named under it.
     const drawnIds = new Set(shownRows.flatMap(row => row.map(one => one.node).filter(Boolean)))
     const dashboards = view === 'list' ? [] : downstreamOf(graph, focus.model).rows.filter(row => row.node.type === 'exposure')
-    const unseenDashboards = dashboards.filter(row => !drawnIds.has(row.node.id))
+    // On the desktop the Svg draws two levels each side: a dashboard it does not draw is named under it.
+    const neighbours = [...(graph.parents[focus.model] ?? []), ...(graph.children[focus.model] ?? [])].filter(id => FOLLOWABLE.has(graph.nodes[id]?.type ?? '')).slice(0, 12)
+    const svgIds = desktopSvg ? new Set(svgColumns(graph, focus.model).flat().map(one => one.id)) : drawnIds
+    const unseenDashboards = dashboards.filter(row => !svgIds.has(row.node.id))
     // From what is shown: a stored pan past the edge (a narrower pane, a right-clamped start) is not the start.
     const panBy = (step: number) => update($, panAtom, () => Math.min(maxPan, Math.max(0, from + step)))
     // Once a new model's graph is drawn, scroll the pane to it: the canvas can be taller than the pane.
@@ -1778,8 +1801,31 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           {sizes}
         </Box>
 
-        {view !== 'list' && foldedList('up')}
-        {view !== 'list' && drawn && (
+        {!desktopSvg && view !== 'list' && foldedList('up')}
+        {desktopSvg && (
+          <Box flexDirection="column">
+            <Text dimColor>
+              GRAPH · {source}
+              {graph.upTruncated || graph.truncated ? ` · ${[graph.upTruncated && 'upstream', graph.truncated && 'downstream'].filter(Boolean).join(' and ')} cut at 500 nodes` : ''}
+            </Text>
+            <Svg key="lineage-svg" source={toSvg(graph, focus.model)} alt={describeGraph(graph, focus.model)} isInteractive />
+            {neighbours.length > 0 && (
+              <Box key="lineage-follow" flexDirection="row" flexWrap="wrap" columnGap={1}>
+                <Text dimColor>FOLLOW ·</Text>
+                {neighbours.map(id => (
+                  <Button key={`follow-${id}`} plain label={graph.nodes[id]!.name} onPress={() => later($, async () => void (await follow($, { model: id })))} />
+                ))}
+              </Box>
+            )}
+            {unseenDashboards.length > 0 && (
+              <Text key="lineage-dashboards" color="warning">
+                ◆ {plural(dashboards.length, 'dashboard')} downstream{unseenDashboards.length < dashboards.length ? ` (${unseenDashboards.length} not drawn)` : ''}: {unseenDashboards.slice(0, 6).map(row => row.node.label ?? row.node.name).join(' · ')}
+                {unseenDashboards.length > 6 ? ` · +${unseenDashboards.length - 6} more` : ''}
+              </Text>
+            )}
+          </Box>
+        )}
+        {!desktopSvg && view !== 'list' && drawn && (
           <Box flexDirection="column">
             <Text dimColor>
               {VIEW_TITLE[view]} · {source}
@@ -1815,9 +1861,9 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             )}
           </Box>
         )}
-        {view !== 'list' && foldedList('down')}
+        {!desktopSvg && view !== 'list' && foldedList('down')}
 
-        {view === 'list' && (
+        {!desktopSvg && view === 'list' && (
           <Box flexDirection="column" gap={1}>
             <Box flexDirection="column">
               <Text dimColor>UPSTREAM · {source}</Text>
@@ -1836,10 +1882,6 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             <Text color={SEVERITY_COLOR[counts.severity]}>{counts.severity}</Text>
           </Text>
         </Box>
-
-        {Svg && e.surface === 'desktop' && (
-          <Svg key="lineage-svg" source={toSvg(graph, focus.model)} alt={describeGraph(graph, focus.model)} isInteractive />
-        )}
 
         {warehouse && (
           <Box flexDirection="column" borderStyle="round" borderDimColor paddingX={1}>
@@ -1940,7 +1982,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           {(view === 'ends' || view === 'list') && <Button key="lineage-up" plain hotkey="u" label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
           {(view === 'ends' || view === 'list') && <Button key="lineage-down" plain hotkey="d" label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
           <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />
-          {width >= MIN_GRAPH_COLUMNS && (
+          {/* The desktop draws one Svg: there is no other view to switch to. */}
+          {!desktopSvg && width >= MIN_GRAPH_COLUMNS && (
             <Button
               key="lineage-view"
               plain

@@ -35,6 +35,12 @@
       "default": 10737418240,
       "min": 0
     },
+    "integrationsBand": {
+      "type": "boolean",
+      "title": "Offer found integrations",
+      "description": "Show the band above the prompt when a GitHub, Jira or Linear connection for your Altimate workspace is found on this machine and you have not decided on it yet. Dismiss hides an offer for good; /integrations restore brings it back. Optional; default: on.",
+      "default": true
+    },
     "healthBlocksPush": {
       "type": "boolean",
       "title": "Project health blocks git push",

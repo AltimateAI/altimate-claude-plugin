@@ -2701,7 +2701,7 @@ test('a pane left undrawn keeps its reason on the band until /lineage opens it',
   const { clock } = await start($, on, { narrow: NARROW_135 })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
-  const text = /the pane needs 144 columns \(135 now\): make the text smaller \(Cmd -\) or type \/lineage/
+  const text = /the pane opens by itself from 144 columns \(135 now\); open it now at this width:/
   // Still there well after the toast is gone.
   await clock.advance(60_000)
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
@@ -2719,10 +2719,10 @@ test('the narrow-terminal band clears once the terminal is wide enough', async (
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const wide = await $.ui.mount({ ...BAND, surface: 'terminal', viewport: { columns: 150, rows: 40 } } as any)
-  expect(await wide.find({ type: 'Text', text: /the pane needs/ })).toBeUndefined()
+  expect(await wide.find({ type: 'Text', text: /the pane opens by itself from/ })).toBeUndefined()
   await wide.unmount()
   const narrow = await $.ui.mount({ ...BAND, surface: 'terminal', viewport: { columns: 135, rows: 40 } } as any)
-  expect(await narrow.find({ type: 'Text', text: /the pane needs 144 columns/ })).toBeDefined()
+  expect(await narrow.find({ type: 'Text', text: /the pane opens by itself from 144 columns/ })).toBeDefined()
   await narrow.unmount()
 })
 
@@ -3008,4 +3008,48 @@ test('the pane\'s key hints wrap in a narrow pane instead of squeezing the last 
   expect(keys?.props).toMatchObject({ flexDirection: 'row', flexWrap: 'wrap' })
   expect(await ui.find({ key: 'lineage-ask' })).toBeDefined()
   await ui.unmount()
+})
+
+test('the band left by a narrow terminal has an Open lineage button that opens the pane at that width', async ($, on) => {
+  const { clock, opens } = await start($, on, { narrow: NARROW_135 })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop', viewport: { columns: 100, rows: 40 } } as any)
+  expect(await band.find({ key: 'lineage-narrow-open' })).toBeDefined()
+  const before = opens.length
+  await band.press({ key: 'lineage-narrow-open' })
+  await clock.settle()
+  expect(opens.length).toBe(before + 1)
+  await band.unmount()
+  const after = await $.ui.mount({ ...BAND, surface: 'desktop', viewport: { columns: 100, rows: 40 } } as any)
+  expect(await after.find({ key: 'lineage-narrow-open' })).toBeUndefined()
+  await after.unmount()
+})
+
+test('desktop: the pane draws the graph once, as the Svg, and no text rows', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await desktop.findAll({ type: 'Svg' })).toHaveLength(1)
+  expect((await desktop.findAll({})).filter((node: any) => /^graph-\d+/.test(String(node.props?.key ?? '')))).toEqual([])
+  expect(await desktop.find({ key: 'lineage-follow' })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: /^[┌│└┏┃]/ })).toBeUndefined()
+  await desktop.unmount()
+  // The terminal keeps its text graph and has no Svg.
+  const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await terminal.findAll({ type: 'Svg' })).toHaveLength(0)
+  expect((await terminal.findAll({})).some((node: any) => /^graph-\d+/.test(String(node.props?.key ?? '')))).toBe(true)
+  await terminal.unmount()
+})
+
+test('desktop: a pane seated as a widget is a glance, with nothing to press', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const widget = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface: 'desktop' } as any)
+  expect(await widget.find({ type: 'Text', text: /lineage · fct_orders/ })).toBeDefined()
+  expect(await widget.findAll({ type: 'Button' })).toHaveLength(0)
+  expect(await widget.findAll({ type: 'Svg' })).toHaveLength(0)
+  await widget.unmount()
 })
