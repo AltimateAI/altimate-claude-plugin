@@ -1033,6 +1033,29 @@ test('desktop: a run\'s detail lists Failures first as Test, Model and Message, 
   await ui.unmount()
 })
 
+test('desktop: skipped nodes are counted in the result and listed in their own section', async ($, on) => {
+  await start($, on, () => view('inv-s', [['model.shop.orders', 'success', null], ['model.shop.downstream', 'skipped', null], ['model.shop.later', 'no-op', null]]))
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · 1 passed, 2 skipped' })).toBeDefined()
+  await ui.press({ key: 'run-inv-s' })
+  expect(await ui.find({ type: 'Text', text: 'SKIPPED · 2' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'downstream' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'later' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: every retained failure is shown, and nodes beyond the retained rows are counted', async ($, on) => {
+  const rows: Row[] = Array.from({ length: MAX_ROWS + 5 }, (_, i) => [`model.shop.bad${i}`, 'error', null])
+  await start($, on, () => view('inv-f', rows))
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'run-inv-f' })
+  expect(await ui.find({ type: 'Text', text: `bad${MAX_ROWS - 1}` })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /and 5 more nodes/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('desktop: a run with no failure has no Re-run failed; Re-run is the only action', async ($, on) => {
   await start($, on, () => view('inv-2'))
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })

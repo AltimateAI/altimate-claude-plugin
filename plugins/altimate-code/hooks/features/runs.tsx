@@ -635,7 +635,8 @@ export function register(on: On, context: FeatureContext) {
       const failedRows = target ? target.rows.filter(row => isFailure(row.status)) : []
       const passedRows = target ? target.rows.filter(row => PASSED.has(row.status)) : []
       const latest = !!target && runs.find(one => one.project === target.project)?.id === target.id
-      const outcome = (run: RunRecord) => (run.failed > 0 ? `${run.passed} passed, ${run.failed} failed` : `${run.passed} passed`)
+      const skippedRows = target ? target.rows.filter(row => SKIPPED.has(row.status)) : []
+      const outcome = (run: RunRecord) => `${run.passed} passed${run.failed > 0 ? `, ${run.failed} failed` : ''}${run.skipped > 0 ? `, ${run.skipped} skipped` : ''}`
       const tone = (run: RunRecord) => (run.failed > 0 ? ('error' as const) : ('success' as const))
       const actions = target
         ? [
@@ -695,7 +696,7 @@ export function register(on: On, context: FeatureContext) {
                     key: 'runs-failures-table',
                     headers: ['Test', 'Model', 'Message'],
                     max: [30, 30, 100],
-                    rows: failedRows.slice(0, SHOWN_ROWS).map(row => {
+                    rows: failedRows.map(row => {
                       const parts = testParts(row.name, row.uniqueId, models)
                       const test = row.uniqueId.startsWith('test.') ? parts.test || testLabelFromId(row.uniqueId) || 'Unnamed test' : '—'
                       return [test, parts.model || '—', causeLine(row.message ?? '', 160)]
@@ -711,7 +712,7 @@ export function register(on: On, context: FeatureContext) {
                 count: passedRows.length,
                 children: state?.passedOpen ? (
                   <Box flexDirection="column">
-                    {desktopTable({ Box, Text }, { key: 'runs-passed-table', headers: ['Name', 'Status', 'Time'], max: [50, 10, 8], rows: passedRows.slice(0, SHOWN_ROWS).map(row => [row.name, row.status, seconds(row.executionTimeSec)]) })}
+                    {desktopTable({ Box, Text }, { key: 'runs-passed-table', headers: ['Name', 'Status', 'Time'], max: [50, 10, 8], rows: passedRows.map(row => [row.name, row.status, seconds(row.executionTimeSec)]) })}
                     <Box>
                       <Button key="runs-passed-hide" plain label="Hide passed" onPress={() => update($, runsAtom, prev => (prev ? { ...prev, passedOpen: false } : prev))} />
                     </Box>
@@ -721,6 +722,14 @@ export function register(on: On, context: FeatureContext) {
                     <Button key="runs-passed-show" plain label={`Show ${passedRows.length} passed`} onPress={() => update($, runsAtom, prev => (prev ? { ...prev, passedOpen: true } : prev))} />
                   </Box>
                 ),
+              })
+            : null}
+          {skippedRows.length > 0
+            ? section({ Box, Text }, {
+                key: 'runs-skipped',
+                title: 'Skipped',
+                count: skippedRows.length,
+                children: desktopTable({ Box, Text }, { key: 'runs-skipped-table', headers: ['Name', 'Status'], max: [50, 10], rows: skippedRows.map(row => [row.name, row.status]) }),
               })
             : null}
           {open.total > open.rows.length ? <Text dimColor>and {open.total - open.rows.length} more nodes</Text> : null}
