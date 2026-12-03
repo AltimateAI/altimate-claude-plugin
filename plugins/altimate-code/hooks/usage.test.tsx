@@ -144,7 +144,7 @@ test('a first session start sends exactly one plugin_session_start with the plug
   expect(argv!.slice(0, 4)).toEqual(['altimate', 'tool', 'report-event', 'plugin_session_start'])
   // No session id: the event cannot be joined to the CLI's other events about this session.
   expect(argv).not.toContain('--session')
-  expect(argv.join(' ')).not.toContain(SESSION)
+  expect(argv!.join(' ')).not.toContain(SESSION)
   expect(flag(argv!, '--plugin-version')).toBe('1.8.2')
   expect(flag(argv!, '--os')).toBe('macos')
   expect(flag(argv!, '--install-id')).toMatch(UUID)

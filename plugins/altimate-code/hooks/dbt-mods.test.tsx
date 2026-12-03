@@ -1,4 +1,4 @@
-import { expect, mock, test as kitTest } from 'claude-code/testing'
+import { expect, mock, test as kitTest, type FoundElement } from 'claude-code/testing'
 
 import {
   columnDrift,
@@ -991,7 +991,7 @@ test('a package repo whose target is linked to the one of the project that insta
   expect(await doctor.find({ type: 'Text', text: `dbt runs in integration_tests` })).toBeDefined()
   await doctor.press({ key: 'doctor-connection' })
   await clock.settle()
-  const lines = (await doctor.findAll({ type: 'Text', text: /^[✓⚠✖] \S+\s+\S/ })).map(line => line.text)
+  const lines = (await doctor.findAll({ type: 'Text', text: /^[✓⚠✖] \S+\s+\S/ })).map((line: FoundElement) => line.text)
   expect(lines).toEqual([
     '✓ dbt        dbt-core 1.11.6 (integration_tests/.venv/bin/dbt)',
     '✓ Python     3.11.4',
@@ -1183,7 +1183,7 @@ test('a package repo whose target is linked to the one of the project that insta
   await clock.settle()
   const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
   expect((await doctor.find({ type: 'Text', text: /^✓ Python /u }))?.text).toEqual('✓ Python     3.11.4')
-  expect(runs.filter(argv => argv[1] === '--version' && argv[0].endsWith('/python')).map(argv => argv[0])).toEqual([RUNNER_PYTHON])
+  expect(runs.filter(argv => argv[1] === '--version' && argv[0]?.endsWith('/python')).map(argv => argv[0])).toEqual([RUNNER_PYTHON])
   await doctor.unmount()
 })
 
