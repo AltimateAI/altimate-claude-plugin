@@ -10,10 +10,11 @@ const textOf = (cell: Cell) => (typeof cell === 'string' ? cell : cell.text)
 const cut = (text: string, width: number) => (text.length > width ? `${text.slice(0, Math.max(0, width - 1))}…` : text)
 
 /**
- * A table for the desktop app, whose text is proportional: it is drawn on the monospaced cell so the columns stay
- * lined up, and scrolls sideways when wider than the pane. A bold header and a rule are always drawn.
+ * A table for an app surface: each column a fixed-width cell, so rows line up in the app's proportional font, a
+ * dim bold header row that is always drawn, cells cut with … rather than wrapped, and a sideways scroll when the
+ * table is wider than the pane. `mono` draws the cells in the code face, for data such as query results.
  */
-export function desktopTable(ui: Ui, table: { key: string; headers: string[]; rows: Cell[][]; max?: number | number[] }) {
+export function desktopTable(ui: Ui, table: { key: string; headers: string[]; rows: Cell[][]; max?: number | number[]; mono?: boolean }) {
   const { Box, Text } = ui
   const { key, headers, rows } = table
   const widths = headers.map((header, i) => {
@@ -22,24 +23,24 @@ export function desktopTable(ui: Ui, table: { key: string; headers: string[]; ro
     // A button's chrome is wider than its label.
     return rows.some(row => typeof row[i] === 'object') ? room + BUTTON_CHROME : room
   })
-  const total = widths.reduce((sum, one) => sum + one, 0) + 2 * Math.max(0, widths.length - 1)
   return (
-    <Box key={key} mono overflowX="scroll" flexDirection="column">
+    <Box key={key} mono={table.mono || undefined} overflowX="scroll" flexDirection="column" rowGap={0}>
       <Box flexDirection="row" columnGap={2}>
         {headers.map((header, i) => (
           <Box key={`${key}-h-${i}`} width={widths[i]}>
-            <Text bold>{cut(header, widths[i]!)}</Text>
+            <Text size="footnote" weight="bold" dimColor wrap="truncate-end">
+              {header}
+            </Text>
           </Box>
         ))}
       </Box>
-      <Text dimColor>{'-'.repeat(total)}</Text>
       {rows.map((row, r) => (
-        <Box key={`${key}-r-${r}`} flexDirection="row" columnGap={2}>
+        <Box key={`${key}-r-${r}`} flexDirection="row" columnGap={2} alignItems="center">
           {widths.map((width, i) => {
             const cell = row[i] ?? ''
             return (
               <Box key={`${key}-r-${r}-${i}`} width={width}>
-                {typeof cell === 'string' ? <Text>{cut(cell, width)}</Text> : cell.node}
+                {typeof cell === 'string' ? <Text wrap="truncate-end">{cut(cell, width)}</Text> : cell.node}
               </Box>
             )
           })}

@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Busy, Expanded, Form, IntegrationsStatus, Provider, ProviderId, WorkspaceChoice } from '../types'
 import { MISSING_BINARY, altimateCodeNotice, later, parseJson, runAltimate } from './altimate-cli'
+import { isApp, paneHeader, section } from './desktop-kit'
 import { featureBandLines, featuresSessionStart, registerFeatures } from './features'
 import { narrowBand, registerLineage, startLineage } from './lineage'
 import { startReviewNotices } from './review-notices'
@@ -49,6 +50,12 @@ const formMessage = atom({ plugin: 'altimate-code', key: 'formMessage' } as cons
 // The workspaces the user can link this folder to; null while the picker is closed.
 const workspaces = atom({ plugin: 'altimate-code', key: 'workspaces' } as const, null as WorkspaceChoice[] | null)
 const typed = atom({ plugin: 'altimate-code', key: 'typed' } as const, {} as Record<string, string>)
+// The person's choice of whether new integrations are offered when a session starts: null follows the plugin setting.
+const BAND_OFFER_KEY = 'integrations-band-offer'
+const bandOffer = atom({ plugin: 'altimate-code', key: 'bandOffer' } as const, null as boolean | null)
+// The provider whose details are open in the desktop pane, and whether the raw output of a failed read is shown.
+const detailsOf = atom({ plugin: 'altimate-code', key: 'detailsOf' } as const, null as ProviderId | null)
+const errorDetails = atom({ plugin: 'altimate-code', key: 'errorDetails' } as const, false)
 
 /** What a dismissal is held against: the same provider found in the same place with the same account is the same offer. */
 const offerKey = (one: Provider) => [one.state, (one.found?.source ?? one.source)?.label ?? '', (one.found?.account ?? one.account) ?? ''].join('|')
@@ -57,6 +64,14 @@ async function loadDismissed($: EngineInterface) {
   const saved = await Promise.resolve().then(() => $.store.get(DISMISSED_KEY)).catch(() => null)
   const valid = saved && typeof saved === 'object' ? Object.entries(saved as Record<string, unknown>).filter(([, one]) => typeof one === 'string') : []
   await update($, dismissed, () => Object.fromEntries(valid) as Record<string, string>)
+  const offer = await Promise.resolve().then(() => $.store.get(BAND_OFFER_KEY)).catch(() => null)
+  await update($, bandOffer, () => (typeof offer === 'boolean' ? offer : null))
+}
+
+/** Keeps the person's choice of offering new integrations, for this session and the next ones. */
+async function saveBandOffer($: EngineInterface, on: boolean) {
+  await update($, bandOffer, () => on)
+  await Promise.resolve().then(() => $.store.set(BAND_OFFER_KEY, on)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
 }
 
 async function saveDismissed($: EngineInterface, next: Record<string, string>) {
@@ -151,15 +166,15 @@ async function refresh($: EngineInterface, subcommand: 'status' | 'detect' = 'st
 
 /** The integrations part of the plugin's status line (status-line.ts adds the features' parts). */
 async function showStatusLine($: EngineInterface, current: IntegrationsStatus) {
-  const linked = current.providers.filter(one => one.state === 'connected')
-  const synced = linked.filter(one => one.sync === 'synced').length
-  const waiting = current.providers.filter(one => one.state === 'detected' || one.found || one.state === 'available').length
+  const connected = current.providers.filter(one => one.state === 'connected').length
+  // Found: a credential on this machine not connected yet. What Claude reaches over MCP, and what is not found, never count.
+  const found = current.providers.filter(one => one.state === 'detected' || one.found).length
   const attention = current.providers.filter(one => one.state === 'expired' || one.state === 'rejected').length
-  const parts = [`⚡ Altimate ${linked.length}/${current.providers.length} integrations`]
+  const parts = []
+  if (connected > 0) parts.push(`${connected} connected`)
+  if (found > 0) parts.push(`${found} found`)
   if (attention > 0) parts.push(`${attention} needs attention`)
-  if (synced > 0) parts.push(`${synced} synced`)
-  if (waiting > 0) parts.push(`${waiting} found`)
-  await setStatusPart($, 'integrations', parts.join(' · '))
+  await setStatusPart($, 'integrations', parts.length > 0 ? ['⚡ Altimate', ...parts].join(' · ') : null)
 }
 
 /** The timeout that fits what the command runs: one provider's sync or disconnect. */
@@ -665,7 +680,9 @@ export const register: Register = (on, options) => {
       await openPane($)
       void refresh($, 'detect')
 
-      return { text: 'Altimate integrations opened in the side pane.' }
+      // On an app the pane opening is the feedback; the terminal keeps its line.
+      const surfaces = await $.session.surfaces().catch(() => [] as readonly string[])
+      return surfaces.length > 0 && !surfaces.includes('terminal') ? {} : { text: 'Altimate integrations opened in the side pane.' }
     } catch (error) {
       return { text: `Could not open Altimate integrations: ${String(error)}` }
     }
@@ -678,7 +695,8 @@ export const register: Register = (on, options) => {
     const ui = $.ui.resolve(e)
     const lineage = await taskBand($, ui, e.surface)
     // The dbt helpers' lines are one of the features' lines (features/index.ts), under the lineage one.
-    const extra = await featureBandLines($, ui)
+    // Each feature's line follows the surface it is drawn on (a session can have a terminal and an app at once).
+    const extra = await featureBandLines($, { ...ui, surface: e.surface })
     // The lineage pane waiting on a narrow terminal keeps its reason here until it can open.
     const narrow = await narrowBand($, ui, (e as { viewport?: { columns: number } }).viewport?.columns)
     const tail =
@@ -695,7 +713,8 @@ export const register: Register = (on, options) => {
       )
     const pass = async () => tail ?? next(e)
     const current = await read($, status)
-    if (!current || options.integrationsBand === false || (await read($, isBandHidden))) return pass()
+    const offering = (await read($, bandOffer)) ?? options.integrationsBand !== false
+    if (!current || !offering || (await read($, isBandHidden))) return pass()
 
     // Only what is new to the person: a provider they dismissed, in the place and account it was dismissed in, stays quiet.
     const turnedDown = await read($, dismissed)
@@ -711,6 +730,8 @@ export const register: Register = (on, options) => {
     const ready = found
     const signedOut = current.workspace.signedIn === false
     const foundText = ready.map(one => `${one.name} (${(one.found?.source ?? one.source)?.label ?? 'local'})`).join(', ')
+    const app = isApp(e)
+    const variant = (kind: 'primary' | 'secondary') => (app ? { variant: kind } : {})
 
     return (
       <Box flexDirection="column">
@@ -718,7 +739,8 @@ export const register: Register = (on, options) => {
           <Text color="claude" bold>
             ⚡ Altimate workspace{' '}
           </Text>
-          {foundText !== '' && <Text>Found {foundText} on this machine: connect {found.length === 1 ? 'it' : 'them'} to your Altimate workspace? </Text>}
+          {foundText !== '' && !app && <Text>Found {foundText} on this machine: connect {found.length === 1 ? 'it' : 'them'} to your Altimate workspace? </Text>}
+          {foundText !== '' && app && <Text>{foundOfferText(found)} </Text>}
           {remote.length > 0 && (
             <Text dimColor>{remote.map(one => one.name).join(', ')} available via Claude MCP. </Text>
           )}
@@ -732,6 +754,7 @@ export const register: Register = (on, options) => {
               <Button
                 key={`stopped-${one.id}-update`}
                 label="Update"
+                {...variant('secondary')}
                 onPress={() =>
                   later($, async () => {
                     await openPane($)
@@ -746,12 +769,12 @@ export const register: Register = (on, options) => {
           <Text dimColor>{running.label}</Text>
         ) : ready.length + stopped.length === 0 ? null : (
           <Box flexWrap="wrap" columnGap={1}>
-            {ready.length > 0 && !signedOut && <Button key="connect-all" label="Connect" onPress={() => connectFound($, ready, false)} />}
-            {ready.length > 0 && <Button key="keep-local" label="Keep local" onPress={() => connectFound($, ready, true)} />}
-            {signedOut && <Button key="sign-in" label="Sign in to sync" onPress={() => later($, () => signIn($))} />}
-            <Button key="details" label="Review" onPress={() => later($, () => openPane($))} />
-            <Button key="hide" label="Later" onPress={() => update($, isBandHidden, () => true)} />
-            {found.length > 0 && <Button key="dismiss" label="Dismiss" onPress={() => later($, () => dismissOffers($, found))} />}
+            {ready.length > 0 && !signedOut && <Button key="connect-all" label="Connect" {...variant('primary')} onPress={() => connectFound($, ready, false)} />}
+            {ready.length > 0 && <Button key="keep-local" label={app ? 'Keep on this machine' : 'Keep local'} {...variant('secondary')} onPress={() => connectFound($, ready, true)} />}
+            {signedOut && <Button key="sign-in" label={app ? 'Sign in' : 'Sign in to sync'} {...variant('primary')} onPress={() => later($, () => signIn($))} />}
+            <Button key="details" label="Review" {...variant('secondary')} onPress={() => later($, () => openPane($))} />
+            <Button key="hide" label="Later" {...(app ? { plain: true as const } : {})} onPress={() => update($, isBandHidden, () => true)} />
+            {found.length > 0 && <Button key="dismiss" label="Dismiss" {...(app ? { role: 'dismiss' as const } : {})} onPress={() => later($, () => dismissOffers($, found))} />}
           </Box>
         )}
         {tail}
@@ -762,8 +785,6 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
-    // The mobile app draws no field yet: there a value is shown, not edited.
-    const Input = 'Input' in ui ? ui.Input : null
     const current = await read($, status)
     // Only a dismissal that still holds: one for a provider found elsewhere or with another account is a new offer.
     const turnedDown = await read($, dismissed)
@@ -776,6 +797,25 @@ export const register: Register = (on, options) => {
     const draft = await read($, typed)
     const choices = await read($, workspaces)
     const now = await $.clock.now()
+
+    if (isApp(e)) {
+      return desktopPane($, {
+        ui,
+        current,
+        running,
+        note,
+        open,
+        fields,
+        inForm,
+        draft,
+        choices,
+        now,
+        dismissedCount: stillTurnedDown.length,
+        details: await read($, detailsOf),
+        errorShown: await read($, errorDetails),
+        offering: (await read($, bandOffer)) ?? options.integrationsBand !== false,
+      })
+    }
 
     if (!current) {
       return (
@@ -833,66 +873,7 @@ export const register: Register = (on, options) => {
             )}
             {one.note && one.state !== 'rejected' && <Text dimColor>{'  '}{one.note}</Text>}
             {open?.provider === one.id ? (
-              <Box flexDirection="column">
-                {fields?.fields.map(field =>
-                  field.secret ? (
-                    <Box key={`${one.id}-${field.name}`}>
-                      <Text>
-                        {'  '}
-                        {field.label}: {field.hasValue ? `✓ ${field.masked ?? ''}` : 'not set'}{' '}
-                      </Text>
-                      {!running && fields.tokenUrl && (
-                        <Button key={`${one.id}-${field.name}-create`} label="Create token ↗" onPress={() => createToken($)} />
-                      )}
-                      {!running && (
-                        <Button key={`${one.id}-${field.name}-paste`} label="Paste from clipboard" onPress={() => pasteSecret($, field.name)} />
-                      )}
-                    </Box>
-                  ) : Input === null ? (
-                    <Text key={`${one.id}-${field.name}`}>
-                      {'  '}
-                      {field.label}: {field.value ?? 'not set'}
-                    </Text>
-                  ) : (
-                    <Input
-                      key={`${one.id}-${field.name}`}
-                      label={`${field.label}${field.required ? '' : ' (optional)'}`}
-                      value={draft[field.name] ?? field.value ?? ''}
-                      submitLabel="save"
-                      onInput={(value: string) => {
-                        void update($, typed, current => ({ ...current, [field.name]: value }))
-                      }}
-                      onSubmit={(value: string) => submitField($, field.name, value)}
-                    />
-                  ),
-                )}
-                {!fields && !inForm && <Text dimColor>{'  '}Reading the fields…</Text>}
-                {fields && fields.variants.length > 1 && !running && (
-                  <Box>
-                    {fields.variants
-                      .filter(variant => variant !== fields.variant)
-                      .map(variant => (
-                        <Button key={`${one.id}-variant-${variant}`} label={`Use ${variant} instead`} onPress={() => switchVariant($, variant)} />
-                      ))}
-                  </Box>
-                )}
-                {inForm && <Text color="warning">{'  '}{inForm}</Text>}
-                {running?.provider === one.id ? (
-                  <Text color="warning">{'  '}{running.label}</Text>
-                ) : (
-                  <Box>
-                    {(open.mode === 'update' || !signedOut) && (
-                      <Button
-                        key={`${one.id}-submit`}
-                        label={open.mode === 'update' ? 'Update' : 'Connect & sync'}
-                        onPress={() => submitForm($, false)}
-                      />
-                    )}
-                    <Button key={`${one.id}-keep-local`} label="Keep local" onPress={() => submitForm($, true)} />
-                    <Button key={`${one.id}-cancel`} label="Cancel" onPress={() => later($, () => cancelForm($, one.id))} />
-                  </Box>
-                )}
-              </Box>
+              formBlock($, { ui, one, open, fields, inForm, draft, running, signedOut, indent: '  ' })
             ) : running?.provider === one.id ? (
               <Box flexDirection="column">
                 <Text color="warning">{'  '}{running.label}</Text>
@@ -915,7 +896,7 @@ export const register: Register = (on, options) => {
             </Box>
           </Box>
         )}
-        {e.surface !== 'terminal' ? (
+        {isApp(e) ? (
           <Text dimColor>The band shows only new connections. Turn it off in the plugin settings.</Text>
         ) : (
           <Text dimColor>The band above the prompt appears only for a new connection found on this machine. Turn it off with the "Offer found integrations" plugin setting, or bring a dismissed offer back with /integrations restore.</Text>
@@ -973,4 +954,409 @@ function actionsFor($: EngineInterface, one: Provider, Button: any, signedOut: b
     buttons.push(<Button key={`${one.id}-off`} label="Disconnect" onPress={() => later($, () => act($, one.id, 'Disconnecting…', ['disconnect', one.id, '--json']))} />)
   }
   return buttons
+}
+
+type FormProps = {
+  ui: any
+  one: Provider
+  open: Expanded
+  fields: Form | null
+  inForm: string | null
+  draft: Record<string, string>
+  running: Busy | null
+  signedOut: boolean
+  indent: string
+}
+
+/** The credentials form of one row: its fields, the note on the last attempt, and Connect / Keep local / Cancel. */
+function formBlock($: EngineInterface, { ui, one, open, fields, inForm, draft, running, signedOut, indent }: FormProps) {
+  const { Box, Button, Text } = ui
+  // The mobile app draws no field yet: there a value is shown, not edited.
+  const Input = 'Input' in ui ? ui.Input : null
+  return (
+    <Box flexDirection="column">
+      {fields?.fields.map(field =>
+        field.secret ? (
+          <Box key={`${one.id}-${field.name}`}>
+            <Text>
+              {indent}
+              {field.label}: {field.hasValue ? `✓ ${field.masked ?? ''}` : 'not set'}{' '}
+            </Text>
+            {!running && fields.tokenUrl && (
+              <Button key={`${one.id}-${field.name}-create`} label="Create token ↗" onPress={() => createToken($)} />
+            )}
+            {!running && (
+              <Button key={`${one.id}-${field.name}-paste`} label="Paste from clipboard" onPress={() => pasteSecret($, field.name)} />
+            )}
+          </Box>
+        ) : Input === null ? (
+          <Text key={`${one.id}-${field.name}`}>
+            {indent}
+            {field.label}: {field.value ?? 'not set'}
+          </Text>
+        ) : (
+          <Input
+            key={`${one.id}-${field.name}`}
+            label={`${field.label}${field.required ? '' : ' (optional)'}`}
+            value={draft[field.name] ?? field.value ?? ''}
+            submitLabel="save"
+            onInput={(value: string) => {
+              void update($, typed, current => ({ ...current, [field.name]: value }))
+            }}
+            onSubmit={(value: string) => submitField($, field.name, value)}
+          />
+        ),
+      )}
+      {!fields && !inForm && <Text dimColor>{indent}Reading the fields…</Text>}
+      {fields && fields.variants.length > 1 && !running && (
+        <Box>
+          {fields.variants
+            .filter(variant => variant !== fields.variant)
+            .map(variant => (
+              <Button key={`${one.id}-variant-${variant}`} label={`Use ${variant} instead`} onPress={() => switchVariant($, variant)} />
+            ))}
+        </Box>
+      )}
+      {inForm && <Text color="warning">{indent}{inForm}</Text>}
+      {running?.provider === one.id ? (
+        <Text color="warning">{indent}{running.label}</Text>
+      ) : (
+        <Box>
+          {(open.mode === 'update' || !signedOut) && (
+            <Button
+              key={`${one.id}-submit`}
+              label={open.mode === 'update' ? 'Update' : 'Connect & sync'}
+              onPress={() => submitForm($, false)}
+            />
+          )}
+          <Button key={`${one.id}-keep-local`} label="Keep local" onPress={() => submitForm($, true)} />
+          <Button key={`${one.id}-cancel`} label="Cancel" onPress={() => later($, () => cancelForm($, one.id))} />
+        </Box>
+      )}
+    </Box>
+  )
+}
+
+// ---------------------------------------------------------------- desktop pane
+
+const INSTALL_PAGE = 'https://www.npmjs.com/package/@altimateai/altimate-code'
+const DAY_MS = 86_400_000
+
+/** Where a credential comes from, in plain words. */
+function sourceText(source: { kind: string; label: string } | null | undefined): string {
+  if (!source) return ''
+  if (source.kind === 'env') return 'your environment'
+  if (source.kind === 'cli') {
+    const tool = source.label.replace(/\s*CLI$/i, '').trim().toLowerCase()
+    return tool === 'gh' || tool === 'github' ? 'GitHub CLI' : `${source.label.replace(/\s*CLI$/i, '').trim()} CLI`
+  }
+  if (source.kind === 'mcp' || source.kind === 'mcp-remote') return 'an MCP server'
+  return 'Altimate sign-in'
+}
+
+/** The offer band's sentence on an app: the source in words, never a variable name. */
+function foundOfferText(found: Provider[]): string {
+  const sources = (one: Provider) => sourceText(one.found?.source ?? one.source)
+  if (found.length === 1) {
+    const one = found[0]!
+    const where = sources(one)
+    const at = where === 'your environment' || where === 'an MCP server' ? `in ${where}` : where ? `from ${where === 'Altimate sign-in' ? 'your Altimate sign-in' : `the ${where}`}` : 'on this machine'
+    return `Found a ${one.name} key ${at}. Connect it to your Altimate workspace?`
+  }
+  const names = found.map(one => one.name)
+  return `Found ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} keys on this machine. Connect them to your Altimate workspace?`
+}
+
+/** What shows of a token's expiry: only an expired one, or one under 30 days away. */
+function expiryNote(one: Provider, now: number): { text: string; tone: 'warning' | 'error' } | null {
+  if (!one.expiresAt) return null
+  const left = Date.parse(one.expiresAt) - now
+  if (Number.isNaN(left)) return null
+  if (left <= 0 || one.state === 'expired') {
+    const days = Math.floor(Math.max(0, -left) / DAY_MS)
+    return { text: days < 1 ? 'Expired today' : `Expired ${days} ${days === 1 ? 'day' : 'days'} ago`, tone: 'error' }
+  }
+  const days = Math.ceil(left / DAY_MS)
+  if (days >= 30) return null
+  return { text: days <= 1 ? 'Expires today' : `Expires in ${days} days`, tone: 'warning' }
+}
+
+/** The sharing of one connection, in the words the header uses for the workspace. */
+function sharingText(one: Provider, tenant: string): string {
+  switch (one.sync) {
+    case 'synced':
+      return tenant.trim() ? `Shared with ${tenant}` : 'Shared with your workspace'
+    case 'pending':
+      return 'Sharing…'
+    case 'blocked':
+      return `Can't share: ${one.note ?? 'not allowed yet'}`
+    default:
+      return 'Only on this machine'
+  }
+}
+
+type DesktopState = {
+  ui: any
+  current: IntegrationsStatus | null
+  running: Busy | null
+  note: string | null
+  open: Expanded | null
+  fields: Form | null
+  inForm: string | null
+  draft: Record<string, string>
+  choices: WorkspaceChoice[] | null
+  now: number
+  dismissedCount: number
+  details: ProviderId | null
+  errorShown: boolean
+  offering: boolean
+}
+
+/** Asks first, then disconnects: Cancel leaves the connection as it is. */
+async function confirmDisconnect($: EngineInterface, one: Provider) {
+  const answer = await $.ui.ask(`Disconnect ${one.name}? Claude will no longer use it in this workspace.`, ['Disconnect', 'Cancel']).catch(() => 'Cancel')
+  if (answer === 'Disconnect') await act($, one.id, 'Disconnecting…', ['disconnect', one.id, '--json'])
+}
+
+type RowAction = { key: string; label: string; variant?: 'primary' | 'secondary'; plain?: boolean; onPress: () => void }
+
+/** The actions of one row, as the terminal's row offers them, with the desktop's weights. */
+function rowActions($: EngineInterface, one: Provider, signedOut: boolean, kind: 'attention' | 'connected' | 'available'): RowAction[] {
+  const list: RowAction[] = []
+  const isFound = one.state === 'detected' || !!one.found
+  const addCredentials = (plain: boolean): RowAction => ({
+    key: `${one.id}-add`,
+    label: 'Add credentials',
+    ...(plain ? { plain: true } : { variant: 'secondary' as const }),
+    onPress: () => later($, () => openForm($, one.id, 'connect')),
+  })
+  if (kind === 'available') {
+    if (isFound) {
+      if (!signedOut) list.push({ key: `${one.id}-use`, label: 'Connect', variant: 'primary', onPress: () => connectFound($, [one], false) })
+      list.push({ key: `${one.id}-local`, label: 'Keep on this machine', variant: 'secondary', onPress: () => connectFound($, [one], true) })
+      if (one.state !== 'connected') list.push(addCredentials(true))
+    } else list.push(addCredentials(false))
+    return list
+  }
+  // A connection made by hand in the web app is managed there: from here it can only be replaced by adding credentials.
+  if (one.managed === false) return [addCredentials(false)]
+  if (one.state === 'expired' || one.state === 'rejected') {
+    list.push({ key: `${one.id}-update`, label: 'Reconnect', variant: 'primary', onPress: () => later($, () => openForm($, one.id, 'update')) })
+  } else if (one.state === 'connected' && one.sync === 'synced') {
+    list.push({ key: `${one.id}-update`, label: 'Update', variant: 'secondary', onPress: () => later($, () => openForm($, one.id, 'update')) })
+  }
+  if (one.state === 'connected' || one.state === 'expired' || one.state === 'rejected') {
+    if (!signedOut && one.state === 'connected' && one.sync === 'local') {
+      list.push({ key: `${one.id}-sync`, label: 'Share', variant: 'secondary', onPress: () => later($, () => act($, one.id, 'Sharing…', ['sync', one.id, '--json'])) })
+    }
+    if (one.sync === 'blocked' && !signedOut) {
+      list.push({
+        key: `${one.id}-allow`,
+        label: 'Allow sharing',
+        variant: 'secondary',
+        onPress: () => later($, () => act($, one.id, 'Sharing…', ['unblock', one.id, '--json'], ['sync', one.id, '--json'])),
+      })
+    }
+    list.push({ key: `${one.id}-off`, label: 'Disconnect', plain: true, onPress: () => later($, () => confirmDisconnect($, one)) })
+  }
+  return list
+}
+
+/** The credential behind a row, with its raw name: shown only once the row's Details are open. */
+function detailLines(one: Provider): string[] {
+  const lines: string[] = []
+  const source = one.found?.source ?? one.source
+  if (source) lines.push(source.kind === 'env' ? `Credential: ${source.label} environment variable` : `Credential: from ${sourceText(source)}`)
+  if (one.note) lines.push(one.note)
+  return lines
+}
+
+function desktopPane($: EngineInterface, state: DesktopState) {
+  const { ui, current, running, note, open, fields, inForm, draft, choices, now, dismissedCount, details, errorShown, offering } = state
+  const { Box, Button, Text, Link, Code, Select } = ui
+
+  if (!current) {
+    if (!note) {
+      return paneHeader(ui, { key: 'header', title: 'Integrations', status: { text: 'Checking this machine for GitHub, Jira and Linear…', tone: 'neutral' } })
+    }
+    if (/CLI not found/i.test(note)) {
+      return (
+        <Box flexDirection="column">
+          {paneHeader(ui, { key: 'header', title: 'Integrations', status: { text: "Altimate Code isn't installed", tone: 'error' } })}
+          {Link ? <Link href={INSTALL_PAGE}>Install Altimate Code</Link> : <Text dimColor>{INSTALL_PAGE}</Text>}
+        </Box>
+      )
+    }
+    const cause = note.split('\n')[0] ?? note
+    return (
+      <Box flexDirection="column">
+        {paneHeader(ui, {
+          key: 'header',
+          title: 'Integrations',
+          status: { text: cause, tone: 'error' },
+          actions: [
+            <Button key="try-again" label="Try again" variant="secondary" onPress={() => later($, async () => { await update($, message, () => null); await refresh($, 'detect') })} />,
+            <Button key="error-details" label={errorShown ? 'Hide details' : 'Show details'} plain onPress={() => update($, errorDetails, prev => !prev)} />,
+          ],
+        })}
+        {errorShown && (Code ? <Code key="error-text" source={note} language="text" /> : <Text key="error-text">{note}</Text>)}
+      </Box>
+    )
+  }
+
+  const signedOut = current.workspace.signedIn === false
+  const linked = !signedOut && current.workspace.linked !== false
+  const tenant = current.workspace.tenant || current.workspace.name || ''
+  const idle = !running
+  const unshared = current.providers.some(one => one.state === 'connected' && one.sync !== 'synced')
+
+  const header = paneHeader(ui, {
+    key: 'header',
+    title: 'Integrations',
+    status: signedOut
+      ? { text: 'Not signed in to Altimate', tone: 'neutral' }
+      : linked
+        ? { text: `Linked to ${current.workspace.name}`, tone: 'success' }
+        : { text: `Signed in${tenant ? ' to ' + tenant : ''} · this project isn't linked to a workspace`, tone: 'neutral' },
+    note: signedOut ? 'Sign in to share these connections with your team.' : !linked ? "Link it so Claude can use your team's knowledge, rules and warehouse connections here." : undefined,
+    actions: [
+      idle && signedOut && <Button key="sign-in" label="Sign in" variant="primary" onPress={() => later($, () => signIn($))} />,
+      idle && !signedOut && !linked && !choices && <Button key="link-workspace" label="Link workspace" variant="primary" onPress={() => later($, () => listWorkspaces($))} />,
+      <Button key="refresh" label="Rescan" variant="secondary" onPress={() => later($, () => act($, 'all', 'Checking…', ['detect', '--json']))} />,
+      !signedOut && unshared && <Button key="sync-everything" label="Sync all" variant="secondary" onPress={() => later($, () => syncAll($))} />,
+    ],
+  })
+
+  const rowView = (one: Provider, kind: 'attention' | 'connected' | 'available') => {
+    const isAvailableFound = kind === 'available' && (one.state === 'detected' || !!one.found)
+    const source = isAvailableFound ? (one.found?.source ?? one.source) : one.source
+    const account = isAvailableFound ? (one.found?.account ?? one.account) : one.account
+    const expiry = expiryNote(one, now)
+    const dot = kind === 'attention' ? '⚠' : kind === 'connected' ? '●' : isAvailableFound ? '◐' : '○'
+    const dotColor = kind === 'attention' ? (expiry?.tone === 'error' || one.state === 'expired' ? 'error' : 'warning') : kind === 'connected' ? 'success' : isAvailableFound ? 'warning' : 'inactive'
+    const busyHere = running?.provider === one.id
+    const buttons = busyHere ? [] : rowActions($, one, signedOut, kind)
+    const withDetails = detailLines(one).length > 0 && !(kind === 'available' && one.state === 'connected') && !busyHere
+    const sharing = kind === 'available' ? '' : kind === 'attention' && !expiry ? 'Credentials stopped working' : kind === 'attention' ? '' : sharingText(one, signedOut ? '' : tenant)
+    const sub = [source ? (kind === 'available' ? `Found in ${sourceText(source)}` : sourceText(source)) : kind === 'available' ? 'Not set up on this machine' : '', sharing].filter(Boolean).join(' · ')
+    return (
+      <Box key={`row-${kind}-${one.id}`} flexDirection="row" justifyContent="space-between" alignItems="center" columnGap={2} flexWrap="wrap">
+        <Box flexDirection="column">
+          <Text>
+            <Text color={dotColor}>{dot} </Text>
+            <Text bold>{one.name}</Text>
+            {account && <Text dimColor>{`  ${account}`}</Text>}
+          </Text>
+          {sub !== '' && <Text dimColor>{sub}</Text>}
+          {expiry && kind !== 'available' && <Text color={expiry.tone}>{expiry.text}</Text>}
+          {details === one.id && !(kind === 'available' && one.state === 'connected') && detailLines(one).map((line, i) => <Text key={`${one.id}-line-${i}`} dimColor>{line}</Text>)}
+        </Box>
+        {busyHere ? (
+          <Text color="warning">{running!.label}</Text>
+        ) : (
+          <Box flexDirection="row" columnGap={1} flexWrap="wrap" alignItems="center">
+            {buttons.map(one_ => (
+              <Button key={one_.key} label={one_.label} {...(one_.plain ? { plain: true } : { variant: one_.variant })} onPress={one_.onPress} />
+            ))}
+            {withDetails && <Button key={`${one.id}-details`} label={details === one.id ? 'Hide details' : 'Details'} plain onPress={() => update($, detailsOf, prev => (prev === one.id ? null : one.id))} />}
+          </Box>
+        )}
+      </Box>
+    )
+  }
+
+  const attention = current.providers.filter(one => one.state === 'expired' || one.state === 'rejected')
+  const connected = current.providers.filter(one => one.state === 'connected')
+  const available = current.providers.filter(one => one.state === 'detected' || !!one.found || one.state === 'available' || one.state === 'not_found')
+
+  // The connect or update form opens under its own row.
+  const formFor = (one: Provider, kind: 'attention' | 'connected' | 'available') =>
+    open?.provider === one.id && (kind !== 'available' || one.state !== 'connected' || open.mode === 'connect') ? (
+      <Box key={`form-${kind}-${one.id}`} flexDirection="column" marginTop={1}>
+        <Text weight="bold">{open.mode === 'update' ? `Update ${one.name}` : `Connect ${one.name}`}</Text>
+        {formBlock($, { ui, one, open, fields, inForm, draft, running, signedOut, indent: '' })}
+      </Box>
+    ) : null
+
+  const group = (key: string, title: string, rows: Provider[], kind: 'attention' | 'connected' | 'available') =>
+    rows.length === 0
+      ? null
+      : section(ui, {
+          key,
+          title,
+          count: rows.length,
+          children: (
+            <Box flexDirection="column" rowGap={1}>
+              {rows.map(one => [rowView(one, kind), formFor(one, kind)])}
+            </Box>
+          ),
+        })
+
+  const setupBanner = running?.provider === 'all' ? <Text key="busy" color="warning">{running.label}</Text> : null
+
+  return (
+    <Box flexDirection="column">
+      {header}
+      {setupBanner}
+      {note && <Text key="note" color="suggestion">{note}</Text>}
+      {choices &&
+        idle &&
+        section(ui, {
+          key: 'workspaces',
+          title: 'Link this project to',
+          count: choices.length,
+          children: (
+            <Box flexDirection="row" columnGap={1} flexWrap="wrap">
+              {choices.map(one => (
+                <Button key={`link-${one.id}`} label={one.name} variant="secondary" onPress={() => later($, () => linkWorkspace($, one))} />
+              ))}
+              <Button key="link-cancel" label="Cancel" plain onPress={() => later($, () => update($, workspaces, () => null))} />
+            </Box>
+          ),
+        })}
+      {group('attention', 'Needs attention', attention, 'attention')}
+      {group('connected', 'Connected', connected, 'connected')}
+      {group('available', 'Available', available, 'available')}
+      {section(ui, {
+        key: 'settings',
+        title: 'Settings',
+        children: (
+          <Box flexDirection="column" rowGap={1}>
+            {Select && (
+              <Select
+                key="band-offers"
+                label="Offer new integrations when a session starts"
+                options={[
+                  { value: 'on', label: 'On' },
+                  { value: 'off', label: 'Off' },
+                ]}
+                value={offering ? 'on' : 'off'}
+                onSelect={(value: string) => later($, () => saveBandOffer($, value === 'on'))}
+              />
+            )}
+            {dismissedCount > 0 &&
+              (offering ? (
+                <Box>
+                  <Button
+                    key="restore-offers"
+                    label={`Show dismissed offers (${dismissedCount})`}
+                    variant="secondary"
+                    onPress={() =>
+                      later($, async () => {
+                        await saveDismissed($, {})
+                        await update($, isBandHidden, () => false)
+                      })
+                    }
+                  />
+                </Box>
+              ) : (
+                <Text key="offers-off" dimColor>
+                  Offers are off, so {dismissedCount} dismissed {dismissedCount === 1 ? 'offer stays' : 'offers stay'} hidden. Turn offers on to see {dismissedCount === 1 ? 'it' : 'them'} again.
+                </Text>
+              ))}
+          </Box>
+        ),
+      })}
+    </Box>
+  )
 }

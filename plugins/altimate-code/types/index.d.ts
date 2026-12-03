@@ -196,6 +196,8 @@ export type DbtFailure = {
   path: string | null
   /** A failed test's failing row count. */
   failures: number | null
+  /** A generic test as a person reads it, from the manifest's test metadata ("accepted_values on stg_orders.status"). */
+  label?: string
 }
 
 /** The last failed dbt command Claude ran, offered for Explain and Fix. */
@@ -419,6 +421,8 @@ export interface RunsState {
   runs: RunRecord[]
   /** The run the pane shows in full; null for the list. */
   open: string | null
+  /** Whether the open run's passed nodes are listed (an app's detail shows only their count until asked). */
+  passedOpen?: boolean
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -665,6 +669,14 @@ declare module 'claude-code' {
       isBandHidden: boolean
       /** Offers the person dismissed, by provider: the state, source and account each was found in. */
       dismissed: Record<string, string>
+      /** The person's choice of offering newly found integrations in the band; null until they choose, then the plugin setting applies. */
+      bandOffer: boolean | null
+      /** The provider whose connection details are open in the Integrations pane. */
+      detailsOf: ProviderId | null
+      /** Whether the Integrations pane shows the full text of its error. */
+      errorDetails: boolean
+      /** Whether the scans for new integrations have started in this session. */
+      scansStarted: boolean
       expanded: Expanded | null
       form: Form | null
       /** Shown inside the open form: the provider's refusal or the fields still missing. */
@@ -708,6 +720,10 @@ declare module 'claude-code' {
       /** The environment doctor's answer for the session's dbt project. */
       dbtDoctor: DoctorView | null
       dbtFilesChanged: number
+      /** Which panes have their raw dbt output open (Show details), by pane id. */
+      dbtDetails: Record<string, boolean>
+      /** The dbt command a pane button is running now, so the button says so instead of starting a second one. */
+      dbtButtonRunning: string | null
       /** The query the results pane shows. */
       dbtResult: QueryResult | null
       /** Earlier queries and bookmarks, newest first, for the results pane. */
