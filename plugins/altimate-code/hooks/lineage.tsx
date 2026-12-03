@@ -1594,8 +1594,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
     const Svg = 'Svg' in ui ? (ui as any).Svg : null
-    // The desktop app draws the graph as one Svg: the text rows below it would be a second copy of it.
-    const desktopSvg = !!Svg && e.surface === 'desktop'
+    const onDesktop = !!Svg && e.surface === 'desktop'
     const focus = await read($, focusAtom)
     const graph = await read($, graphAtom)
     const columns = await read($, columnsAtom)
@@ -1648,7 +1647,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     }
     const source = focus.via === 'tools' ? 'altimate-code' : focus.via === 'sql' ? 'SQL files' : 'manifest'
     const width = e.props.bodyColumns || 80
-    let view = chosenView !== 'list' && width < MIN_GRAPH_COLUMNS ? 'list' : chosenView
+    // The desktop draws an Svg that scales, so a narrow pane does not push it to the list.
+    let view = chosenView !== 'list' && !onDesktop && width < MIN_GRAPH_COLUMNS ? 'list' : chosenView
     const capUp = expanded.up ? UNFOLDED : BOX_CAP
     const capDown = expanded.down ? UNFOLDED : BOX_CAP
     // The pane redraws on every state change (loading, messages, columns); the drawing depends only on these.
@@ -1724,11 +1724,16 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       view = 'ends'
       ;({ drawn, room, maxPan, from, shownRows } = draw())
     }
+    // The desktop app draws the graph as one Svg, so the text rows would be a second copy of it; the list view, which
+    // reaches every node and folds nothing away, replaces the Svg instead of joining it (the v key switches).
+    const desktopSvg = onDesktop && view !== 'list'
     // Dashboards downstream that the drawing leaves out (past the pane, or folded): named under it.
     const drawnIds = new Set(shownRows.flatMap(row => row.map(one => one.node).filter(Boolean)))
     const dashboards = view === 'list' ? [] : downstreamOf(graph, focus.model).rows.filter(row => row.node.type === 'exposure')
     // On the desktop the Svg draws two levels each side: a dashboard it does not draw is named under it.
-    const neighbours = [...(graph.parents[focus.model] ?? []), ...(graph.children[focus.model] ?? [])].filter(id => FOLLOWABLE.has(graph.nodes[id]?.type ?? '')).slice(0, 12)
+    const followable = [...(graph.parents[focus.model] ?? []), ...(graph.children[focus.model] ?? [])].filter(id => FOLLOWABLE.has(graph.nodes[id]?.type ?? ''))
+    const neighbours = followable.slice(0, 12)
+    const allNeighbours = followable.length
     const svgIds = desktopSvg ? new Set(svgColumns(graph, focus.model).flat().map(one => one.id)) : drawnIds
     const unseenDashboards = dashboards.filter(row => !svgIds.has(row.node.id))
     // From what is shown: a stored pan past the edge (a narrower pane, a right-clamped start) is not the start.
@@ -1815,6 +1820,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                 {neighbours.map(id => (
                   <Button key={`follow-${id}`} plain label={graph.nodes[id]!.name} onPress={() => later($, async () => void (await follow($, { model: id })))} />
                 ))}
+                {allNeighbours > neighbours.length && <Text dimColor>+ {allNeighbours - neighbours.length} more · v: list</Text>}
               </Box>
             )}
             {unseenDashboards.length > 0 && (
@@ -1979,17 +1985,22 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         {/* The keys wrap to a second line in a narrow pane rather than squeezing the last ones a letter a line. */}
         <Box key="lineage-keys" flexDirection="row" flexWrap="wrap" columnGap={2}>
           {/* Only the ends and list views fold; the graph and folders draw everything. */}
-          {(view === 'ends' || view === 'list') && <Button key="lineage-up" plain hotkey="u" label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
-          {(view === 'ends' || view === 'list') && <Button key="lineage-down" plain hotkey="d" label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
+          {!desktopSvg && (view === 'ends' || view === 'list') && <Button key="lineage-up" plain hotkey="u" label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
+          {!desktopSvg && (view === 'ends' || view === 'list') && <Button key="lineage-down" plain hotkey="d" label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
           <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />
-          {/* The desktop draws one Svg: there is no other view to switch to. */}
-          {!desktopSvg && width >= MIN_GRAPH_COLUMNS && (
+          {/* The desktop has two views: the Svg and the list that reaches every node. */}
+          {(onDesktop || width >= MIN_GRAPH_COLUMNS) && (
             <Button
               key="lineage-view"
               plain
               hotkey="v"
-              label={VIEW_TITLE[view].toLowerCase()}
+              label={onDesktop ? (desktopSvg ? 'list' : 'graph') : VIEW_TITLE[view].toLowerCase()}
               onPress={async () => {
+                if (onDesktop) {
+                  await update($, viewAtom, () => (desktopSvg ? 'list' : 'graph'))
+                  await update($, viewChosenAtom, () => true)
+                  return
+                }
                 // Shown as its ends only because it did not fit: v shows the whole graph.
                 if (!fitted) await update($, viewAtom, current => VIEWS[(VIEWS.indexOf(current) + 1) % VIEWS.length]!)
                 await update($, viewChosenAtom, () => true)

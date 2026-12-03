@@ -476,10 +476,20 @@ test('a model with raw_code and no compiled_code (a `dbt parse` manifest) is mar
   for (const id of ['model.shop.compiled', 'model.shop.old', 'test.shop.nn', 'source.shop.raw.orders']) expect(graph.nodes[id]!.uncompiled).toBeUndefined()
 })
 
-test('the Svg leaves out a level with nothing on it: a model with no downstream is two columns narrower', () => {
-  const graph = buildGraph(MANIFEST)
-  const leaf = svgColumns(graph, 'model.shop.fct_orders')
-  expect(leaf.every(column => column.length > 0)).toBe(true)
+test('the Svg leaves out a level with nothing on it: a model with no downstream is narrower than the full five levels', () => {
+  const a = 'model.shop.a'
+  const b = 'model.shop.b'
+  const graph = buildGraph({
+    nodes: {
+      [a]: { resource_type: 'model', name: 'a' },
+      [b]: { resource_type: 'model', name: 'b', depends_on: { nodes: [a] } },
+    },
+  })
   const width = (id: string) => Number(/width="(\d+)"/.exec(toSvg(graph, id))![1])
-  expect(width('model.shop.fct_orders')).toBe(170 * leaf.length + 20)
+  // b has one parent and nothing downstream: the two empty levels beside it are not drawn.
+  const leaf = svgColumns(graph, b)
+  expect(leaf.every(column => column.length > 0)).toBe(true)
+  expect(leaf.length).toBeLessThan(5)
+  expect(width(b)).toBe(170 * leaf.length + 20)
+  expect(width(a)).toBe(170 * svgColumns(graph, a).length + 20)
 })

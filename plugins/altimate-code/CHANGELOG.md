@@ -11,6 +11,7 @@ All notable changes to this plugin will be documented in this file.
 ### Changed
 - The integrations band appears only for something new: a GitHub, Jira or Linear credential found on this machine that is not yet decided or dismissed. It says these are Altimate workspace connections, and has a **Dismiss** that is kept across sessions (**Later** still hides it for the session only). A provider found in another place or account is a new offer. What Claude's own MCP reaches no longer raises the band by itself.
 - On a terminal too narrow for the lineage pane to open by itself, the band beside the reason has an **Open lineage** button; opening it by hand works at any width. The reason no longer suggests shrinking the text.
+- On the desktop app **v** switches the lineage drawing for the list that reaches every model, and back; a row of what the drawing leaves out says how many more models the list has.
 - On the desktop app the lineage Svg drops a level with nothing on it, so the drawing is only as wide as the lineage is deep.
 
 ### Fixed

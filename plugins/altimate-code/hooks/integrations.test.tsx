@@ -782,12 +782,13 @@ test("a status line that cannot be drawn is logged and does not stop the rest of
 const BAND_PROPS = { plugin: 'altimate-code', component: 'AbovePrompt', props: { hasSurvey: false } } as const
 
 /** A session whose CLI finds the given providers, with the plugin store kept in `kept` across sessions. */
-async function offerSession($: any, on: any, providers: unknown[], kept: Map<string, unknown>) {
+async function offerSession($: any, on: any, providers: unknown[], kept: Map<string, unknown>, storeFails = false) {
   const clock = mock.clock(on)
   on('command.register', () => ({ value: { command: 'integrations' } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('store.get', (_: unknown, e: { key: string }) => ({ value: kept.get(e.key) }))
   on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
+    if (storeFails) throw new Error('read-only')
     kept.set(e.key, JSON.parse(JSON.stringify(e.value)))
     return { value: undefined }
   })
@@ -896,4 +897,67 @@ test('a connected provider with no credential source on this machine is not said
   expect(await pane.find({ type: 'Text', text: /connected · synced to workspace/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /not found on this machine · synced/ })).toBeUndefined()
   await pane.unmount()
+})
+
+test('a dismissal holds against the account a found credential carries, and a new account is a new offer', async ($, on) => {
+  const kept = new Map<string, unknown>([['integrations-band-dismissed', { github: 'detected|gh|octo' }]])
+  const found = (account: string) => provider('github', 'GitHub', 'detected', { source: { kind: 'cli', label: 'gh' }, found: { source: { kind: 'cli', label: 'gh' }, account } })
+  const same = await offerSession($, on, [found('octo'), provider('jira', 'Jira', 'not_found')], kept)
+  await same.start()
+  const quiet = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await quiet.find({ key: 'connect-all' })).toBeUndefined()
+  await quiet.unmount()
+})
+
+test('a found credential for another account than the dismissed one is a new offer', async ($, on) => {
+  const kept = new Map<string, unknown>([['integrations-band-dismissed', { github: 'detected|gh|octo' }]])
+  const { start } = await offerSession($, on, [provider('github', 'GitHub', 'detected', { source: { kind: 'cli', label: 'gh' }, found: { source: { kind: 'cli', label: 'gh' }, account: 'other' } }), provider('jira', 'Jira', 'not_found')], kept)
+  await start()
+  const again = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await again.find({ key: 'connect-all' })).toBeDefined()
+  await again.unmount()
+})
+
+test('the pane says what was dismissed, and offers to show it again, while the dismissal holds', async ($, on) => {
+  const kept = new Map<string, unknown>([['integrations-band-dismissed', { github: 'detected|gh|' }]])
+  const { start } = await offerSession($, on, [provider('github', 'GitHub', 'detected', { source: { kind: 'cli', label: 'gh' } }), provider('jira', 'Jira', 'not_found')], kept)
+  await start()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /You dismissed the offer to connect GitHub/ })).toBeDefined()
+  expect(await pane.find({ key: 'restore-offers' })).toBeDefined()
+  await pane.unmount()
+})
+
+test('Dismiss is offered only beside something found; a stopped connection has no Dismiss', async ($, on) => {
+  const { start } = await offerSession($, on, [provider('github', 'GitHub', 'rejected', { account: 'octo', note: 'Token rejected' }), provider('jira', 'Jira', 'not_found')], new Map())
+  await start()
+  const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await band.find({ key: 'details' })).toBeDefined()
+  expect(await band.find({ key: 'dismiss' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('the pane mentions a dismissal only while it still holds', async ($, on) => {
+  const kept = new Map<string, unknown>([['integrations-band-dismissed', { github: 'detected|GITHUB_TOKEN|' }]])
+  const { start } = await offerSession($, on, [provider('github', 'GitHub', 'detected', { source: { kind: 'cli', label: 'gh' } }), provider('jira', 'Jira', 'not_found')], kept)
+  await start()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /You dismissed the offer/ })).toBeUndefined()
+  expect(await pane.find({ key: 'restore-offers' })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('a choice that cannot be kept for later sessions says so', async ($, on) => {
+  const { clock, start } = await offerSession($, on, FOUND, new Map(), true)
+  const toasts: string[] = []
+  on('ui.toast', (_: unknown, e: { text: string }) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  await start()
+  const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  await band.press({ key: 'dismiss' })
+  await clock.settle()
+  expect(toasts.join(' ')).toMatch(/Could not save this choice/)
+  await band.unmount()
 })

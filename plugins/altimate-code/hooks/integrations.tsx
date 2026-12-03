@@ -49,7 +49,7 @@ const workspaces = atom({ plugin: 'altimate-code', key: 'workspaces' } as const,
 const typed = atom({ plugin: 'altimate-code', key: 'typed' } as const, {} as Record<string, string>)
 
 /** What a dismissal is held against: the same provider found in the same place with the same account is the same offer. */
-const offerKey = (one: Provider) => [one.state, (one.found?.source ?? one.source)?.label ?? '', one.account ?? ''].join('|')
+const offerKey = (one: Provider) => [one.state, (one.found?.source ?? one.source)?.label ?? '', (one.found?.account ?? one.account) ?? ''].join('|')
 
 async function loadDismissed($: EngineInterface) {
   const saved = await Promise.resolve().then(() => $.store.get(DISMISSED_KEY)).catch(() => null)
@@ -59,7 +59,8 @@ async function loadDismissed($: EngineInterface) {
 
 async function saveDismissed($: EngineInterface, next: Record<string, string>) {
   await update($, dismissed, () => next)
-  await Promise.resolve().then(() => $.store.set(DISMISSED_KEY, next)).catch(() => {})
+  // Kept for this session either way; say so when it cannot be kept for the next ones.
+  await Promise.resolve().then(() => $.store.set(DISMISSED_KEY, next)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
 }
 
 /** Dismisses what the band offers now, for good: it comes back only for a provider found anew, or from the pane. */
@@ -623,7 +624,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: COMMAND }, async ($, e) => {
     try {
       // `/integrations restore` brings the offers back without opening the pane.
-      if (/^\s*restore\s*$/i.test(String((e as { args?: string }).args ?? ''))) {
+      if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
         await saveDismissed($, {})
         await update($, isBandHidden, () => false)
         return { text: 'Integration offers are back: the band above the prompt shows again for any integration found on this machine.' }
@@ -717,7 +718,7 @@ export const register: Register = (on, options) => {
             {signedOut && <Button key="sign-in" label="Sign in to sync" onPress={() => later($, () => signIn($))} />}
             <Button key="details" label="Review" onPress={() => later($, () => openPane($))} />
             <Button key="hide" label="Later" onPress={() => update($, isBandHidden, () => true)} />
-            <Button key="dismiss" label="Dismiss" onPress={() => later($, () => dismissOffers($, [...found, ...stopped]))} />
+            {found.length > 0 && <Button key="dismiss" label="Dismiss" onPress={() => later($, () => dismissOffers($, found))} />}
           </Box>
         )}
         {tail}
@@ -731,7 +732,9 @@ export const register: Register = (on, options) => {
     // The mobile app draws no field yet: there a value is shown, not edited.
     const Input = 'Input' in ui ? ui.Input : null
     const current = await read($, status)
+    // Only a dismissal that still holds: one for a provider found elsewhere or with another account is a new offer.
     const turnedDown = await read($, dismissed)
+    const stillTurnedDown = (current?.providers ?? []).filter(one => turnedDown[one.id] === offerKey(one))
     const running = await read($, busy)
     const note = await read($, message)
     const open = await read($, expanded)
@@ -871,9 +874,9 @@ export const register: Register = (on, options) => {
           <Button key="refresh" label="Rescan" onPress={() => later($, () => act($, 'all', 'Rescanning…', ['detect', '--json']))} />
           {!signedOut && <Button key="sync-everything" label="Sync all" onPress={() => later($, () => syncAll($))} />}
         </Box>
-        {Object.keys(turnedDown).length > 0 && (
+        {stillTurnedDown.length > 0 && (
           <Box key="offers-dismissed" flexDirection="column">
-            <Text dimColor>You dismissed the offer to connect {Object.keys(turnedDown).map(id => nameOf(id as ProviderId)).join(', ')} to your Altimate workspace.</Text>
+            <Text dimColor>You dismissed the offer to connect {stillTurnedDown.map(one => one.name).join(', ')} to your Altimate workspace.</Text>
             <Box>
               <Button key="restore-offers" label="Show offers again" onPress={() => later($, () => saveDismissed($, {}))} />
             </Box>

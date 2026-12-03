@@ -3043,6 +3043,23 @@ test('desktop: the pane draws the graph once, as the Svg, and no text rows', asy
   await terminal.unmount()
 })
 
+test('desktop: v switches the Svg for the list that reaches every node, and back; u and d are not offered beside the Svg', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await desktop.find({ key: 'lineage-up' })).toBeUndefined()
+  expect(await desktop.find({ key: 'lineage-down' })).toBeUndefined()
+  await desktop.press({ key: 'lineage-view' })
+  await clock.settle()
+  expect(await desktop.findAll({ type: 'Svg' })).toHaveLength(0)
+  expect(await desktop.find({ key: 'lineage-up' })).toBeDefined()
+  await desktop.press({ key: 'lineage-view' })
+  await clock.settle()
+  expect(await desktop.findAll({ type: 'Svg' })).toHaveLength(1)
+  await desktop.unmount()
+})
+
 test('desktop: a pane seated as a widget is a glance, with nothing to press', async ($, on) => {
   const { clock } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
