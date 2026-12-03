@@ -82,6 +82,7 @@ const narrowAtom = atom({ plugin: 'altimate-code', key: 'lineageNarrow' } as con
 const columnAtom = atom({ plugin: 'altimate-code', key: 'lineageColumn' } as const, null as string | null)
 const reachAtom = atom({ plugin: 'altimate-code', key: 'lineageReach' } as const, null, { shape: 'lineage-reach-1' })
 const warehouseAtom = atom({ plugin: 'altimate-code', key: 'lineageWarehouse' } as const, null, { shape: 'lineage-warehouse-1' })
+const allColumnsAtom = atom({ plugin: 'altimate-code', key: 'lineageAllColumns' } as const, false)
 const expandedAtom = atom({ plugin: 'altimate-code', key: 'lineageExpanded' } as const, { up: false, down: false })
 // How the pane draws the graph: boxes and arrows, only its ends, folders, or the text lists.
 const viewAtom = atom({ plugin: 'altimate-code', key: 'lineageView' } as const, 'graph' as ViewKind | 'list')
@@ -1649,6 +1650,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const reach = await read($, reachAtom)
     const warehouse = await read($, warehouseAtom)
     const expanded = await read($, expandedAtom)
+    const allColumns = await read($, allColumnsAtom)
     const message = await read($, messageAtom)
     const stale = await read($, staleAtom)
     const loading = await read($, loadingAtom)
@@ -2122,7 +2124,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                     {
                       key: 'lineage-columns-table',
                       headers: ['Column', 'Comes from', 'Used by'],
-                      rows: columnNames.slice(0, 12).map(name => {
+                      rows: (allColumns ? columnNames : columnNames.slice(0, 12)).map(name => {
                         const sources = columns?.columns.find(one => one.name === name)?.sources ?? []
                         const label = `${name === column ? '▸ ' : ''}${name}`
                         const used: Cell = name === column ? (reach ? plural(reach.models.length, 'model') : '…') : { node: <Button key={`col-${name}-reach`} plain label="Show downstream" onPress={() => selectColumn(name)} />, text: 'Show downstream' }
@@ -2131,7 +2133,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                     },
                   )
                 )}
-                {columnNames.length > 12 && <Text dimColor>+ {columnNames.length - 12} more</Text>}
+                {columnNames.length > 12 && <Button key="lineage-columns-all" plain label={allColumns ? 'Show fewer columns' : `Show all ${columnNames.length} columns`} onPress={() => update($, allColumnsAtom, prev => !prev)} />}
                 {column && (
                   <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1}>
                     {reachOf1('lineage-column-card')}

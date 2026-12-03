@@ -3215,6 +3215,22 @@ test('desktop: Graph, impact facts and Columns are sections; the graph is source
   await ui.unmount()
 })
 
+test('desktop: a model with more than 12 columns offers all of them, and folds back', async ($, on) => {
+  const wide = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`col_${i}`, ['"int_orders"."order_id"']]))
+  const lineageText = JSON.stringify({ ...LINEAGE, columns: wide, edges: [], report: LINEAGE_TEXT })
+  const { clock } = await start($, on, { lineageText })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '▸ col_14' })).toBeUndefined()
+  expect(await ui.find({ key: 'col-col_14-pick' })).toBeUndefined()
+  await ui.press({ key: 'lineage-columns-all' })
+  expect(await ui.find({ key: 'col-col_14-pick' })).toBeDefined()
+  await ui.press({ key: 'lineage-columns-all' })
+  expect(await ui.find({ key: 'col-col_14-pick' })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('desktop: a picked column opens a card with how many models and dashboards read it, in plain words', async ($, on) => {
   const { clock } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
