@@ -54,6 +54,8 @@ type Options = {
   conversation?: () => number
   turns?: () => number
   /** The CLI's whole answer for a call, in place of the usual one. */
+  /** Holds each dbt process until it is released. */
+  dbtHold?: () => Promise<void> | undefined
   answer?: (args: Record<string, any>) => Answer | undefined | Promise<Answer | undefined>
 }
 type Answer = { status: string; output: string; metadata: Record<string, unknown> }
@@ -198,6 +200,7 @@ async function start($: any, on: any, options: Options = {}) {
       return ok(`${options.uname ?? 'Linux'}\n`)
     }
     if (bin === 'wslpath') return ok('\\\\wsl.localhost\\dev\\repo\\target\\.altimate-lineage\\report.html\n')
+    if (bin === 'dbt') await options.dbtHold?.()
     const code = options.openers?.[bin!]
     if (code === undefined) throw new Error(`ENOENT: ${bin} not found`)
     return { value: { exitCode: code, stdout: '', stderr: '' } }
@@ -1341,4 +1344,24 @@ test('desktop: a plan going up for approval reads "Before you approve" with one 
   const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await terminal.find({ type: 'Text', text: /^◆ Before this plan · it names 2 dbt models/ })).toBeDefined()
   await terminal.unmount()
+})
+
+test('desktop: two simultaneous presses of Run dbt compile run the command once', async ($, on) => {
+  let release = () => {}
+  let held = false
+  const gate = new Promise<void>(resolve => (release = resolve))
+  const dbtHold = () => (held ? gate : undefined)
+  const { turn, runs, clock } = await start($, on, { openers: { dbt: 0 }, dbtHold, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  held = true
+  const presses = Promise.all([band.press({ key: 'lineage-summary-compile' }), band.press({ key: 'lineage-summary-compile' })])
+  await clock.settle()
+  release()
+  await presses
+  await clock.settle()
+  expect(runs.filter(argv => argv.includes('compile') && argv.includes('dbt')).length).toBe(1)
+  await band.unmount()
 })

@@ -1792,8 +1792,13 @@ export function dbtBusyNow($: EngineInterface) {
 
 /** Runs `dbt parse` or `dbt compile` where the doctor runs dbt, and says how it ended; true when the manifest was written. */
 export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'parse' | 'compile'): Promise<boolean> {
-  if (await read($, dbtRunning)) return false
-  await update($, dbtRunning, () => `dbt ${sub}`)
+  let claimed = false
+  await update($, dbtRunning, current => {
+    if (current) return current
+    claimed = true
+    return `dbt ${sub}`
+  })
+  if (!claimed) return false
   try {
     return await runDbtSubcommandNow($, root, sub)
   } finally {
