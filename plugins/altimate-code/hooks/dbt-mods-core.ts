@@ -622,6 +622,7 @@ const PACKAGE_NAME = /^(?:dbt_utils|dbt_expectations)_/
 export function testParts(name: string, uniqueId: string, models: readonly string[] = []): { test: string; model: string } {
   if (!uniqueId.startsWith('test.')) return { test: '', model: name }
   const base = name.replace(/__.*$/, '')
+  if (uniqueId.split('.').length === 3) return { test: name, model: '' }
   for (const model of [...models].sort((a, b) => b.length - a.length)) {
     const at = base.indexOf(`_${model}`)
     if (at <= 0) continue

@@ -1083,6 +1083,10 @@ test('a package test is split only at a model the run names; a singular test kee
   expect(testParts('not_null_orders_amount', id('not_null_orders_amount'), orders)).toEqual({ test: 'not_null', model: 'orders.amount' })
 })
 
+test('a singular test named like a generic one on a known model stays whole', () => {
+  expect(testParts('unique_orders_audit', 'test.shop.unique_orders_audit', ['orders'])).toEqual({ test: 'unique_orders_audit', model: '' })
+})
+
 test('a test row with no name is labelled from its unique_id without the hash, never by the hash', () => {
   expect(testLabelFromId('test.shop.not_null_orders_id.a91c2f3b4d')).toBe('not_null_orders_id')
   expect(testLabelFromId('test.shop.unique_customer_check')).toBe('unique_customer_check')
