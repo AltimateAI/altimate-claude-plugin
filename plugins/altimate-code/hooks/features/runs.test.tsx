@@ -29,7 +29,7 @@ const view = (invocationId: string | null, rows: Row[] = [['model.shop.stg_order
   passed: rows.filter(([, status]) => ['success', 'pass', 'warn'].includes(status)).length,
   failed: rows.filter(([, status]) => !['success', 'pass', 'warn', 'skipped', 'no-op'].includes(status)).length,
   skipped: rows.filter(([, status]) => ['skipped', 'no-op'].includes(status)).length,
-  results: rows.map(([uniqueId, status, message]) => ({ uniqueId, name: uniqueId.split('.').pop()!, status, executionTimeSec: 1.5, message })),
+  results: rows.map(([uniqueId, status, message]) => ({ uniqueId, name: uniqueId.replace(/^(test\.[^.]+\.[^.]+)\.[0-9a-f]{8,}$/, '$1').split('.').pop()!, status, executionTimeSec: 1.5, message })),
 })
 
 /**
@@ -989,8 +989,8 @@ test('the line for Claude names five failures, counts the rest, and quotes names
 
 const FAILED_RUN = (): Row[] => [
   ['model.shop.orders', 'success', null],
-  ['test.shop.not_null_orders_amount', 'fail', 'Got 3 results, configured to fail if != 0\n  compiled code at target/x.sql'],
-  ['test.shop.unique_orders_order_id', 'pass', null],
+  ['test.shop.not_null_orders_amount.5fb1c2a9d3', 'fail', 'Got 3 results, configured to fail if != 0\n  compiled code at target/x.sql'],
+  ['test.shop.unique_orders_order_id.9e8d7c6b5a', 'pass', null],
 ]
 
 test('desktop: the header gives the last run\'s result; Re-run failed is the one primary action, Re-run secondary; the list has Command, When, Time and Result', async ($, on) => {
