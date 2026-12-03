@@ -486,6 +486,16 @@ test('desktop: a model with no CTEs says so, and before any run the pane says wh
   await ui.unmount()
 })
 
+test('desktop: a failed listing does not claim the model has no CTEs', async ($, on) => {
+  const { clock, run } = await start($, on, { missing: true })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const said = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(said.some(text => /no CTE/i.test(text))).toBe(false)
+  await ui.unmount()
+})
+
 test('on an app /profile-ctes posts no transcript line and the finish toast names the model, not the command', async ($, on) => {
   const app = await start($, on, { surfaces: ['desktop'], times: { orders: 100, payments: 350, final: 380 } })
   const reply: any = await app.run('customers')

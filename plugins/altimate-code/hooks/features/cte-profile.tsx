@@ -449,7 +449,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       {ordered.filter(row => row.status === 'failed').map(row => (
         <Text key={`failed-${row.clause}-${row.name}-${row.line}`} color="error">{row.name}: {row.error}</Text>
       ))}
-      {state.rows.length === 0 && state.status !== 'listing' ? emptyState({ Box, Text }, { key: 'cte-none', title: 'This model has no CTEs to time.' }) : null}
+      {state.rows.length === 0 && state.status === 'done' ? emptyState({ Box, Text }, { key: 'cte-none', title: 'This model has no CTEs to time.' }) : null}
     </Box>
   )
 }
