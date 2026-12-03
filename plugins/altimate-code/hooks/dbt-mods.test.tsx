@@ -5352,7 +5352,7 @@ test('a doctor shown before an edit reads the manifest again after it: it no lon
   await ui.unmount()
 })
 
-test('desktop: the doctor lists its checks as a table with Check, Status and Detail, the fix not as arrow text', async ($, on) => {
+test('desktop: the doctor lists its checks as a table, the fix not as arrow text', async ($, on) => {
   const { clock } = await start($, on, { interactive: true })
   await clock.settle()
   const ui = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })

@@ -1963,7 +1963,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         message && noteLine(message, 'lineage-message'),
         columns?.note && (/no compiled sql/i.test(columns.note) ? noteLine('', 'lineage-columns-note', '⚠ ', { text: `No compiled SQL for ${node.name}, so column lineage is unknown.`, run: 'compile', retry: false }) : <Text key="lineage-columns-note" color="warning">⚠ {plainWords(columns.note)}</Text>),
       ].filter(Boolean)
-      const reachOf1 = (key: string) => (
+      const reachCard = (key: string) => (
         <Box key={key} flexDirection="column" rowGap={0}>
           {reach ? (
             <>
@@ -2136,7 +2136,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                 {columnNames.length > 12 && <Button key="lineage-columns-all" plain label={allColumns ? 'Show fewer columns' : `Show all ${columnNames.length} columns`} onPress={() => update($, allColumnsAtom, prev => !prev)} />}
                 {column && (
                   <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1}>
-                    {reachOf1('lineage-column-card')}
+                    {reachCard('lineage-column-card')}
                   </Box>
                 )}
               </Box>
@@ -2156,8 +2156,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             {node.path ?? node.id}
             {node.materialized ? ` · ${node.materialized}` : ''}
           </Text>
-          {stale && (onDesktop ? noteLine(stale, 'lineage-stale', '⚠ ') : <Text color="warning">⚠ {stale}</Text>)}
-          {message && (onDesktop ? noteLine(message, 'lineage-message') : <Text color="warning">{message}</Text>)}
+          {stale && <Text color="warning">⚠ {stale}</Text>}
+          {message && <Text color="warning">{message}</Text>}
           {answer.length > 0 && (
             // What Claude's last answer is about, each one a press away.
             <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
@@ -2168,37 +2168,12 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             </Box>
           )}
           {/* altimate-code's "No compiled SQL found" says what to run, not why or what then: a `dbt parse` manifest, and the reload. */}
-          {columns?.note && !onDesktop && <Text color="warning">⚠ {/no compiled sql/i.test(columns.note) ? `no compiled SQL for ${node.name} in this manifest (\`dbt parse\` writes none), so its column lineage is unknown: run \`dbt compile\`, then press r (a compile Claude runs reloads the pane by itself)` : columns.note}</Text>}
+          {columns?.note && <Text color="warning">⚠ {/no compiled sql/i.test(columns.note) ? `no compiled SQL for ${node.name} in this manifest (\`dbt parse\` writes none), so its column lineage is unknown: run \`dbt compile\`, then press r (a compile Claude runs reloads the pane by itself)` : columns.note}</Text>}
           {sizes}
         </Box>
 
-        {!desktopSvg && view !== 'list' && foldedList('up')}
-        {desktopSvg && (
-          <Box flexDirection="column">
-            <Text dimColor>
-              GRAPH · {source}
-              {graph.upTruncated || graph.truncated ? ` · ${[graph.upTruncated && 'upstream', graph.truncated && 'downstream'].filter(Boolean).join(' and ')} cut at 500 nodes` : ''}
-            </Text>
-            <Svg key="lineage-svg" source={toSvg(graph, focus.model)} alt={describeGraph(graph, focus.model)} isInteractive />
-            {neighbours.length > 0 && (
-              <Box key="lineage-follow" flexDirection="row" flexWrap="wrap" columnGap={1}>
-                <Text dimColor>FOLLOW ·</Text>
-                {neighbours.map(id => (
-                  <Button key={`follow-${id}`} plain label={graph.nodes[id]!.name} onPress={() => later($, async () => void (await follow($, { model: id })))} />
-                ))}
-                {allNeighbours > neighbours.length && <Text dimColor>+ {allNeighbours - neighbours.length} more</Text>}
-                {allNeighbours > neighbours.length && <Button key="lineage-show-list" label="Show list" onPress={async () => { await update($, viewAtom, () => 'list'); await update($, viewChosenAtom, () => true) }} />}
-              </Box>
-            )}
-            {unseenDashboards.length > 0 && (
-              <Text key="lineage-dashboards" color="warning">
-                ◆ {plural(dashboards.length, 'dashboard')} downstream{unseenDashboards.length < dashboards.length ? ` (${unseenDashboards.length} not drawn)` : ''}: {unseenDashboards.slice(0, 6).map(row => row.node.label ?? row.node.name).join(' · ')}
-                {unseenDashboards.length > 6 ? ` · +${unseenDashboards.length - 6} more` : ''}
-              </Text>
-            )}
-          </Box>
-        )}
-        {!desktopSvg && view !== 'list' && drawn && (
+        {view !== 'list' && foldedList('up')}
+        {view !== 'list' && drawn && (
           <Box flexDirection="column">
             <Text dimColor>
               {VIEW_TITLE[view]} · {source}
@@ -2210,13 +2185,13 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             {fitted && <Text dimColor>the whole graph is {wide} columns wide, wider than the pane: ends only · v for the whole graph</Text>}
             {view === 'graph' && (
               <Box flexDirection="row" gap={2}>
-                {drawn.canvas > room && <Button key="lineage-pan-left" plain hotkey={onDesktop ? undefined : "h"} label="◀ pan" onPress={() => panBy(-Math.max(8, Math.floor(room / 2)))} />}
-                {drawn.canvas > room && <Button key="lineage-pan-right" plain hotkey={onDesktop ? undefined : "l"} label="pan ▶" onPress={() => panBy(Math.max(8, Math.floor(room / 2)))} />}
+                {drawn.canvas > room && <Button key="lineage-pan-left" plain hotkey="h" label="◀ pan" onPress={() => panBy(-Math.max(8, Math.floor(room / 2)))} />}
+                {drawn.canvas > room && <Button key="lineage-pan-right" plain hotkey="l" label="pan ▶" onPress={() => panBy(Math.max(8, Math.floor(room / 2)))} />}
                 {/* On a tall canvas the model can be scrolled out of view, whatever its width. */}
                 <Button
                   key="lineage-pan-focus"
                   plain
-                  hotkey={onDesktop ? undefined : "f"}
+                  hotkey="f"
                   label="the model"
                   onPress={async () => {
                     await update($, panAtom, () => null)
@@ -2234,21 +2209,9 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             )}
           </Box>
         )}
-        {!desktopSvg && view !== 'list' && foldedList('down')}
+        {view !== 'list' && foldedList('down')}
 
-        {onDesktop && view === 'list' && (
-          <Box flexDirection="column" gap={1}>
-            <Box flexDirection="column">
-              <Text dimColor>Upstream · {source}</Text>
-              {nodeTable('lineage-up-list', upstreamRows(), 'up')}
-            </Box>
-            <Box flexDirection="column">
-              <Text dimColor>Downstream · {source}</Text>
-              {nodeTable('lineage-down-list', downstreamOf(graph, focus.model).rows, 'down')}
-            </Box>
-          </Box>
-        )}
-        {!onDesktop && view === 'list' && (
+        {view === 'list' && (
           <Box flexDirection="column" gap={1}>
             <Box flexDirection="column">
               <Text dimColor>UPSTREAM · {source}</Text>
@@ -2301,25 +2264,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         <Box flexDirection="column">
           <Text dimColor>COLUMNS · dbt_lineage{columns ? ` · confidence ${columns.confidence}` : loading ? ' · reading…' : ''}</Text>
           {columnNames.length === 0 && <Text dimColor>  no columns known</Text>}
-          {onDesktop && columnNames.length > 0 &&
-            desktopTable(
-              { Box, Text },
-              {
-                key: 'lineage-columns-table',
-                headers: ['Column', 'From', 'Lens'],
-                rows: columnNames.slice(0, 12).map(name => {
-                  const lens = lensOf(name)
-                  const sources = columns?.columns.find(one => one.name === name)?.sources ?? []
-                  const label = `${name === column ? '▸ ' : ''}${name}`
-                  return [
-                    { node: <Button key={`col-${name}-pick`} plain label={label} onPress={() => selectColumn(name === column ? null : name)} />, text: label },
-                    sources.join(', '),
-                    lens && lens !== NOT_SURE ? lens : '',
-                  ] as Cell[]
-                }),
-              },
-            )}
-          {!onDesktop && columnNames.slice(0, 12).map(name => {
+          {columnNames.slice(0, 12).map(name => {
             const lens = lensOf(name)
             const sources = columns?.columns.find(one => one.name === name)?.sources ?? []
             return (
@@ -2333,7 +2278,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
               </Box>
             )
           })}
-          {columnNames.length > 12 && <Text dimColor>{onDesktop ? `+ ${columnNames.length - 12} more` : `  + ${columnNames.length - 12} more · [c] cycles through all`}</Text>}
+          {columnNames.length > 12 && <Text dimColor>{`  + ${columnNames.length - 12} more · [c] cycles through all`}</Text>}
         </Box>
 
         {column && (
@@ -2358,15 +2303,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                     + {reach.uncertain.length} may read it: {reach.uncertain.slice(0, 4).map(one => one.name).join(', ')}
                   </Text>
                 ) : null}
-                {reach.untraced.length > 0 && onDesktop ? (
-                  <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-                    <Text color="warning">
-                      {reach.untraced.length} not traced ({/no compiled sql/i.test(reach.untraced[0]!.reason) ? 'no compiled SQL' : reach.untraced[0]!.reason}): {reach.untraced.slice(0, 4).map(one => one.name).join(', ')}
-                    </Text>
-                    {/no compiled sql/i.test(reach.untraced[0]!.reason) && (dbtBusy ? <Text dimColor>Running {dbtBusy}…</Text> : <Button key="reach-compile" label="Run dbt compile" onPress={() => runThenReload('compile')} />)}
-                  </Box>
-                ) : null}
-                {reach.untraced.length > 0 && !onDesktop ? (
+                {reach.untraced.length > 0 ? (
                   <Text color="warning">
                     {reach.untraced.length} not traced ({/no compiled sql/i.test(reach.untraced[0]!.reason) ? "no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`" : reach.untraced[0]!.reason}): {reach.untraced.slice(0, 4).map(one => one.name).join(', ')}
                   </Text>
@@ -2382,14 +2319,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                 ) : null}
               </Box>
             ) : (
-              onDesktop && focus.via === 'sql' ? (
-                <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-                  <Text dimColor>Column reach needs a compiled manifest.</Text>
-                  {dbtBusy ? <Text dimColor>Running {dbtBusy}…</Text> : <Button key="reach-needs-compile" label="Run dbt compile" onPress={() => runThenReload('compile')} />}
-                </Box>
-              ) : (
-                <Text dimColor>{focus.via === 'sql' ? 'column reach needs a compiled manifest: run `dbt compile`' : `tracing ${column} through downstream SQL…`}</Text>
-              )
+              <Text dimColor>{focus.via === 'sql' ? 'column reach needs a compiled manifest: run `dbt compile`' : `tracing ${column} through downstream SQL…`}</Text>
             )}
           </Box>
         )}
@@ -2397,22 +2327,16 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         {/* The keys wrap to a second line in a narrow pane rather than squeezing the last ones a letter a line. */}
         <Box key="lineage-keys" flexDirection="row" flexWrap="wrap" columnGap={2}>
           {/* Only the ends and list views fold; the graph and folders draw everything. */}
-          {!desktopSvg && (view === 'ends' || view === 'list') && <Button key="lineage-up" plain hotkey={onDesktop ? undefined : "u"} label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
-          {!desktopSvg && (view === 'ends' || view === 'list') && <Button key="lineage-down" plain hotkey={onDesktop ? undefined : "d"} label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
-          <Button key="lineage-column" plain hotkey={onDesktop ? undefined : "c"} label="column" onPress={nextColumn} />
-          {/* The desktop has two views: the Svg and the list that reaches every node. */}
-          {((onDesktop && useSvg) || (!onDesktop && width >= MIN_GRAPH_COLUMNS)) && (
+          {(view === 'ends' || view === 'list') && <Button key="lineage-up" plain hotkey="u" label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
+          {(view === 'ends' || view === 'list') && <Button key="lineage-down" plain hotkey="d" label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
+          <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />
+                    {width >= MIN_GRAPH_COLUMNS && (
             <Button
               key="lineage-view"
               plain
-              hotkey={onDesktop ? undefined : "v"}
-              label={onDesktop ? (desktopSvg ? 'list' : 'graph') : VIEW_TITLE[view].toLowerCase()}
+              hotkey="v"
+              label={VIEW_TITLE[view].toLowerCase()}
               onPress={async () => {
-                if (onDesktop) {
-                  await update($, viewAtom, () => (desktopSvg ? 'list' : 'graph'))
-                  await update($, viewChosenAtom, () => true)
-                  return
-                }
                 // Shown as its ends only because it did not fit: v shows the whole graph.
                 if (!fitted) await update($, viewAtom, current => VIEWS[(VIEWS.indexOf(current) + 1) % VIEWS.length]!)
                 await update($, viewChosenAtom, () => true)
@@ -2422,7 +2346,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           <Button
             key="lineage-refresh"
             plain
-            hotkey={onDesktop ? undefined : "r"}
+            hotkey="r"
             label="refresh"
             onPress={() =>
               later($, async () => void (await follow($, { model: focus.model, refresh: true })))
@@ -2431,7 +2355,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           <Button
             key="lineage-ask"
             plain
-            hotkey={onDesktop ? undefined : "a"}
+            hotkey="a"
             label="ask Claude"
             onPress={() =>
               later($, async () => {
