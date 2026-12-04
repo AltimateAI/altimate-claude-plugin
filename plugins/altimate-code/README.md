@@ -187,7 +187,7 @@ To see what would run without creating anything, set `ALTIMATE_FEEDBACK_DRY_RUN=
 
 ## Settings
 
-The plugin has nine settings, shown when you enable it (`userConfig` in `.claude-plugin/plugin.json`). All are optional: Claude Code may report them as "not set", and each then takes the default below. `dbt_mods` is used by the dbt helpers, `maxScanBytes` by the scan check (BigQuery only), `healthBlocksPush` and `healthConfigPath` by the project health check, the two comments settings by team comments, `show_edit_impact` by the per-edit impact note, and `info_toasts` by the dbt helpers' toasts, and `integrationsBand` by the integrations band.
+The plugin has ten settings, shown when you enable it (`userConfig` in `.claude-plugin/plugin.json`). All are optional: Claude Code may report them as "not set", and each then takes the default below. `dbt_mods` is used by the dbt helpers, `maxScanBytes` by the scan check (BigQuery only), `healthBlocksPush` and `healthConfigPath` by the project health check, the two comments settings by team comments, `show_edit_impact` by the per-edit impact note, and `info_toasts` by the dbt helpers' toasts, and `integrationsBand` by the integrations band.
 
 | Setting | Default | What it controls |
 | --- | --- | --- |
@@ -197,6 +197,7 @@ The plugin has nine settings, shown when you enable it (`userConfig` in `.claude
 | `healthConfigPath` | empty | The DataPilot health check config file, relative to the dbt project. Empty uses the default checks. |
 | `commentsPollSeconds` | 900 | How often, in seconds, the team's comments on shared docs are fetched again in an interactive session (30 to 86400). |
 | `commentsInContext` | on | Whether the open comments on a model Claude reads or edits are added to its context. |
+| `workspaceMods` | off | Shows the Mods that need a linked Altimate workspace: `/integrations` with its band, pane, status-line part and review-decision toasts, and team comments (`/comments`). Off, none of them appears and none calls the workspace; the code stays in place. Everything below about `/integrations` and `/comments` applies only when this is on. |
 | `integrationsBand` | on | When on, the band above the prompt offers a GitHub, Jira or Linear connection for your Altimate workspace that is found on this machine and not yet decided or dismissed. Off, the band never shows; the `/integrations` pane still works. |
 | `show_edit_impact` | off | When on, the note on what a model edit reaches downstream is also shown in the transcript; off sends it to Claude and the debug log only. |
 | `info_toasts` | on | When on, a toast also says what the transcript or the band above the prompt already shows (model context added for Claude, a model compiled and validated, the dbt doctor passing). Off leaves those to the transcript and the band; failures still toast. |
@@ -247,9 +248,9 @@ Still stuck? See [Support](#support).
 - **Skill** — `skills/altimate-code/SKILL.md` — MCP and `tool run` guidance, delegation for long jobs, workspace guidance
 - **Agent** — `agents/analyst.md` — read-only data analyst (MCP or CLI)
 - **Command** — `commands/altimate.md` — `/altimate-code:altimate` slash command for explicit delegation
-- **Command** — `commands/rules.md` — `/altimate-code:rules` to answer proposed team rules
+- **Disabled** — `/altimate-code:rules`, `/altimate-code:refresh-skills` and the team rules hooks are kept in `disabled-workspace/` and are not offered or run
 - **Hooks module** — `hooks/integrations.tsx` (named in `hooks/hooks.json` `modules`) — the panes and in-session commands: one-click integrations, the lineage pane and end-of-task summary (`hooks/lineage.tsx`, `hooks/task-impact.tsx`), the dbt helpers (`hooks/dbt-mods.tsx`), the dbt Power User features (`hooks/features/`: runs, defer and target, to-model, team comments, cost check, project health, SQL graph, docs coverage, CTE profile), the `/altimate-feedback` command (`hooks/feedback.ts`), the review-decision toasts, the status line and the usage events
-- **Hooks** — `hooks/hooks.json` — SessionStart capability description and workspace skill copy; Stop hook hourly background skill refresh; the team rules hooks (`hooks-handlers/workspace-rules.sh`): SessionStart, UserPromptSubmit and Stop, which call `altimate learn hook <event>` and never fail the session (the per-turn hooks run in the background; session start waits at most 15 seconds); opt-in PreToolUse `warehouse-guard.sh` (needs `ALTIMATE_ROUTE_GUARD=1`)
+- **Hooks** — `hooks/hooks.json` — SessionStart capability description and workspace skill copy; opt-in PreToolUse `warehouse-guard.sh` (needs `ALTIMATE_ROUTE_GUARD=1`). The team rules hooks and the hourly skill refresh are disabled (`disabled-workspace/`).
 
 ## Support
 

@@ -11,6 +11,7 @@ import { clearStatusParts, plainStatusLine, readStatusParts, setStatusPart } fro
 import { registerTaskImpact, startTaskImpact, taskBand } from './task-impact'
 import { installToolChain } from './tool-chain'
 import { mustBePlaced, sessionStarted } from './usage'
+import { workspaceModsShown } from './workspace-mods'
 
 const PANE = 'altimate-integrations'
 const PANE_TITLE = 'Altimate integrations'
@@ -651,7 +652,7 @@ async function codeNotice($: EngineInterface) {
  * The desktop app hosts a session like the SDK (not interactive at start, no surface), so the scans a terminal
  * starts at session start begin when an app attaches instead; a `-p` run never attaches, so never scans.
  */
-async function startScansOnAttach($: EngineInterface, surface: string | null | undefined) {
+async function startScansOnAttach($: EngineInterface, surface: string | null | undefined, workspaceMods: boolean) {
   if (!surface || surface === 'terminal') return
   // Claimed inside the update, so two clients attaching at once scan once.
   let claimed = false
@@ -660,19 +661,23 @@ async function startScansOnAttach($: EngineInterface, surface: string | null | u
     return true
   })
   if (!claimed) return
-  attachScanning = true
   later($, () => codeNotice($))
+  if (!workspaceMods) return
+  attachScanning = true
   void refresh($, 'detect').finally(() => (attachScanning = false))
   startReviewNotices($, (await $.session.cwd().catch(() => null)) ?? '.')
 }
 
 export const register: Register = (on, options) => {
+  const workspaceMods = workspaceModsShown(options)
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({
-      name: COMMAND,
-      description: 'One-click GitHub, Jira and Linear integrations for your Altimate workspace',
-    })
+    if (workspaceMods) {
+      await $.command.register({
+        name: COMMAND,
+        description: 'One-click GitHub, Jira and Linear integrations for your Altimate workspace',
+      })
+    }
     // One anonymous usage event per session start, in the background.
     sessionStarted($)
     // The lineage half failing to start must not stop this pane's own setup below.
@@ -686,23 +691,25 @@ export const register: Register = (on, options) => {
     await update($, scansStarted, prev => prev || !!e.isInteractive)
     // An old or missing altimate-code stays on the status line; the check runs in the background.
     if (e.isInteractive) later($, () => codeNotice($))
-    await loadDismissed($)
-    // A press that was running when an earlier session ended can never finish, so it must not block this one.
-    if (!attachScanning) await update($, busy, () => null)
-    // A `-p` run or the SDK has nobody to show the band to, so it does not scan the machine.
-    if (e.isInteractive) void refresh($, 'detect')
-    // Decisions on the person's skill and knowledge requests, as toasts: only someone at the terminal reads them.
-    if (e.isInteractive) startReviewNotices($, e.cwd)
+    if (workspaceMods) {
+      await loadDismissed($)
+      // A press that was running when an earlier session ended can never finish, so it must not block this one.
+      if (!attachScanning) await update($, busy, () => null)
+      // A `-p` run or the SDK has nobody to show the band to, so it does not scan the machine.
+      if (e.isInteractive) void refresh($, 'detect')
+      // Decisions on the person's skill and knowledge requests, as toasts: only someone at the terminal reads them.
+      if (e.isInteractive) startReviewNotices($, e.cwd)
+    }
 
     return started
   })
 
   on('session.attach', async ($, e, next) => {
-    await startScansOnAttach($, e.surface)
+    await startScansOnAttach($, e.surface, workspaceMods)
     return next(e)
   })
 
-  on('command.run', { command: COMMAND }, async ($, e, next) => {
+  if (workspaceMods) on('command.run', { command: COMMAND }, async ($, e, next) => {
     // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
       try {
@@ -773,7 +780,7 @@ export const register: Register = (on, options) => {
       )
     const pass = async () => tail ?? next(e)
     const current = await readStatus($)
-    const offering = (await readOffer($)) ?? options.integrationsBand !== false
+    const offering = workspaceMods && ((await readOffer($)) ?? options.integrationsBand !== false)
     if (!current || !offering || (await read($, isBandHidden))) return pass()
 
     // Only what is new to the person: a provider they dismissed, in the place and account it was dismissed in, stays quiet.
@@ -842,7 +849,7 @@ export const register: Register = (on, options) => {
     )
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+  if (workspaceMods) on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
     const current = await readStatus($)

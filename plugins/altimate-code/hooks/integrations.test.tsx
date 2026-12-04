@@ -2,7 +2,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 
 // These tests are about this half of the plugin: the dbt helpers, which run the project's own dbt, are
 // off here and tested in dbt-mods.test.tsx.
-const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
+const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false, workspaceMods: true } }, body as any)
 
 import { register } from './integrations'
 import { STATUS_ORDER } from './status-line'
@@ -757,7 +757,7 @@ test("a status line that cannot be drawn is logged and does not stop the rest of
   const on: any = (event: string, ...rest: any[]) => {
     hooks.push({ event, matcher: rest.length > 1 ? rest[0] : undefined, handler: rest[rest.length - 1] })
   }
-  register(on, {} as any)
+  register(on, { workspaceMods: true } as any)
   const start = hooks.find(hook => hook.event === 'session.start')!.handler
   const store = new Map<string, unknown>()
   const logged: string[] = []
@@ -924,7 +924,7 @@ test('nothing found, or only what Claude reaches over MCP: no band', async ($, o
   await band.unmount()
 })
 
-kitTest('the "Offer found integrations" setting off keeps the band away', { options: { dbt_mods: false, integrationsBand: false } }, async ($: any, on: any) => {
+kitTest('the "Offer found integrations" setting off keeps the band away', { options: { dbt_mods: false, workspaceMods: true, integrationsBand: false } }, async ($: any, on: any) => {
   const { start } = await offerSession($, on, FOUND, new Map())
   await start()
   const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)

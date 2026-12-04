@@ -12,6 +12,7 @@ import type { Args, EngineInterface, EventResult, On, PluginOptions, RenderEleme
 import { later } from '../altimate-cli'
 import { feedbackSessionEnd, feedbackSessionStart, registerFeedback } from '../feedback'
 import { noteProblem } from '../last-problem'
+import { workspaceModsShown } from '../workspace-mods'
 import { keepStatusParts, restoreStatusParts } from '../status-line'
 import type { BashCall, EditedFile, FileCall } from '../tool-chain'
 import {
@@ -191,6 +192,15 @@ export async function attempt<T>($: EngineInterface, id: string, part: string, r
   }
 }
 
+// Whether the workspace Mods (team comments) are shown: set by registerFeatures from the `workspaceMods` setting.
+let workspaceMods = false
+
+/** `attempt` for a feature that needs a linked Altimate workspace: nothing runs, and no workspace call is made, while they are hidden. */
+async function attemptWorkspace<T>($: EngineInterface, id: string, part: string, run: () => T | Promise<T>): Promise<Awaited<T> | void> {
+  if (!workspaceMods) return
+  return attempt($, id, part, run)
+}
+
 /** Registers every feature's own hooks. */
 export function registerFeatures(on: On, context: FeatureContext) {
   // One feature's register throwing (a duplicate command, a refused matcher) must not stop the others or the tool hook after them.
@@ -203,8 +213,9 @@ export function registerFeatures(on: On, context: FeatureContext) {
   try {
     toModelRegister(on, context)
   } catch {}
+  workspaceMods = workspaceModsShown(context.options)
   try {
-    commentsRegister(on, context)
+    if (workspaceMods) commentsRegister(on, context)
   } catch {}
   try {
     costRegister(on, context)
@@ -233,7 +244,7 @@ export async function featuresSessionStart($: EngineInterface, e: Args<'session.
   await attempt($, 'runs', 'sessionStart', () => runsSessionStart($, e))
   await attempt($, 'defer', 'sessionStart', () => deferSessionStart($, e))
   await attempt($, 'toModel', 'sessionStart', () => toModelSessionStart($, e))
-  await attempt($, 'comments', 'sessionStart', () => commentsSessionStart($, e))
+  await attemptWorkspace($, 'comments', 'sessionStart', () => commentsSessionStart($, e))
   await attempt($, 'cost', 'sessionStart', () => costSessionStart($, e))
   await attempt($, 'health', 'sessionStart', () => healthSessionStart($, e))
   await attempt($, 'sqlGraph', 'sessionStart', () => sqlGraphSessionStart($, e))
@@ -249,7 +260,7 @@ export async function featuresSessionStart($: EngineInterface, e: Args<'session.
  */
 export async function featuresClearStart($: EngineInterface) {
   await attempt($, 'statusLine', 'clearStart', () => restoreStatusParts($))
-  await attempt($, 'comments', 'clearStart', () => commentsClearStart($))
+  await attemptWorkspace($, 'comments', 'clearStart', () => commentsClearStart($))
   await attempt($, 'health', 'clearStart', () => healthClearStart($))
 }
 
@@ -278,7 +289,7 @@ export async function featuresTurnStart($: EngineInterface, e: Args<'turn.start'
   await attempt($, 'runs', 'turnStart', () => runsTurnStart($, e))
   await attempt($, 'defer', 'turnStart', () => deferTurnStart($, e))
   await attempt($, 'toModel', 'turnStart', () => toModelTurnStart($, e))
-  await attempt($, 'comments', 'turnStart', () => commentsTurnStart($, e))
+  await attemptWorkspace($, 'comments', 'turnStart', () => commentsTurnStart($, e))
   await attempt($, 'cost', 'turnStart', () => costTurnStart($, e))
   await attempt($, 'health', 'turnStart', () => healthTurnStart($, e))
   await attempt($, 'sqlGraph', 'turnStart', () => sqlGraphTurnStart($, e))
@@ -291,7 +302,7 @@ export async function featuresTurnComplete($: EngineInterface, e: Args<'turn.com
   await attempt($, 'runs', 'turnComplete', () => runsTurnComplete($, e, out))
   await attempt($, 'defer', 'turnComplete', () => deferTurnComplete($, e, out))
   await attempt($, 'toModel', 'turnComplete', () => toModelTurnComplete($, e, out))
-  await attempt($, 'comments', 'turnComplete', () => commentsTurnComplete($, e, out))
+  await attemptWorkspace($, 'comments', 'turnComplete', () => commentsTurnComplete($, e, out))
   await attempt($, 'cost', 'turnComplete', () => costTurnComplete($, e, out))
   await attempt($, 'health', 'turnComplete', () => healthTurnComplete($, e, out))
   await attempt($, 'sqlGraph', 'turnComplete', () => sqlGraphTurnComplete($, e, out))
@@ -308,7 +319,7 @@ export async function featuresSessionEnd($: EngineInterface, e: Args<'session.en
   await attempt($, 'runs', 'sessionEnd', () => runsSessionEnd($, e))
   await attempt($, 'defer', 'sessionEnd', () => deferSessionEnd($, e))
   await attempt($, 'toModel', 'sessionEnd', () => toModelSessionEnd($, e))
-  await attempt($, 'comments', 'sessionEnd', () => commentsSessionEnd($, e))
+  await attemptWorkspace($, 'comments', 'sessionEnd', () => commentsSessionEnd($, e))
   await attempt($, 'cost', 'sessionEnd', () => costSessionEnd($, e))
   await attempt($, 'health', 'sessionEnd', () => healthSessionEnd($, e))
   await attempt($, 'sqlGraph', 'sessionEnd', () => sqlGraphSessionEnd($, e))
@@ -327,7 +338,7 @@ export async function featureBandLines($: EngineInterface, ui: BandUi): Promise<
   add('runs', await attempt($, 'runs', 'bandLine', () => runsBandLine($, ui)))
   add('defer', await attempt($, 'defer', 'bandLine', () => deferBandLine($, ui)))
   add('toModel', await attempt($, 'toModel', 'bandLine', () => toModelBandLine($, ui)))
-  add('comments', await attempt($, 'comments', 'bandLine', () => commentsBandLine($, ui)))
+  add('comments', await attemptWorkspace($, 'comments', 'bandLine', () => commentsBandLine($, ui)))
   add('cost', await attempt($, 'cost', 'bandLine', () => costBandLine($, ui)))
   add('health', await attempt($, 'health', 'bandLine', () => healthBandLine($, ui)))
   add('sqlGraph', await attempt($, 'sqlGraph', 'bandLine', () => sqlGraphBandLine($, ui)))
@@ -346,7 +357,7 @@ export async function featuresBashRewrite($: EngineInterface, e: BashCall): Prom
   take(await attempt($, 'runs', 'bashRewrite', () => runsBashRewrite($, { ...e, command })))
   take(await attempt($, 'defer', 'bashRewrite', () => deferBashRewrite($, { ...e, command })))
   take(await attempt($, 'toModel', 'bashRewrite', () => toModelBashRewrite($, { ...e, command })))
-  take(await attempt($, 'comments', 'bashRewrite', () => commentsBashRewrite($, { ...e, command })))
+  take(await attemptWorkspace($, 'comments', 'bashRewrite', () => commentsBashRewrite($, { ...e, command })))
   take(await attempt($, 'cost', 'bashRewrite', () => costBashRewrite($, { ...e, command })))
   take(await attempt($, 'health', 'bashRewrite', () => healthBashRewrite($, { ...e, command })))
   take(await attempt($, 'sqlGraph', 'bashRewrite', () => sqlGraphBashRewrite($, { ...e, command })))
@@ -364,7 +375,7 @@ export async function featuresBashGate($: EngineInterface, e: BashCall): Promise
   if (!gate) take(await attempt($, 'runs', 'bashGate', () => runsBashGate($, e)))
   if (!gate) take(await attempt($, 'defer', 'bashGate', () => deferBashGate($, e)))
   if (!gate) take(await attempt($, 'toModel', 'bashGate', () => toModelBashGate($, e)))
-  if (!gate) take(await attempt($, 'comments', 'bashGate', () => commentsBashGate($, e)))
+  if (!gate) take(await attemptWorkspace($, 'comments', 'bashGate', () => commentsBashGate($, e)))
   if (!gate) take(await attempt($, 'cost', 'bashGate', () => costBashGate($, e)))
   if (!gate) take(await attempt($, 'health', 'bashGate', () => healthBashGate($, e)))
   if (!gate) take(await attempt($, 'sqlGraph', 'bashGate', () => sqlGraphBashGate($, e)))
@@ -394,7 +405,7 @@ export async function featuresBashAfter($: EngineInterface, e: BashCall, result:
   addLines(lines, await attempt($, 'runs', 'bashAfter', () => runsBashAfter($, e, result)))
   addLines(lines, await attempt($, 'defer', 'bashAfter', () => deferBashAfter($, e, result)))
   addLines(lines, await attempt($, 'toModel', 'bashAfter', () => toModelBashAfter($, e, result)))
-  addLines(lines, await attempt($, 'comments', 'bashAfter', () => commentsBashAfter($, e, result)))
+  addLines(lines, await attemptWorkspace($, 'comments', 'bashAfter', () => commentsBashAfter($, e, result)))
   addLines(lines, await attempt($, 'cost', 'bashAfter', () => costBashAfter($, e, result)))
   addLines(lines, await attempt($, 'health', 'bashAfter', () => healthBashAfter($, e, result)))
   addLines(lines, await attempt($, 'sqlGraph', 'bashAfter', () => sqlGraphBashAfter($, e, result)))
@@ -419,7 +430,7 @@ export async function featuresEditAfter($: EngineInterface, e: FileCall, result:
   addLines(lines, await attempt($, 'runs', 'editAfter', () => runsEditAfter($, e, result, runsEditReadsBefore ? file : { path: file.path, before: null })))
   addLines(lines, await attempt($, 'defer', 'editAfter', () => deferEditAfter($, e, result, deferEditReadsBefore ? file : { path: file.path, before: null })))
   addLines(lines, await attempt($, 'toModel', 'editAfter', () => toModelEditAfter($, e, result, toModelEditReadsBefore ? file : { path: file.path, before: null })))
-  addLines(lines, await attempt($, 'comments', 'editAfter', () => commentsEditAfter($, e, result, commentsEditReadsBefore ? file : { path: file.path, before: null })))
+  addLines(lines, await attemptWorkspace($, 'comments', 'editAfter', () => commentsEditAfter($, e, result, commentsEditReadsBefore ? file : { path: file.path, before: null })))
   addLines(lines, await attempt($, 'cost', 'editAfter', () => costEditAfter($, e, result, costEditReadsBefore ? file : { path: file.path, before: null })))
   addLines(lines, await attempt($, 'health', 'editAfter', () => healthEditAfter($, e, result, healthEditReadsBefore ? file : { path: file.path, before: null })))
   addLines(lines, await attempt($, 'sqlGraph', 'editAfter', () => sqlGraphEditAfter($, e, result, sqlGraphEditReadsBefore ? file : { path: file.path, before: null })))
@@ -435,7 +446,7 @@ export async function featuresReadOrEditAfter($: EngineInterface, e: FileCall, r
   addLines(lines, await attempt($, 'runs', 'readOrEditAfter', () => runsReadOrEditAfter($, e, result, file)))
   addLines(lines, await attempt($, 'defer', 'readOrEditAfter', () => deferReadOrEditAfter($, e, result, file)))
   addLines(lines, await attempt($, 'toModel', 'readOrEditAfter', () => toModelReadOrEditAfter($, e, result, file)))
-  addLines(lines, await attempt($, 'comments', 'readOrEditAfter', () => commentsReadOrEditAfter($, e, result, file)))
+  addLines(lines, await attemptWorkspace($, 'comments', 'readOrEditAfter', () => commentsReadOrEditAfter($, e, result, file)))
   addLines(lines, await attempt($, 'cost', 'readOrEditAfter', () => costReadOrEditAfter($, e, result, file)))
   addLines(lines, await attempt($, 'health', 'readOrEditAfter', () => healthReadOrEditAfter($, e, result, file)))
   addLines(lines, await attempt($, 'sqlGraph', 'readOrEditAfter', () => sqlGraphReadOrEditAfter($, e, result, file)))

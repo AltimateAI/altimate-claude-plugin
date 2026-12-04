@@ -1,4 +1,10 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock, test as kitTest } from 'claude-code/testing'
+
+// These tests are about the Mods that need a linked Altimate workspace, so the switch that shows them is on.
+const test = (name: string, ...rest: any[]) => {
+  const [config, body] = rest.length === 2 ? rest : [{}, rest[0]]
+  return kitTest(name, { ...config, options: { ...config.options, workspaceMods: true } }, body)
+}
 import { MAX_NAME, MAX_REASON, POLL_MS, checkOnce, decisionText, toastFor, type ReviewDecision } from './review-notices'
 
 const decision = (over: Partial<ReviewDecision> = {}): ReviewDecision => ({
