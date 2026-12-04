@@ -2777,8 +2777,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
         {!doctor.busy ? (
           <Box>
             {doctor.checks.some(one => one.id === 'manifest' && one.status !== 'ok') ? <Button key="doctor-parse" label="Run dbt parse" onPress={() => later($, () => parseNow($, doctor.root))} /> : null}
-            <Button key="doctor-connection" label="Test connection" onPress={() => later($, async () => void (await runDoctor($, doctor.root, true)))} />
-            <Button key="doctor-recheck" label="Check again" onPress={() => later($, async () => void (await runDoctor($, doctor.root)))} />
+            <Button key="doctor-recheck" label="Check environment again" onPress={() => later($, async () => void (await runDoctor($, doctor.root, true)))} />
           </Box>
         ) : null}
       </Box>
@@ -2845,8 +2844,7 @@ async function doctorPaneApp($: EngineInterface, ui: { Box: any; Button: any; Te
           note: doctor.place && doctor.place !== doctor.root ? `dbt runs in ${relative(doctor.root, doctor.place)}` : undefined,
           actions: idle
             ? [
-                <Button key="doctor-connection" variant="secondary" label="Test connection" onPress={() => later($, async () => void (await runDoctor($, doctor.root, true)))} />,
-                <Button key="doctor-recheck" variant="secondary" label="Check again" onPress={() => later($, async () => void (await runDoctor($, doctor.root)))} />,
+                <Button key="doctor-recheck" variant="secondary" label="Check environment again" onPress={() => later($, async () => void (await runDoctor($, doctor.root, true)))} />,
               ]
             : [],
         },

@@ -1002,7 +1002,7 @@ test('a package repo whose target is linked to the one of the project that insta
   await clock.settle()
   const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
   expect(await doctor.find({ type: 'Text', text: `dbt runs in integration_tests` })).toBeDefined()
-  await doctor.press({ key: 'doctor-connection' })
+  await doctor.press({ key: 'doctor-recheck' })
   await clock.settle()
   const lines = (await doctor.findAll({ type: 'Text', text: /^[✓⚠✖] \S+\s+\S/ })).map(line => line.text)
   expect(lines).toEqual([
@@ -5462,8 +5462,10 @@ test('desktop: the doctor header says all checks passed or the problem count; th
   expect(await ok.find({ type: 'Text', text: 'dbt environment' })).toBeDefined()
   expect(await ok.find({ type: 'Text', text: 'All checks passed' })).toBeDefined()
   expect(await ok.find({ type: 'Text', text: 'OK' })).toBeDefined()
-  expect(label(await ok.find({ key: 'doctor-connection' }))).toBe('Test connection')
+  expect(label(await ok.find({ key: 'doctor-recheck' }))).toBe('Check environment again')
   expect(((await ok.find({ key: 'doctor-recheck' })) as any).props.variant).toBe('secondary')
+  expect(await ok.find({ key: 'doctor-connection' })).toBeUndefined()
+  expect((await ok.findAll({ type: 'Button' })).map(one => label(one))).toEqual(['Check environment again'])
   await ok.unmount()
 })
 
@@ -5517,4 +5519,24 @@ test('desktop: a model that did not compile has a one-cause band with Details an
   expect(await pane.find({ type: 'Code' })).toBeDefined()
   expect(label(await pane.find({ key: 'check-again' }))).toBe('Check again')
   await pane.unmount()
+})
+
+test('the doctor has one button, Check environment again, and every press runs the whole check, the connection test included', async ($, on) => {
+  const { clock, runs } = await start($, on, { interactive: true })
+  await clock.settle()
+  const debugRuns = () => runs.filter(argv => argv[1] === 'debug').length
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const before = debugRuns()
+    const pane = await $.ui.mount({ ...DOCTOR, surface })
+    expect(label(await pane.find({ key: 'doctor-recheck' }))).toBe('Check environment again')
+    expect(await pane.find({ type: 'Button', text: /Test connection|^Check again$/ })).toBeUndefined()
+    await pane.press({ key: 'doctor-recheck' })
+    await clock.settle()
+    expect(debugRuns()).toBe(before + 1)
+    expect(await pane.find({ type: 'Text', text: /Connection/ })).toBeDefined()
+    await pane.press({ key: 'doctor-recheck' })
+    await clock.settle()
+    expect(debugRuns()).toBe(before + 2)
+    await pane.unmount()
+  }
 })
