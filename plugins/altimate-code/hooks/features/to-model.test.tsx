@@ -565,3 +565,37 @@ test('on Desktop the mapping is a table with headers, the result has buttons at 
   for (const key of ['to-model-open', 'to-model-build', 'to-model-schema']) expect(await done.find({ key })).toBeDefined()
   await done.unmount()
 })
+
+test('a command that excludes models says nothing of the model; a later failing build turns Created into the error with Explain', async ($, on) => {
+  const state = { out: { stdout: COMPILED } as { stdout: string; isError?: boolean } }
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile --select order_totals --exclude order_totals' })
+  await clock.settle()
+  const early = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await early.find({ type: 'Text', text: /✓ Created/ })).toBeUndefined()
+  await early.unmount()
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile --select order_totals' })
+  await clock.settle()
+  Object.assign(state.out, { stdout: FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /✗ models\/marts\/order_totals\.sql does not compile/ })).toBeDefined()
+  expect(await ui.find({ key: 'to-model-explain' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a model with a CTE gives no column count, and a scratch file in a folder is not said to be at the root', async ($, on) => {
+  const withCte = "with x as (select a, b from {{ ref('raw_orders') }})\nselect a from x\n"
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: withCte, [`${ROOT}/sub/q.sql`]: SQL }, exists: [`${ROOT}/sub/q.sql`], bash: { stdout: COMPILED } })
+  await run($, 'order_totals sub/q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Write', file_path: MODEL_FILE, content: withCte })
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /✓ Created models\/marts\/order_totals\.sql · compiles · reads raw_orders$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /still at the project root/ })).toBeUndefined()
+  await ui.unmount()
+})

@@ -13,7 +13,8 @@ import { openReport } from '../task-impact'
 import { openTracked } from '../usage'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { ToModelState } from '../../types'
-import { projectLayout, selectItems } from '../lineage-graph'
+import { projectLayout } from '../lineage-graph'
+import { outputColumnCount } from '../impact-report'
 import type { BandUi, FeatureContext } from './index'
 
 const COMMAND = 'to-model'
@@ -255,7 +256,7 @@ export function register(on: On, context: FeatureContext) {
         const full = isAbsolute(used) || !root ? used : `${root.replace(/[\\/]$/, '')}/${used}`
         modelsDir = (await projectNear($, full, root)).modelsDir
       }
-      const view: ToModelState = { name: parsed.name, source: got.source, dialect, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept: got.source !== 'selection' }
+      const view: ToModelState = { name: parsed.name, source: got.source, dialect, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept: got.source !== 'selection' && !/[\\/]/.test(got.source) }
       await update($, stateAtom, () => view)
       try {
         await openTracked($, 'to_model', () => $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true }))
@@ -423,7 +424,9 @@ export async function bashGate($: EngineInterface, e: BashCall): Promise<{ deny:
 /** A dbt compile, build or run that names the model, after Claude wrote its file: the pane moves to Created, or to Failed. */
 export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCallResult): Promise<ContextLines> {
   const view = await read($, stateAtom)
-  if (!view?.file || view.phase === 'done') return
+  if (!view?.file) return
+  // A command that leaves models out compiled nothing it can vouch for.
+  if (/\s--exclude\b|\s--exclude-resource-type\b|\s--exclude-resource-types\b/.test(e.command)) return
   const runs = parseDbtCommand(e.command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
   if (runs.length === 0) return
   // Only a command that asks for this model (or the whole project) says anything about it.
@@ -440,7 +443,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const text = await $.fs.read(await fullPath($, view.file)).catch(() => '')
   const reads = [...new Set([...text.matchAll(/\bref\(\s*(?:'([^']+)'|"([^"]+)")\s*(?:,\s*(?:'([^']+)'|"([^"]+)")\s*)?\)/g)].map(m => (m[3] ?? m[4] ?? m[1] ?? m[2])!))]
   const sources = [...text.matchAll(/\bsource\(\s*(?:'([^']+)'|"([^"]+)")\s*,\s*(?:'([^']+)'|"([^"]+)")\s*\)/g)].map(m => `${m[1] ?? m[2]}.${m[3] ?? m[4]}`)
-  const columns = selectItems(text).size
+  const columns = outputColumnCount(text) ?? 0
   const root = await $.session.root().catch(() => null)
   const kept = view.sourceKept && view.source !== 'selection' ? await $.fs.exists(isAbsolute(view.source) || !root ? view.source : `${root.replace(/[\\/]$/, '')}/${view.source}`).catch(() => false) : false
   await update($, stateAtom, prev => (prev ? { ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]] }, sourceKept: kept } : prev))

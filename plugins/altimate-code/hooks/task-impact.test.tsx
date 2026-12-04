@@ -1431,3 +1431,21 @@ test('a task that creates one model and changes another says the changed one as 
   expect(texts.some(one => one.startsWith('fct_orders'))).toBe(true)
   await band.unmount()
 })
+
+test('filling in a model file that already existed empty is a change to it, not a new model', async ($, on) => {
+  const { turn, files, logs } = await start($, on)
+  files[`${ROOT}/models/empty_one.sql`] = ''
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/empty_one.sql`, content: 'select order_id from {{ ref("int_orders") }}\n' })
+  })
+  expect(logs.filter(one => one.includes('New model'))).toEqual([])
+  expect(logs.some(one => one.startsWith('◆ Lineage after this task · 1 model changed'))).toBe(true)
+})
+
+test('a new model with a CTE has no column count in its line', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/with_cte.sql`, content: 'with x as (select a, b from {{ ref("int_orders") }})\nselect a from x\n' })
+  })
+  expect(logs).toContain('◆ New model with_cte · nothing downstream yet')
+})

@@ -26,6 +26,7 @@ import {
   appPlanLines,
   reportData,
   reportHtml,
+  outputColumnCount,
   summaryLines,
   summaryOf,
   reachOf,
@@ -80,7 +81,7 @@ type Layout = { models: string[] }
 type GitStart = { top: string; dirty: Map<string, string | null> }
 type RootState = { snapshot: string | null; layout: Layout; git: GitStart | null }
 // copies: the task's one copy per manifest, which a package and the project below it that installs it share.
-type Task = { roots: Map<string, Promise<RootState>>; originals: Map<string, { root: string; text: string }>; copies: Map<string, Promise<string | null>> }
+type Task = { roots: Map<string, Promise<RootState>>; originals: Map<string, { root: string; text: string; absent?: boolean }>; copies: Map<string, Promise<string | null>> }
 
 /** The last task that changed a model: all a report needs, frozen as the task ended. */
 type Finished = {
@@ -171,8 +172,8 @@ function prepareRoot($: EngineInterface, t: Task, root: string): Promise<RootSta
 
 /** Every model file the task changed, with its text before the task and now. */
 async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[]> {
-  const files = new Map<string, { root: string; original: string }>()
-  for (const [file, one] of t.originals) files.set(file, { root: one.root, original: one.text })
+  const files = new Map<string, { root: string; original: string; absent?: boolean }>()
+  for (const [file, one] of t.originals) files.set(file, { root: one.root, original: one.text, absent: one.absent })
   // Files changed some other way (a Bash sed, a script): git knows them, and HEAD or the start of the
   // task has their text before.
   for (const [root, pending] of t.roots) {
@@ -205,8 +206,9 @@ async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[
     const key = `${one.root}\0${snapshot ?? ''}`
     if (!projects.has(key)) projects.set(key, projectIds($, one.root, snapshot))
     const id = changeId(await projects.get(key)!, relative(one.root, file), modelName(file))
-    const created = one.original === ''
-    changes.push({ model: modelName(file), ...(id ?? {}), ...(created ? { created: true, columnCount: all.length } : {}), file: relative(one.root, file), root: one.root, columns, ...(all.length > columns.length ? { more: all.length - columns.length } : {}), ...(values.length ? { values } : {}), ended: fingerprint(current) })
+    const created = one.absent ?? one.original === ''
+    const counted = created ? outputColumnCount(current) : null
+    changes.push({ model: modelName(file), ...(id ?? {}), ...(created ? { created: true, ...(counted ? { columnCount: counted } : {}) } : {}), file: relative(one.root, file), root: one.root, columns, ...(all.length > columns.length ? { more: all.length - columns.length } : {}), ...(values.length ? { values } : {}), ended: fingerprint(current) })
   }
   if (changes.length > MAX_MODELS) await traceLog($, `lineage-summary · ${changes.length} models changed; tracing the first ${MAX_MODELS}`)
   return changes.slice(0, MAX_MODELS)
@@ -415,12 +417,12 @@ async function finishTask($: EngineInterface, t: Task) {
   // A newer task finished first: its summary stays.
   if (seq !== finishSeq) return
   const view = summaryOf(changes, traces, null)
+  bandDrawn = false
   await update($, summaryAtom, () => view)
   // The band too, with which conversation it belongs to, so it can come back when the conversation does.
   await saveTask($, root, { ...saved, view, ...(await conversationMark($)) })
   reportEvent($, 'summary_shown')
   // The band says it; a transcript line only when no band was drawn for it a moment later (a surface with no room for one).
-  bandDrawn = false
   $.clock.after(BAND_GRACE_MS, () => {
     if (bandDrawn || seq !== finishSeq) return
     // One line: a log line draws a newline as a replacement glyph.
@@ -847,7 +849,7 @@ export async function taskBeforeTool($: EngineInterface, e: any) {
   if (!root) return
   // A project first touched mid-task has its manifest copied now, before the edit.
   await within($, 20_000, prepareRoot($, t, root))
-  if (!t.originals.has(file)) t.originals.set(file, { root, text: await $.fs.read(file).catch(() => '') })
+  if (!t.originals.has(file)) t.originals.set(file, { root, text: await $.fs.read(file).catch(() => ''), absent: !(await $.fs.exists(file).catch(() => true)) })
 }
 
 /** A main-loop turn ended: trace what it changed, after the answer is out. */
