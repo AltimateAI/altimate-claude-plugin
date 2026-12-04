@@ -303,7 +303,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const table = tableLines(rows, chosen?.id ?? null, columns)
   const nameOf = new Map(flow.nodes.map(node => [node.id, plain(node.name)]))
   const kind = chosen ? rows.find(row => row.id === chosen.id)?.kind ?? '' : ''
-  const span = chosen ? shown.spans?.[chosen.id] : undefined
+  const span = chosen ? (shown.spans && Object.prototype.hasOwnProperty.call(shown.spans, chosen.id) ? shown.spans[chosen.id] : undefined) : undefined
   const sql = chosen ? (span ? span.text : chosen.sql ? sqlText(chosen.sql) : '') : ''
   const lines = sql.split('\n')
   const SHOWN_LINES = 40

@@ -70,7 +70,7 @@ export function foldGraph(graph: SqlGraphView, order: (graph: SqlGraphView) => N
       const at = host(from)!
       const other = folded.has(to) ? host(to)! : to
       const key = `${at}\u0000${other}`
-      if (at !== other && !folded.has(to) && !seen.has(key)) {
+      if (at !== other && !seen.has(key)) {
         seen.add(key)
         edges.push([at, other])
       }
@@ -181,8 +181,7 @@ function blanked(sql: string): string {
   const blank = (m: string) => m.replace(/[^\n]/g, ' ')
   return sql
     .replace(/\{%-?\s*(set\s+\w+|macro\s[^%]*|call\b[^%]*?)\s*-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
-    .replace(/'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, blank)
-    .replace(/"(?:[^"]|"")*"|`[^`]*`/g, m => m.replace(/[()]/g, '_'))
+    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, m => (m[0] === '"' || m[0] === '`' ? m.replace(/[()]/g, '_') : blank(m)))
 }
 
 const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -190,9 +189,9 @@ const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 export type Span = { start: number; end: number; text: string }
 
 /** A CTE's own lines in the model file: its first and last line numbers and the text as written, outdented. */
-export function cteSpan(source: string, name: string): Span | null {
+export function cteSpan(source: string, name: string, line?: number): Span | null {
   const bare = blanked(source)
-  const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)${escape(name)}\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
+  const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)${escape(name.replace(/[()]/g, '_'))}\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
   // Of the definitions of that name, the outermost one: a CTE inside another CTE is not the model's own.
   const depthAt = (at: number) => {
     let d = 0
@@ -201,7 +200,13 @@ export function cteSpan(source: string, name: string): Span | null {
   }
   let head: RegExpExecArray | null = null
   let best = Infinity
+  const lineAt = (at: number) => bare.slice(0, at).split('\n').length
   for (let m = pattern.exec(bare); m; m = pattern.exec(bare)) {
+    // Given the line the CTE starts on (the profile knows it), that definition is the one asked for.
+    if (line !== undefined && lineAt(m.index + m[1]!.length) === line) {
+      head = m
+      break
+    }
     const d = depthAt(m.index)
     if (d < best) {
       best = d

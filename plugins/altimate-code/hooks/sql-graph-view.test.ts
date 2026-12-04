@@ -118,3 +118,20 @@ test('a three-way split and a merge beside a split use the joining glyphs ┬ an
   const source = 'with outer_cte as (with orders as (select 1) select * from orders), orders as (select 2) select 1'
   expect(cteSpan(source, 'orders')?.text).toBe('orders as (select 2)')
 })
+
+test('cteSpan: a name in a string or a quoted name is read as written; with the line, the nested definition of a repeated name', () => {
+  expect(cteSpan('with orders as (select "--key" from raw)', 'orders')?.text).toBe('orders as (select "--key" from raw)')
+  expect(cteSpan('with "a(b)" as (select 1)', 'a(b)')?.text).toBe('"a(b)" as (select 1)')
+  const source = 'with orders as (\n  with orders as (select 2)\n  select * from orders\n),\nz as (select 1)\nselect 1'
+  expect(cteSpan(source, 'orders')?.start).toBe(1)
+  expect(cteSpan(source, 'orders', 2)).toEqual({ start: 2, end: 2, text: 'orders as (select 2)' })
+})
+
+test('two clauses that share a dependency keep the link between their CTEs', () => {
+  const graph: any = {
+    nodes: [node('a', 'model'), node('x', 'cte'), node('y', 'cte'), node('j', 'left join', { name: 'LEFT JOIN b' }), node('g', 'group', { name: 'GROUP BY k' })],
+    edges: [['a', 'j'], ['j', 'x'], ['j', 'g'], ['g', 'y']],
+  }
+  const flow = foldGraph(graph, orderNodes)
+  expect(flow.edges).toContainEqual(['x', 'y'])
+})
