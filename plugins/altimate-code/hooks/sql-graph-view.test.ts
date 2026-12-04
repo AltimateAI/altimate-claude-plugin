@@ -246,3 +246,9 @@ test('wrapSql keeps a joined emoji sequence whole and moves a word left of its i
   const moved = wrapSql(`${' '.repeat(12)}abcdefgh more`, 1, 20).rows.map(row => row.text.trim())
   expect(moved[0]).toBe('abcdefgh')
 })
+
+test('wrapSql keeps the spaces inside a quoted string when it moves a word left, and counts a flag as two cells', () => {
+  const spaced = `'${'a'.repeat(11)}${' '.repeat(6)}${'b'.repeat(6)}'`
+  expect(wrapSql(spaced, 1, 15).rows.map((row, i) => (i ? row.text.slice(2) : row.text)).join('')).toBe(spaced)
+  expect(wrapSql('🇺🇸'.repeat(10), 1, 13).rows.length).toBeGreaterThan(1)
+})
