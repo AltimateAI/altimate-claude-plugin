@@ -24,6 +24,10 @@ import { forgetTerminal, noteTerminal, paneTerminalColumns, paneRequest, type Pa
 import { columnOf, drawingSize, drawLayered, drawStack, endsView, foldersView, graphView, sliceRows, type Layered, type ViewKind } from './lineage-layout'
 import {
   FOLLOWABLE,
+  isTest,
+  nextWalk,
+  walkTargets,
+  type Walk,
   packageOf,
   buildGraph,
   columnsFromMetadata,
@@ -83,6 +87,8 @@ const columnAtom = atom({ plugin: 'altimate-code', key: 'lineageColumn' } as con
 const reachAtom = atom({ plugin: 'altimate-code', key: 'lineageReach' } as const, null, { shape: 'lineage-reach-1' })
 const warehouseAtom = atom({ plugin: 'altimate-code', key: 'lineageWarehouse' } as const, null, { shape: 'lineage-warehouse-1' })
 const allColumnsAtom = atom({ plugin: 'altimate-code', key: 'lineageAllColumns' } as const, false)
+// The last u or d walk: u/d re-centre the pane one step up or down, b goes back to where the walk began.
+const walkAtom = atom({ plugin: 'altimate-code', key: 'lineageWalk' } as const, null as Walk | null)
 const expandedAtom = atom({ plugin: 'altimate-code', key: 'lineageExpanded' } as const, { up: false, down: false })
 // How the pane draws the graph: boxes and arrows, only its ends, folders, or the text lists.
 const viewAtom = atom({ plugin: 'altimate-code', key: 'lineageView' } as const, 'graph' as ViewKind | 'list')
@@ -515,6 +521,8 @@ type FollowInput = {
   reload?: boolean
   /** `model` may end in `.column`: read so only when the whole text is not itself a model (a unique_id or path has dots). */
   dottedColumn?: boolean
+  /** A walk with u or d: the target may be a source or a seed, which a name or file never reaches. */
+  walk?: boolean
   /** The manifest a tool call named (Claude's own dbt_lineage call): its project is the one to follow. */
   manifest?: string
 }
@@ -564,7 +572,7 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   // in the project already shown when its graph has it; otherwise the project is found from the
   // session's folder, or below it in a monorepo, the shown one first.
   const shown = !given && !input.file && !input.root && current && input.model ? await read($, graphAtom) : null
-  const inShown = !!shown && !!input.model && !!findModelOrColumn(shown, input.model)
+  const inShown = !!shown && !!input.model && (!!findModelOrColumn(shown, input.model) || (!!input.walk && !!shown.nodes[input.model]))
   // A model asked for by its path (/lineage models/orders.sql[.column]): the session's path, in the project it lies in,
   // whatever project the pane shows.
   const pathArg = !input.file && !given && !input.root && input.model ? /^(.+?\.sql)(?:\.([A-Za-z_]\w*))?$/i.exec(input.model) : null
@@ -630,7 +638,7 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   const pkg = await projectName($, root)
   // A file, or a model asked for by its path (/lineage models/orders.sql): the project's own node or none.
   const asPath = !!input.file || /[\\/]|\.sql$/i.test(wanted)
-  let id = graph ? findModel(graph, wanted, pkg, asPath) : null
+  let id = graph ? findModel(graph, wanted, pkg, asPath, !!input.walk) : null
   if (graph && !id) {
     const split = withoutColumn()
     const model = split ? findModel(graph, split.model, pkg, /[\\/]|\.sql$/i.test(split.model)) : null
@@ -704,6 +712,7 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   if (isNew) {
     if (latest?.model !== id) await update($, expandedAtom, prev => (superseded() ? prev : ({ up: false, down: false })))
     // A new model's canvas opens centred on it.
+    if (latest?.model !== id && !input.walk) await update($, walkAtom, prev => (superseded() ? prev : null))
     if (latest?.model !== id) await update($, panAtom, prev => (superseded() ? prev : null))
     if (latest?.model !== id) revealFor = id
     await update($, columnsAtom, prev => (superseded() ? prev : null))
@@ -1666,6 +1675,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const reach = await read($, reachAtom)
     const warehouse = await read($, warehouseAtom)
     const expanded = await read($, expandedAtom)
+    const walkState = await read($, walkAtom)
     const allColumns = await read($, allColumnsAtom)
     const message = await read($, messageAtom)
     const stale = await read($, staleAtom)
@@ -1939,6 +1949,40 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       }
       return rows
     }
+    // The walk is live only while the pane still shows the model it landed on.
+    const walkLive = walkState && walkState.model === focus.model ? walkState : null
+    const walkHint = (dir: 'up' | 'down') => {
+      const next = nextWalk(graph, focus.model, dir, walkLive)
+      return next ? `to ${next.target.name}${next.count > 1 ? ` (${next.index + 1}/${next.count})` : ''}` : null
+    }
+    const walkTo = (dir: 'up' | 'down') =>
+      later($, async () => {
+        const now = await read($, focusAtom)
+        const g = await read($, graphAtom)
+        if (!now || !g) return
+        const last = await read($, walkAtom)
+        const live = last && last.model === now.model ? last : null
+        const next = nextWalk(g, now.model, dir, live)
+        if (!next) return
+        const walk: Walk = { origin: live?.origin ?? now.model, dir, anchor: next.anchor, model: next.target.id, siblings: next.siblings }
+        await update($, walkAtom, () => walk)
+        if (!(await follow($, { model: next.target.id, walk: true }))) await update($, walkAtom, prev => (prev === walk ? live : prev))
+      })
+    const backTo = walkLive && walkLive.origin !== focus.model ? (graph.nodes[walkLive.origin] ?? null) : null
+    const goBack = () =>
+      later($, async () => {
+        const last = await read($, walkAtom)
+        if (!last) return
+        await update($, walkAtom, () => null)
+        await follow($, { model: last.origin, walk: true })
+      })
+    // A side folds only when it has more than BOX_CAP models to hide (or is unfolded and can fold back).
+    const foldable = (side: 'up' | 'down') =>
+      (view === 'ends' || view === 'list') &&
+      expanded[side] ||
+      (view === 'ends'
+        ? (drawn?.folded[side].length ?? 0) > 0
+        : view === 'list' && (graph[side === 'up' ? 'parents' : 'children'][focus.model] ?? []).filter(one => !isTest(graph.nodes[one], one)).length > BOX_CAP)
     if (onDesktop) {
       const fromText = focus.via === 'tools' ? 'From Altimate column lineage' : focus.via === 'sql' ? 'From SQL files' : 'From dbt manifest'
       const cut = [graph.upTruncated && 'upstream', graph.truncated && 'downstream'].filter(Boolean).join(' and ')
@@ -2042,6 +2086,9 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             title: node.name,
             subtitle: `${kind} · ${node.path ?? node.id}`,
             actions: [
+              walkHint('up') && <Button key="lineage-up" variant="secondary" label={`Upstream: ${walkHint('up')}`} onPress={() => walkTo('up')} />,
+              walkHint('down') && <Button key="lineage-down" variant="secondary" label={`Downstream: ${walkHint('down')}`} onPress={() => walkTo('down')} />,
+              backTo && <Button key="lineage-back" variant="secondary" label={`Back to ${backTo.name}`} onPress={goBack} />,
               <Button key="lineage-refresh" variant="secondary" label="Refresh" onPress={reload} />,
               <Button key="lineage-ask" variant="secondary" label="Ask Claude" onPress={ask} />,
             ],
@@ -2354,9 +2401,13 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
 
         {/* The keys wrap to a second line in a narrow pane rather than squeezing the last ones a letter a line. */}
         <Box key="lineage-keys" flexDirection="row" flexWrap="wrap" columnGap={2}>
-          {/* Only the ends and list views fold; the graph and folders draw everything, so u and d have nothing to do there. */}
-          {(view === 'ends' || view === 'list') && <Button key="lineage-up" plain hotkey="u" label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
-          {(view === 'ends' || view === 'list') && <Button key="lineage-down" plain hotkey="d" label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
+          {/* u and d walk the pane one model up or down; only a direction with somewhere to go is shown. */}
+          {walkHint('up') && <Button key="lineage-up" plain hotkey="u" label={walkHint('up')!} onPress={() => walkTo('up')} />}
+          {walkHint('down') && <Button key="lineage-down" plain hotkey="d" label={walkHint('down')!} onPress={() => walkTo('down')} />}
+          {backTo && <Button key="lineage-back" plain hotkey="b" label={`back to ${backTo.name}`} onPress={goBack} />}
+          {/* U and D fold a side's long list; the graph and folders draw everything, so there is nothing to fold there. */}
+          {foldable('up') && <Button key="lineage-fold-up" plain hotkey="[" label={expanded.up ? 'fold upstream' : 'all upstream'} onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
+          {foldable('down') && <Button key="lineage-fold-down" plain hotkey="]" label={expanded.down ? 'fold downstream' : 'all downstream'} onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
           <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />
           {(
             <Button

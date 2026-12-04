@@ -232,6 +232,8 @@ export function graphFromSql(project: string, files: { path: string; text: strin
 
 /** Nodes the pane can follow: they have SQL that dbt_lineage traces. */
 export const FOLLOWABLE = new Set(['model', 'snapshot'])
+/** What u and d can walk to: the models and snapshots, and the sources and seeds the data enters through. */
+export const WALKABLE = new Set([...FOLLOWABLE, 'source', 'seed'])
 
 /** The model a name, path or unique_id names, else the one the text before its last dot (a `.column`) names. */
 export function findModelOrColumn(graph: LineageGraph, wanted: string): string | null {
@@ -248,8 +250,8 @@ export const packageOf = (id: string) => id.split('.')[1]
  * several projects' nodes (a package repo reading integration_tests') can have two `models/orders.sql`. With `ownOnly`
  * (a file of the project), another package's node is never taken.
  */
-export function findModel(graph: LineageGraph, wanted: string, pkg?: string | null, ownOnly = false): string | null {
-  if (FOLLOWABLE.has(graph.nodes[wanted]?.type ?? '')) return wanted
+export function findModel(graph: LineageGraph, wanted: string, pkg?: string | null, ownOnly = false, walking = false): string | null {
+  if (FOLLOWABLE.has(graph.nodes[wanted]?.type ?? '') || (walking && WALKABLE.has(graph.nodes[wanted]?.type ?? ''))) return wanted
   const lowered = wanted.toLowerCase()
   let other: string | null = null
   for (const node of Object.values(graph.nodes)) {
@@ -260,6 +262,38 @@ export function findModel(graph: LineageGraph, wanted: string, pkg?: string | nu
   }
   // A file of the project is one of its own nodes or none: another package's node at its path is not it.
   return ownOnly && pkg ? null : other
+}
+
+export type Walk = {
+  /** The model the walk began on: b goes back to it. */
+  origin: string
+  dir: 'up' | 'down'
+  /** The model whose neighbours the same key cycles through. */
+  anchor: string
+  /** The pane's model after this step. */
+  model: string
+  /** The anchor's neighbours in the order drawn, kept because the pane's graph is cut around the model it shows. */
+  siblings: GraphNode[]
+}
+
+/** The neighbours one step up or down, in the order the drawing lists them (downstream: the ones that lead somewhere first). */
+export function walkTargets(graph: LineageGraph, id: string, dir: 'up' | 'down'): GraphNode[] {
+  const one = (other: string) => graph.nodes[other] ?? nodeOf(other, null)
+  const nodes = (graph[dir === 'up' ? 'parents' : 'children'][id] ?? []).filter(other => !isTest(graph.nodes[other], other)).map(one).filter(node => WALKABLE.has(node.type))
+  if (dir === 'up') return nodes
+  const leads = (node: GraphNode) => (graph.children[node.id] ?? []).filter(other => !isTest(graph.nodes[other], other)).length
+  return [...nodes].sort((a, b) => leads(b) - leads(a) || a.name.localeCompare(b.name))
+}
+
+/** Where pressing u (`up`) or d would take the pane from `model`: the first neighbour, or the next sibling when the same key was just used. */
+export function nextWalk(graph: LineageGraph, model: string, dir: 'up' | 'down', last: Walk | null): { target: GraphNode; anchor: string; index: number; count: number; siblings: GraphNode[] } | null {
+  if (last && last.dir === dir && last.model === model) {
+    const siblings = last.siblings
+    const at = siblings.findIndex(node => node.id === model)
+    if (siblings.length > 1 && at >= 0) return { target: siblings[(at + 1) % siblings.length]!, anchor: last.anchor, index: (at + 1) % siblings.length, count: siblings.length, siblings }
+  }
+  const targets = walkTargets(graph, model, dir)
+  return targets.length > 0 ? { target: targets[0]!, anchor: model, index: 0, count: targets.length, siblings: targets } : null
 }
 
 /** dbt's data tests and unit tests: counted downstream, never drawn. */

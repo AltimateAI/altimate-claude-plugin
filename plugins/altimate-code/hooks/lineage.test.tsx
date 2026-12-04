@@ -887,7 +887,7 @@ test('a may_carry that is not a list gives a note without reasons, and nothing t
   expect(note).not.toContain('by reason')
 })
 
-test('[c] picks a column and shows its reach; [d] unfolds downstream; a model in the graph is followed on press', async ($, on) => {
+test('[c] picks a column and shows its reach; ] unfolds downstream; a model in the graph is followed on press', async ($, on) => {
   const { clock, calls } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
@@ -897,7 +897,7 @@ test('[c] picks a column and shows its reach; [d] unfolds downstream; a model in
   for (let i = 0; i < 4; i++) await ui.press({ key: 'lineage-view' })
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /2 more models/ })).toBeDefined()
-  await ui.press({ key: 'lineage-down' })
+  await ui.press({ key: 'lineage-fold-down' })
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /2 more models/ })).toBeUndefined()
 
@@ -3276,30 +3276,101 @@ test('an unset surface is the terminal layout, an app surface is not', () => {
   expect(['desktop', 'vscode', 'mobile'].map(surface => isApp({ surface }))).toEqual([true, true, true])
 })
 
-test('u and d are offered, and unfold a side, only in the views that fold; the whole graph and folders draw everything and show no hint', async ($, on) => {
-  const { clock } = await start($, on)
-  await $.tool.call({ tool: 'Read', file_path: FILE })
-  await clock.settle()
+const WALK_FILES: Record<string, string> = {
+  'models/stg_orders.sql': "select * from {{ source('raw', 'raw_orders') }}",
+  'models/customers.sql': "select * from {{ ref('stg_orders') }}",
+  'models/orders.sql': "select * from {{ ref('stg_orders') }}",
+}
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const seen: string[] = []
-  // Opens as its ends (the graph is wider than the pane); v goes on to the whole graph, folders, the list.
-  for (let i = 0; i < 5; i++) {
-    const title = await ui.find({ type: 'Text', text: /^(GRAPH|SOURCES AND SELECTED|FOLDERS) · / })
-    const up = await ui.find({ key: 'lineage-up' })
-    const down = await ui.find({ key: 'lineage-down' })
-    seen.push(`${title?.text.split(' · ')[0] ?? 'List'}:${up ? 'u' : '-'}${down ? 'd' : '-'}`)
-    if (i < 4) await ui.press({ key: 'lineage-view' })
+async function walkPane($: any, on: any, surface: 'terminal' | 'desktop', sqlFiles = WALK_FILES, file = 'stg_orders') {
+  const { clock } = await start($, on, { sqlFiles })
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/models/${file}.sql` })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface })
+  const label = async (key: string) => (await ui.find({ key }))?.text as string | undefined
+  const press = async (key: string) => {
+    await ui.press({ key })
     await clock.settle()
   }
-  expect(seen).toEqual(['SOURCES AND SELECTED:ud', 'GRAPH:--', 'SOURCES AND SELECTED:ud', 'FOLDERS:--', 'List:ud'])
-  // In the list, d folds a side open and u and d both toggle: a second press folds it back.
-  expect(await ui.find({ type: 'Text', text: /2 more models/ })).toBeDefined()
-  await ui.press({ key: 'lineage-down' })
-  await clock.settle()
-  expect(await ui.find({ type: 'Text', text: /2 more models/ })).toBeUndefined()
-  await ui.press({ key: 'lineage-down' })
-  await clock.settle()
-  expect(await ui.find({ type: 'Text', text: /2 more models/ })).toBeDefined()
+  const header = async () => (await ui.find({ type: 'Text', text: /lineage · |^[a-z_]+$/ }))?.text
+  return { ui, label, press, clock, header }
+}
+
+test('u and d walk the pane up and down; a key is shown only when it acts, and clicking it acts like the key', async ($, on) => {
+  const { ui, label, press } = await walkPane($, on, 'terminal')
+  expect(await label('lineage-up')).toMatch(/to raw_orders/)
+  expect(await label('lineage-down')).toMatch(/to customers \(1\/2\)/)
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  // u: raw_orders is a source, so nothing is upstream of it and its hint goes.
+  await press('lineage-up')
+  expect(await ui.find({ type: 'Text', text: /raw_orders/ })).toBeDefined()
+  expect(await ui.find({ key: 'lineage-up' })).toBeUndefined()
+  expect(await label('lineage-down')).toMatch(/to stg_orders/)
+  expect(await label('lineage-back')).toMatch(/back to stg_orders/)
+  // d, d: back on stg_orders, then on to its first downstream model.
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to customers \(1\/2\)/)
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to orders \(2\/2\)/)
+  expect(await label('lineage-up')).toMatch(/to stg_orders/)
+  // The same key again goes to the next sibling, and once more wraps.
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to customers \(1\/2\)/)
+  expect(await label('lineage-back')).toMatch(/back to stg_orders/)
+  // b returns to where the walk began, and the walk is over.
+  await press('lineage-back')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  expect(await label('lineage-up')).toMatch(/to raw_orders/)
+  await ui.unmount()
+})
+
+test('a model nothing reads shows no d, and a source no u', async ($, on) => {
+  const { ui, label, press } = await walkPane($, on, 'terminal', WALK_FILES, 'customers')
+  expect(await label('lineage-up')).toMatch(/to stg_orders/)
+  expect(await ui.find({ key: 'lineage-down' })).toBeUndefined()
+  await press('lineage-up')
+  await press('lineage-up')
+  expect(await ui.find({ key: 'lineage-up' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('[ and ] fold a side only when it has more than four models; u and d never fold', async ($, on) => {
+  const few = await walkPane($, on, 'terminal')
+  expect(await few.ui.find({ key: 'lineage-fold-up' })).toBeUndefined()
+  expect(await few.ui.find({ key: 'lineage-fold-down' })).toBeUndefined()
+  await few.ui.unmount()
+})
+
+test('[ and ] fold the side that has more than four models, and fold it back', async ($, on) => {
+  const sqlFiles: Record<string, string> = { 'models/fct_orders.sql': 'select 1' }
+  for (let i = 1; i <= 7; i++) sqlFiles[`models/rpt_${i}.sql`] = "select * from {{ ref('fct_orders') }}"
+  const { ui, label, press } = await walkPane($, on, 'terminal', sqlFiles, 'fct_orders')
+  await press('lineage-view')
+  expect(await ui.find({ key: 'lineage-fold-up' })).toBeUndefined()
+  expect(await label('lineage-fold-down')).toMatch(/all downstream/)
+  expect(await ui.find({ type: 'Button', text: /\+3 more/ })).toBeDefined()
+  await press('lineage-fold-down')
+  expect(await ui.find({ type: 'Button', text: /\+\d+ more/ })).toBeUndefined()
+  expect(await label('lineage-fold-down')).toMatch(/fold downstream/)
+  await press('lineage-fold-down')
+  expect(await ui.find({ type: 'Button', text: /\+3 more/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: Upstream and Downstream buttons walk the pane under the same rules', async ($, on) => {
+  const { ui, label, press } = await walkPane($, on, 'desktop')
+  expect(await label('lineage-up')).toMatch(/Upstream: to raw_orders/)
+  expect(await label('lineage-down')).toMatch(/Downstream: to customers \(1\/2\)/)
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await press('lineage-up')
+  expect(await ui.find({ key: 'lineage-up' })).toBeUndefined()
+  expect(await label('lineage-back')).toMatch(/Back to stg_orders/)
+  await press('lineage-down')
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to orders \(2\/2\)/)
+  await press('lineage-down')
+  await press('lineage-back')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  expect(await label('lineage-up')).toMatch(/to raw_orders/)
   await ui.unmount()
 })
