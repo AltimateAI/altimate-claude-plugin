@@ -423,7 +423,8 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   const mine = ++editSeq
   const heldIn = conversation
   const fileKey = tidy(file.path)
-  latestEdit.set(fileKey, mine)
+  // Only a file with a background trace pending is kept: this edit replaces that trace.
+  if (latestEdit.has(fileKey)) latestEdit.set(fileKey, mine)
   const project = await projectOf($, file.path)
   if (!project) return []
   const after = await $.fs.read(file.path).catch(() => null)
@@ -520,6 +521,7 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   const late = traced.filter(one => one.result === null).map(one => one.one)
   if (!late.length && latestEdit.get(fileKey) === mine) latestEdit.delete(fileKey)
   if (late.length) {
+    latestEdit.set(fileKey, mine)
     later($, async () => {
       const answers = await trace(late, (await $.clock.now()) + LATE_MS)
       // A /clear or a later edit of the file since: this answer is about what is no longer there.
