@@ -443,14 +443,21 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     return asked !== one.description
   })
   const changed = all.slice(0, MAX_COLUMNS)
-  // This edit replaces any background trace of an earlier edit of the same columns; the newest few are kept.
+  // This edit replaces any background trace of an earlier edit of the same columns (written, changed or removed here);
+  // an older call that resumes late never takes ownership back, and the newest few are kept.
   const editKey = (one: { model: string; column: string }) => `${fileKey}|${one.model}.${one.column}`
-  for (const one of changed) {
-    latestEdit.delete(editKey(one))
-    latestEdit.set(editKey(one), mine)
-    if (latestEdit.size > MAX_EDITS_KEPT) latestEdit.delete(latestEdit.keys().next().value!)
+  const touched = [
+    ...all,
+    ...describedColumns(file.before ?? '').filter(one => !written.has(`${one.model}.${one.column}`)),
+  ]
+  if (heldIn === conversation) {
+    for (const one of touched) {
+      if ((latestEdit.get(editKey(one)) ?? 0) > mine) continue
+      latestEdit.delete(editKey(one))
+      latestEdit.set(editKey(one), mine)
+      if (latestEdit.size > MAX_EDITS_KEPT) latestEdit.delete(latestEdit.keys().next().value!)
+    }
   }
-  const replaced = new Set(all.map(one => groupKey(project.manifest, one.model, one.column)))
   // What was offered from this file for a description that has changed or gone no longer holds.
   await update($, docsAtom, prev => {
     if (!prev) return prev
