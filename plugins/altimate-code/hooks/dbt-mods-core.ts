@@ -1084,8 +1084,13 @@ export function whenText(at: number, now: number): string {
 
 /** What /dbt-show's argument is: SQL (starts like a query, after comments), one model selector, or neither (prose). */
 export function showArgument(args: string): 'sql' | 'model' | 'neither' {
-  const text = args.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, '')
-  if (/^(?:select|with|from)(?![\w.:-])/i.test(text) && text.length > text.match(/^\w+/)![0].length) return 'sql'
+  const text = showBody(args)
+  if (/^(?:select|with|from)(?:\s|\(|--|\/\*)/i.test(text)) return 'sql'
   if (text.startsWith('(')) return 'sql'
-  return text.length > 0 && !/\s/.test(text) ? 'model' : 'neither'
+  return /^[\w.+@:*\/-]+$/.test(text) ? 'model' : 'neither'
+}
+
+/** /dbt-show's argument without the comments and blanks in front of it. */
+export function showBody(args: string): string {
+  return args.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, '')
 }

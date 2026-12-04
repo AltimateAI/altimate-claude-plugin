@@ -67,6 +67,7 @@ import {
   versionInfo,
   debugInfo,
   showArgument,
+  showBody,
 } from './dbt-mods-core'
 
 const RESULTS_PANE = 'altimate-results'
@@ -1053,9 +1054,10 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
     const sameContext = !!current && JSON.stringify(current.options ?? []) === JSON.stringify(options)
     if (current && sameContext && current.root === root && (verb === current.verb || verb === 'build')) {
       if (select === null || select === current.select) await update($, failureAtom, () => null)
-      else if (!/(?:^|\s)--(?:exclude|selector)\b/.test(select) && !/(?:^|\s)--(?:exclude|selector)\b/.test(current.select ?? '')) {
+      // A compound line (its selections joined by |) has no one verb per selection: it clears nothing in part.
+      else if (!select.includes('|') && !/(?:^|\s)--(?:exclude|selector)\b/.test(select) && !/(?:^|\s)--(?:exclude|selector)\b/.test(current.select ?? '')) {
         // A pass that names some of the failed models answers for those only: the band keeps the rest, and goes when none are left.
-        const named = new Set(select.split(/[\s|]+/).map(one => one.replace(/^[+@]+|\+\d*$/g, '')).filter(Boolean))
+        const named = new Set(select.split(/[\s|]+/).map(one => one.replace(/^[+@]+|\+\d*$/g, '').replace(/\.v\d+$/, '')).filter(Boolean))
         const left = current.failures.filter(one => one.kind === 'project' || one.kind === 'test' || !named.has(one.name))
         if (left.length === 0) await update($, failureAtom, () => null)
         else if (left.length < current.failures.length) await update($, failureAtom, view => (view ? { ...view, failures: left } : view))
@@ -2462,7 +2464,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       if (!args) return quiet ? {} : { text: 'Query results are open. Run /dbt-show <model> or /dbt-show select … to query.' }
       const kind = showArgument(args)
       const isSql = kind === 'sql'
-      later($, () => runShow($, root, isSql ? null : args, isSql ? args : null, SHOW_LIMIT, asked))
+      later($, () => runShow($, root, isSql ? null : showBody(args), isSql ? showBody(args) : null, SHOW_LIMIT, asked))
       return quiet ? {} : { text: `Opened the Query results pane: dbt show is running for ${isSql ? 'your query' : args} and the rows appear there.` }
     } finally {
       await next(e).catch(() => undefined)

@@ -1908,18 +1908,27 @@ test('/dbt-show with SQL runs it inline and keeps it in the history', async ($, 
 
 test('/dbt-show runs a model or SQL only; a model name followed by prose runs nothing and leaves no band', async ($, on) => {
   const { clock, runs, setBash } = await start($, on)
-  // One model name: --select.
+  // One model name: --select; a comment in front of it is not part of the name.
+  await $.command.run({ command: 'dbt-show', args: '-- peek\norders' })
+  await clock.settle()
+  expect(runs.find(argv => argv[1] === 'show')?.slice(0, 4)).toEqual([DBT, 'show', '--select', 'orders'])
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
   expect(runs.find(argv => argv[1] === 'show')?.slice(0, 3)).toEqual([DBT, 'show', '--select'])
+  // A name that starts with a keyword and a dash or slash is still a name.
+  await $.command.run({ command: 'dbt-show', args: 'select-orders' })
+  await $.command.run({ command: 'dbt-show', args: 'from/orders' })
+  await clock.settle()
+  expect(runs.filter(argv => argv[1] === 'show').slice(-2).map(argv => argv.slice(2, 4))).toEqual([['--select', 'select-orders'], ['--select', 'from/orders']])
   // SQL, after comments, a with, or a paren: --inline.
   const before = runs.filter(argv => argv[1] === 'show').length
   await $.command.run({ command: 'dbt-show', args: '-- peek\nselect 1 as one' })
   await $.command.run({ command: 'dbt-show', args: 'with a as (select 1) select * from a' })
   await $.command.run({ command: 'dbt-show', args: '(select 1)' })
   await $.command.run({ command: 'dbt-show', args: 'select(1)' })
+  await $.command.run({ command: 'dbt-show', args: 'select-- why\n1' })
   await clock.settle()
-  expect(runs.filter(argv => argv[1] === 'show').slice(before).map(argv => argv[2])).toEqual(['--inline', '--inline', '--inline', '--inline'])
+  expect(runs.filter(argv => argv[1] === 'show').slice(before).map(argv => argv[2])).toEqual(['--inline', '--inline', '--inline', '--inline', '--inline'])
   // The exact line from a spec: not SQL, so dbt is not run and no failure band is raised.
   const count = runs.length
   const reply: any = await $.command.run({ command: 'dbt-show', args: 'customers opens a 50-row table pane' })
@@ -1944,6 +1953,10 @@ test('a passing run of some of the failed models takes them off the band; the ba
   await clock.settle()
   expect(await band.find({ type: 'Text', text: /customers/ })).toBeDefined()
   expect(await band.find({ type: 'Text', text: /orders, customers/ })).toBeUndefined()
+  // One line that runs two selections clears neither in part.
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -s customers; dbt test -s orders' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /customers/ })).toBeDefined()
   // An exclusion names what was left out, not what ran: it clears nothing.
   await $.tool.call({ tool: 'Bash', command: 'dbt run --exclude customers' })
   await clock.settle()
