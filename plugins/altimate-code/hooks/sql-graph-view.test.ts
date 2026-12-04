@@ -151,3 +151,10 @@ test('cteSpan: a capture block with a filter and a dollar-quoted string are mask
   expect(cteSpan('{% set x | trim %}with orders as (select 0){% endset %}\nwith orders as (select 1)', 'orders')?.text).toBe('orders as (select 1)')
   expect(cteSpan('with orders as (select $$)$$ as marker) select 1', 'orders')?.text).toBe('orders as (select $$)$$ as marker)')
 })
+
+test('cteSpan: a set assignment is no capture block, and $$ inside a string or comment is no dollar quote', () => {
+  expect(cteSpan("{% set days = 7 %}\nwith orders as (select 1), p as (select 2){% set q | trim %}x{% endset %}", 'orders')?.text).toBe('orders as (select 1)')
+  const source = "with orders as (select split_part(k, '$$', 1) as a), paid as (select split_part(k, '$$', 1) as b from orders) select * from paid"
+  expect(cteSpan(source, 'orders')?.text).toBe("orders as (select split_part(k, '$$', 1) as a)")
+  expect(cteSpan(source, 'paid')?.text).toBe("paid as (select split_part(k, '$$', 1) as b from orders)")
+})
