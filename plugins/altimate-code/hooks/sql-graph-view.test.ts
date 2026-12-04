@@ -238,3 +238,11 @@ test('wrapSql counts a symbol with the emoji selector, mahjong and card emoji as
   }
   expect(wrapSql(`ab${'︠'.repeat(10)}`, 1, 13).rows.length).toBe(1)
 })
+
+test('wrapSql keeps a joined emoji sequence whole and moves a word left of its indent rather than cutting it', () => {
+  expect(wrapSql('select 👨‍👩‍👧‍👦👨‍👩‍👧‍👦', 1, 20).rows.length).toBe(1)
+  const three = wrapSql('👩‍💻'.repeat(3), 1, 13).rows
+  expect(three.length).toBe(1)
+  const moved = wrapSql(`${' '.repeat(12)}abcdefgh more`, 1, 20).rows.map(row => row.text.trim())
+  expect(moved[0]).toBe('abcdefgh')
+})
