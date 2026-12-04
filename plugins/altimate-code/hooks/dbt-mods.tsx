@@ -2619,7 +2619,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
           </Text>
           {busy ? <Text color="suggestion">{busy}</Text> : null}
           {result ? (
-            <Box>
+            <Box flexWrap="wrap">
               <Button key="results-bookmark" label={saved?.bookmarked ? '★ Bookmarked' : '☆ Bookmark'} onPress={() => later($, () => toggleBookmark($, result))} />
               {!busy && result.replayable !== false ? <Button key="results-rerun" label="Re-run" onPress={() => { const asked = generation; later($, async () => void (await rerun($, result, asked))) }} /> : null}
               {result.replayable === false ? <Text dimColor>{onDesktop ? '  Re-run is off: it depended on Claude\'s shell.' : "  Re-run is off: Claude's command depended on its shell (variables, `~`, other commands before it)"}</Text> : null}

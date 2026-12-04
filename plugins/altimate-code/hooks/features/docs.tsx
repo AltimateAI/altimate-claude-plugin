@@ -920,7 +920,7 @@ export async function bandLine($: EngineInterface, ui: BandUi): Promise<RenderEl
       <Text>
         <Text color="warning">✎ </Text>
         <Text bold>{group.column}</Text>
-        <Text>: {plural(group.candidates.length, 'downstream column')} can take this description · /propagate</Text>
+        <Text>: {plural(group.candidates.length, 'downstream column')} {group.candidates.some(one => one.lens !== UNSURE) ? 'can' : 'may'} take this description · /propagate</Text>
       </Text>
       <Box>
         <Button key="docs-open" label="Propagate" onPress={() => later($, () => openPane($))} />

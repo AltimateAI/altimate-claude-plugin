@@ -33,6 +33,7 @@ export const MAX_MESSAGE = 300
 /** The store's 4 MiB is shared by every feature of the plugin: the runs stay under a quarter of it, in bytes. */
 export const MAX_STORE_BYTES = 1_000_000
 /** Rows the pane draws for one run. */
+const SHOWN_RUNS = 8
 const SHOWN_ROWS = 40
 /** Models named in the line Claude gets, each at most this long. */
 const NAMED = 5
@@ -756,15 +757,6 @@ export function register(on: On, context: FeatureContext) {
             <Text dimColor>No dbt command has run in this project yet.</Text>
           ) : (
             <Box flexDirection="column">
-              <Text dimColor>Press a row to open it</Text>
-              {(() => {
-                // Plain rows with their columns lined up, the failed ones marked; a press opens the row.
-                const cells = groups.map(({ run, count }) => [`${run.failed > 0 ? '✖' : '✓'} dbt ${run.command}`, whenText(Date.parse(run.completedAt), now), `${run.passed} of ${run.total} passed${run.failed > 0 ? ' · failed' : ''}${count > 1 ? ` · ×${count}` : ''}`])
-                const widths = [0, 1].map(i => Math.max(...cells.map(row => row[i]!.length)))
-                return groups.map(({ run }, i) => (
-                  <Button key={`run-${run.id}`} plain label={`${cells[i]![0]!.padEnd(widths[0]!)}  ${cells[i]![1]!.padEnd(widths[1]!)}  ${cells[i]![2]}`} onPress={() => show(run.id)} />
-                ))
-              })()}
               {top ? (
                 <Box>
                   <Button key="runs-rerun" label="Re-run" onPress={() => fill(asked(top.commandLine))} />
@@ -772,6 +764,17 @@ export function register(on: On, context: FeatureContext) {
                   {top.failed > 0 && top.retryLine ? <Button key="runs-retry" label="Re-run failed" onPress={() => fill(asked(top.retryLine))} /> : null}
                 </Box>
               ) : null}
+              <Text dimColor>Press a row to open it</Text>
+              {(() => {
+                // Plain rows with their columns lined up, the failed ones marked; a press opens the row. The newest few: older ones are a count.
+                const shown = groups.slice(0, SHOWN_RUNS)
+                const cells = shown.map(({ run, count }) => [`${run.failed > 0 ? '✖' : '✓'} dbt ${run.command}`, whenText(Date.parse(run.completedAt), now), `${run.passed}/${run.total}${run.failed > 0 ? ' failed' : ''}${count > 1 ? ` ×${count}` : ''}`])
+                const widths = [0, 1].map(i => Math.max(...cells.map(row => row[i]!.length)))
+                return [
+                  ...shown.map(({ run }, i) => <Button key={`run-${run.id}`} plain label={`${cells[i]![0]!.padEnd(widths[0]!)}  ${cells[i]![1]!.padEnd(widths[1]!)}  ${cells[i]![2]}`} onPress={() => show(run.id)} />),
+                  groups.length > shown.length ? <Text key="runs-older" dimColor>{`+ ${groups.length - shown.length} older runs`}</Text> : null,
+                ]
+              })()}
             </Box>
           )}
         </Box>
