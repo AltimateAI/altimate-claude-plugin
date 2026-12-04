@@ -245,6 +245,8 @@ type Options = {
   listed?: boolean
   /** The first impact trace waits for this. */
   holdReach?: Promise<void>
+  /** The first read of the manifest waits for this (the request is still finding its project). */
+  holdManifest?: Promise<void>
   /** A model file written after the project's manifest: dbt has not run since the edit. */
   editNewer?: boolean
   /** The edit's check (the dbt helpers): what its dbt show previews, the manifest it writes, and the coverage read from that manifest. */
@@ -309,8 +311,14 @@ async function start($: any, on: any, options: Options = {}) {
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path === `${ROOT}/dbt_project.yml` || ((e.path === SCHEMA && !options.newFile) || e.path === DOWNSTREAM) || (!options.noManifest && e.path === MANIFEST_PATH) }))
   let checkManifestAt = 1
   on('fs.stat', (_: unknown, e: { path: string }) => ({ value: { kind: 'file', size: 100, mtimeMs: options.editNewer && e.path.endsWith('.sql') ? 2 : e.path.includes('.altimate-plugin') ? checkManifestAt : 1, isLink: false } }))
+  let heldManifest = options.holdManifest
   on('fs.read', (_: unknown, e: { path: string }) => {
     if (e.path === `${ROOT}/dbt_project.yml`) return { value: "name: 'shop'\n" }
+    if (e.path === MANIFEST_PATH && options.manifest && heldManifest) {
+      const wait = heldManifest
+      heldManifest = undefined
+      return wait.then(() => ({ value: JSON.stringify({ nodes: options.manifest, ...(options.docs && { docs: options.docs }) }) }))
+    }
     if (e.path === MANIFEST_PATH && options.manifest) return { value: JSON.stringify({ nodes: options.manifest, ...(options.docs && { docs: options.docs }) }) }
     if (e.path === `${ROOT}/target/.altimate-plugin/manifest.json` && options.check) return { value: JSON.stringify({ nodes: options.check.manifest }) }
     // The edit's text from before is read first, then the file as the edit left it.
@@ -1180,6 +1188,22 @@ test('an older /propagate request that finishes after a newer one does not publi
   release()
   const out: any = await older
   expect(out.text).toContain('A newer /propagate request replaced this one.')
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Button', text: /fct_orders\.customer_id/ })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('an older /propagate request still finding its project when a newer one finishes does not publish its offer', async ($, on) => {
+  let release: () => void = () => undefined
+  const holdManifest = new Promise<void>(resolve => { release = resolve })
+  const { clock } = await start($, on, { schemaText: ON_DEMAND, docs: DOCS, manifest: NODES('', 'Something else.'), holdManifest })
+  const older = propagate($, 'stg_orders.customer_id')
+  await clock.settle()
+  const newer: any = await propagate($, 'stg_orders.status')
+  expect(newer.text).toContain('has no description to copy')
+  release()
+  const out: any = await older
+  expect(out.text).toContain('A newer /propagate request replaced this one')
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await pane.find({ type: 'Button', text: /fct_orders\.customer_id/ })).toBeUndefined()
   await pane.unmount()

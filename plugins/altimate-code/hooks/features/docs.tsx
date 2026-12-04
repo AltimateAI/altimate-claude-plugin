@@ -1056,6 +1056,8 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const spelled = /^`?([^\s.`]+)\.([^\s`]+?)`?$/.exec(arg.trim())
   if (!spelled) return `Say which column: /propagate model.column, for example /propagate stg_orders.status.`
   const [, model, column] = spelled as unknown as [string, string, string]
+  // Taken before anything is awaited: a request that starts later is the newer one, however long this one's discovery takes.
+  const mine = ++propagateSeq
   const starts: string[] = []
   for (const start of [await $.session.cwd().catch(() => null), await $.session.root().catch(() => null)]) if (start) starts.push(start)
   const roots: string[] = []
@@ -1085,7 +1087,6 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   if (!seen) return missing
   const { project, manifest } = seen
-  const mine = ++propagateSeq
   const current = () => mine === propagateSeq
   // An offer from before is withdrawn when this run finds nothing left to copy.
   const dropGroup = (m: string, c: string, manifestPath: string) =>
@@ -1127,6 +1128,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const column2 = written?.column ?? known?.name ?? column
   const raw = yamlText != null ? (written?.description ?? '') : collapse(known?.description ?? '')
   if (!raw) {
+    if (!current()) return `${ownName}.${column2}: a newer /propagate request replaced this one.`
     note = `${ownName}.${column2} has no description to copy.`
     await dropGroup(ownName, column2, project.manifest)
     return `${ownName}.${column2} has no description to copy.`
