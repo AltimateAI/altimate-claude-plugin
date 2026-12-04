@@ -363,6 +363,15 @@ test('the one-time notice waits for the first command to apply: /target as the f
   expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(["Defer is on: models you haven't built in prod are read from prod. /defer off to stop."])
 })
 
+test('a first command that answered without announcing leaves the notice to the next dbt command', async ($, on) => {
+  start($, on, DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'target', args: 'nope', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  expect(toasts.filter(text => text.startsWith('Defer is on')).length).toBe(1)
+})
+
 test('with defer off in the project nothing is rewritten and /defer on says why it cannot', async ($, on) => {
   const seen = start($, on, { enabled: false, mode: 'none', defaultTarget: 'dev', targets: ['dev'] })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })

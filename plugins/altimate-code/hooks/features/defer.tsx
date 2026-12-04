@@ -389,7 +389,11 @@ const RETRY_MS = 60_000
 /** The state the project's setting gives, read on first need and kept for the session (a failed read is tried again after a minute); /defer reset reads it again. */
 async function ensure($: EngineInterface, announce = true): Promise<DeferState> {
   const have = await read($, deferAtom)
-  if (have && (have.failedAt === null || (await $.clock.now()) - have.failedAt < RETRY_MS)) return have
+  if (have && (have.failedAt === null || (await $.clock.now()) - have.failedAt < RETRY_MS)) {
+    // A command that answered without announcing leaves the notice to the next one that uses the state.
+    if (announce) await announceOn($, have)
+    return have
+  }
   const mine = generation
   const started = (loading ??= load($, have).then(async state => {
     if (mine === generation) await publish($, state, announce)
