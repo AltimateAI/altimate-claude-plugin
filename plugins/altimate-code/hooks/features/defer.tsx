@@ -593,14 +593,15 @@ async function resetTarget($: EngineInterface) {
 export async function bashRewrite($: EngineInterface, e: BashCall): Promise<string | null> {
   // Most commands name no dbt: they never cost the settings read.
   if (!/\bdbt\b/.test(e.command) || parseDbtCommand(e.command).length === 0) return null
-  // A command with a target of its own runs somewhere the notice would not name: the next one announces.
-  const state = await ensure($, !/(?:^|\s)(?:--target|-t)(?:[\s=]|$)|\bDBT_TARGET=/.test(e.command))
+  const state = await ensure($, false)
   if (!state.projectDir) return null
   // The folder the session's shell is in now: an earlier `cd` in the session moves it, which the project root does not.
   const root = (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null))
   if (!root) return null
   if (!(await runsHere($, e.command, root, state.projectDir))) return null
   const { command, added } = rewriteDefer(e.command, effective(state), state.projectDir)
+  // A command with a target of its own (as the parser reads it, however it is spelled) runs somewhere the notice would not name: the next one announces.
+  if (!parseDbtCommand(e.command).some(one => one.target !== null) && !/\bDBT_TARGET=/.test(e.command)) await announceOn($, state)
   if (command === e.command) return null
   // Kept for the call's after phase, which tells Claude what ran (a refused call lets go in bashDropped); at most a few are held.
   if (addedTo.size >= 20) addedTo.delete(addedTo.keys().next().value!)
