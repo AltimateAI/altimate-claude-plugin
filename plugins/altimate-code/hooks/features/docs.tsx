@@ -422,7 +422,8 @@ const MISSING_TOOL = /unknown tool|no such tool|invalid tool|dbt_docs_coverage[^
 async function schemaEdited($: EngineInterface, file: EditedFile, created: boolean): Promise<string[]> {
   const mine = ++editSeq
   const heldIn = conversation
-  latestEdit.set(file.path, mine)
+  const fileKey = tidy(file.path)
+  latestEdit.set(fileKey, mine)
   const project = await projectOf($, file.path)
   if (!project) return []
   const after = await $.fs.read(file.path).catch(() => null)
@@ -494,10 +495,13 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     }
     return { groups, lines }
   }
-  const publish = async (groups: DocsGroup[]) => {
+  const current = () => heldIn === conversation && latestEdit.get(fileKey) === mine
+  const publish = async (groups: DocsGroup[], fresh: () => boolean = () => true) => {
     if (!groups.length) return
     await update($, docsAtom, prev => {
       const state = prev ?? empty()
+      // Checked where the state is written, which may be after a wait or a retry.
+      if (!fresh()) return prev
       const replaced = new Set(groups.map(g => groupKey(g.manifest, g.model, g.column)))
       const kept = state.groups.filter(g => !replaced.has(groupKey(g.manifest, g.model, g.column)))
       const all = [...kept, ...groups].slice(-MAX_GROUPS)
@@ -514,14 +518,16 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   // A trace that did not answer inside the edit's round (a cold start takes a few seconds) goes on in the background:
   // the offer appears in the band and the pane when it lands.
   const late = traced.filter(one => one.result === null).map(one => one.one)
+  if (!late.length && latestEdit.get(fileKey) === mine) latestEdit.delete(fileKey)
   if (late.length) {
     later($, async () => {
       const answers = await trace(late, (await $.clock.now()) + LATE_MS)
       // A /clear or a later edit of the file since: this answer is about what is no longer there.
-      if (heldIn !== conversation || latestEdit.get(file.path) !== mine) return
+      if (!current()) return
       const done = await build(answers)
-      if (heldIn !== conversation || latestEdit.get(file.path) !== mine) return
-      await publish(done.groups)
+      if (!current()) return
+      await publish(done.groups, current)
+      if (current()) latestEdit.delete(fileKey)
     })
   }
   if (all.length > changed.length) lines.push(`◆ docs · ${plural(all.length - changed.length, 'more description')} written; only the first ${MAX_COLUMNS} were traced for downstream columns`)
@@ -900,6 +906,7 @@ export async function sessionStart($: EngineInterface, e: Args<'session.start'>)
   applied.clear()
   copiedThisSession = 0
   conversation++
+  latestEdit.clear()
   applying = false
   await update($, docsAtom, () => null)
   if (statusShown) await setStatusPart($, 'docs', null)
@@ -916,6 +923,7 @@ export async function turnComplete($: EngineInterface, e: Args<'turn.complete'>,
 export async function sessionEnd($: EngineInterface, e: Args<'session.end'>) {
   copiedThisSession = 0
   conversation++
+  latestEdit.clear()
   // A coverage read still running belongs to the conversation that ended (a /clear has no session start).
   waiting = null
   coverageSeq++
