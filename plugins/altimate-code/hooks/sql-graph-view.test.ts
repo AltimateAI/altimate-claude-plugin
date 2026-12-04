@@ -277,3 +277,7 @@ test('wrapSql moves a quoted string whole left of its indent, and a backtick nam
   const ticks = wrapSql('select `hello     world` from t', 1, 20).rows.map((row, i) => (i > 1 ? row.text.slice(2) : row.text.trim()))
   expect(ticks.join('')).toContain('hello     worl')
 })
+
+test('wrapSql treats a doubled quote as part of the string when it moves a literal left of its indent', () => {
+  expect(wrapSql(`${' '.repeat(12)}'it''s paid' as status`, 1, 24).rows[0].text.trim()).toBe("'it''s paid'")
+})

@@ -377,7 +377,12 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
         if (token < rest.length && isQuote(rest[token])) {
           // A quoted string is one word, up to its closing quote.
           const open = rest[token++]
-          while (token < rest.length && rest[token++] !== open);
+          while (token < rest.length) {
+            if (rest[token++] !== open) continue
+            // A doubled quote is a quote inside the string, not its end.
+            if (rest[token] !== open) break
+            token++
+          }
         } else {
           while (token < rest.length) {
             const ch = rest[token++]
