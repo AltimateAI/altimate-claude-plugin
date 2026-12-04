@@ -186,6 +186,7 @@ function summary(rows: RelationRow[]): string {
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
+    let submit: string | null = null
     // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
       const parsed = parseArgs(e.args)
@@ -222,11 +223,12 @@ export function register(on: On, context: FeatureContext) {
       } catch {
         // No surface to draw on: the prompt below still carries the whole mapping.
       }
-      // The host refuses a submit made inside a command's own hook, so it goes out right after this one returns.
-      later($, () => $.prompt.submit({ text: buildPrompt(view) }))
+      submit = buildPrompt(view)
       return { text: `${summary(view.rows)}. Asked Claude to write ${modelsDir ?? 'models'}/<layer>/${parsed.name}.sql.` }
     } finally {
       await next(e).catch(() => undefined)
+      // The host refuses a submit made inside a command's own hook, so it goes out right after this one returns.
+      if (submit !== null) later($, () => $.prompt.submit({ text: submit! }))
     }
   })
 
