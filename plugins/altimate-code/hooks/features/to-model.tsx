@@ -35,6 +35,15 @@ export type RelationRow = ToModelState['rows'][number]
 
 const stateAtom = atom({ plugin: 'altimate-code', key: 'toModel' } as const, null as ToModelState | null)
 
+/** The SQL file sits at the project's root: written bare (or ./), or by a full path whose folder is the project's. */
+function atRoot(source: string, projectDir: string | undefined, root: string | null): boolean {
+  const bare = source.replace(/^\.[\\/]/, '')
+  if (!/[\\/]/.test(bare)) return true
+  if (!isAbsolute(bare)) return false
+  const dir = bare.replace(/\\/g, '/').replace(/\/[^/]*$/, '')
+  return dir === (projectDir ?? root ?? '').replace(/\\/g, '/').replace(/\/$/, '')
+}
+
 const isAbsolute = (path: string) => /^([\\/]|[A-Za-z]:)/.test(path)
 
 /** `<name> [path]`: the model name, then an optional SQL file. */
@@ -256,7 +265,7 @@ export function register(on: On, context: FeatureContext) {
         const full = isAbsolute(used) || !root ? used : `${root.replace(/[\\/]$/, '')}/${used}`
         modelsDir = (await projectNear($, full, root)).modelsDir
       }
-      const view: ToModelState = { name: parsed.name, source: got.source, dialect, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept: got.source !== 'selection' && !/[\\/]/.test(got.source) }
+      const view: ToModelState = { name: parsed.name, source: got.source, dialect, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept: got.source !== 'selection' && atRoot(got.source, got.projectDir, await $.session.root().catch(() => null)) }
       await update($, stateAtom, () => view)
       try {
         await openTracked($, 'to_model', () => $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true }))
@@ -426,7 +435,8 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const view = await read($, stateAtom)
   if (!view?.file) return
   // A command that leaves models out compiled nothing it can vouch for.
-  if (/\s--exclude\b|\s--exclude-resource-type\b|\s--exclude-resource-types\b/.test(e.command)) return
+  const excluded = /\s--exclude(?!-resource)\b[^;&|]*/.exec(e.command)?.[0] ?? ''
+  if (new RegExp(`(^|[\\s+/,])${view.name}(\\.sql)?([\\s+,]|$)`).test(excluded)) return
   const runs = parseDbtCommand(e.command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
   if (runs.length === 0) return
   // Only a command that asks for this model (or the whole project) says anything about it.

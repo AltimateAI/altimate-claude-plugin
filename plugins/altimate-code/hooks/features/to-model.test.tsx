@@ -599,3 +599,23 @@ test('a model with a CTE gives no column count, and a scratch file in a folder i
   expect(await ui.find({ type: 'Text', text: /still at the project root/ })).toBeUndefined()
   await ui.unmount()
 })
+
+test('an exclusion of another model leaves the result readable; the scratch reminder holds for ./q.sql and a full path at the root', async ($, on) => {
+  const state = { out: { stdout: COMPILED } as { stdout: string; isError?: boolean } }
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [`${ROOT}/q.sql`], bash: state.out })
+  await run($, 'order_totals ./q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Write', file_path: MODEL_FILE, content: MODEL_TEXT })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals --exclude other_model' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /✓ Created/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: './q.sql is still at the project root.' })).toBeDefined()
+  await ui.unmount()
+  Object.assign(state.out, { stdout: FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals --exclude other_model' })
+  await clock.settle()
+  const failed = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await failed.find({ key: 'to-model-explain' })).toBeDefined()
+  await failed.unmount()
+})

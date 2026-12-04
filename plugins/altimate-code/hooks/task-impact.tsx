@@ -184,9 +184,10 @@ async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[
       const atStart = state.git.dirty.get(abs)
       // Dirty at the start but past the number kept: what it was is unknown, so it is left out.
       if (atStart === undefined && state.git.dirty.size >= MAX_DIRTY) continue
-      const original = atStart !== undefined ? atStart : ((await git($, ['-C', state.git.top, 'show', `HEAD:${relative(state.git.top, abs)}`])) ?? '')
-      if (original === null) continue
-      files.set(abs, { root, original })
+      const shown = atStart !== undefined ? atStart : await git($, ['-C', state.git.top, 'show', `HEAD:${relative(state.git.top, abs)}`])
+      const original = shown ?? ''
+      // Not in HEAD and not dirty at the start: the file is new. One that was there empty is not.
+      files.set(abs, { root, original, absent: atStart === undefined && shown === null })
     }
   }
   const changes: ModelChange[] = []

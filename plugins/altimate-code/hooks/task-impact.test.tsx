@@ -1449,3 +1449,11 @@ test('a new model with a CTE has no column count in its line', async ($, on) => 
   })
   expect(logs).toContain('◆ New model with_cte · nothing downstream yet')
 })
+
+test('a model with a star in its select has no column count', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/starred.sql`, content: 'select t.*, 1 as extra from {{ ref("int_orders") }} t\n' })
+  })
+  expect(logs).toContain('◆ New model starred · nothing downstream yet')
+})
