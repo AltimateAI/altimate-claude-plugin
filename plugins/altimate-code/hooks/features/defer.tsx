@@ -441,13 +441,16 @@ export async function deferShowArgs($: EngineInterface, root: string, args: stri
   const state = await ensure($, false).catch(() => null)
   if (!state?.projectDir || state.projectDir.replace(/[\\/]+$/, '') !== root.replace(/[\\/]+$/, '')) return { args, note: null }
   const options = effective(state)
-  const has = (names: string[]) => args.some(word => names.some(name => word === name || word.startsWith(`${name}=`)))
+  // A word that is the value of an option (inline SQL starting with "--target=prod") is not a flag.
+  const valued = new Set(['--inline', '--select', '-s', '-m', '--models', '--exclude', '--selector', '--vars', '--args', '--limit', '-q'])
+  const flagWords = args.filter((word, at) => !(at > 0 && valued.has(args[at - 1]!)))
+  const has = (names: string[]) => flagWords.some(word => names.some(name => word === name || word.startsWith(`${name}=`)))
   // A replay that keeps a target of its own runs somewhere the notice would not name.
-  const ownTarget = has(['--target', '-t']) || args.some(word => /^-t.+/.test(word))
+  const ownTarget = has(['--target', '-t']) || flagWords.some(word => /^-t.+/.test(word))
   const flags = deferFlags('show', options, { hasDefer: has(['--defer', '--no-defer']), hasState: has(['--state']), hasTarget: ownTarget, hasFavor: has(['--favor-state', '--no-favor-state']) })
-  // Only a replay that really gets the defer flags is announced: one with its own --no-defer or --state reads elsewhere.
-  if (!ownTarget && flags.includes('--defer')) await announceOn($, state)
   if (flags.length === 0 || has(['--project-dir'])) return { args, note: null }
+  // Only a replay that really gets the defer flags is announced: one with its own --no-defer, --state or --project-dir reads elsewhere.
+  if (!ownTarget && flags.includes('--defer')) await announceOn($, state)
   const parts: string[] = []
   if (flags.includes('--defer') && options.stateDir) parts.push(`defer to ${deferEnvName(state.stateEnv, options.stateDir)}`)
   if (flags.includes('--target') && options.target) parts.push(`target ${options.target}`)
