@@ -330,10 +330,7 @@ export function statusText(state: DeferState | null): string | null {
 }
 
 /** The line shown once, the first time defer is on in a session. */
-export const DEFER_ON_NOTICE = (env: string, target = 'dev', favor = false) =>
-  favor
-    ? `Defer is on: models outside your selection are read from ${env}, even ones built in ${target}. /defer off to stop.`
-    : `Defer is on: models you haven't built in ${target} are read from ${env}. /defer off to stop.`
+export const DEFER_ON_NOTICE = (env: string, target = 'dev') => `Defer is on: models outside your selection are read from ${env} when ${target} lacks them (always, with --favor-state). /defer off to stop.`
 
 /** What a dbt command's added flags do: "--defer --state prod-state (reads unbuilt models from prod)". */
 export function explainAdded(text: string, env: string): string {
@@ -421,17 +418,11 @@ async function publish($: EngineInterface, state: DeferState, announce = true) {
   if (announce) await announceOn($, state)
 }
 
-/** Whether a command favors the state: its own flag decides, else the session's setting. */
-function favorOf(words: string, fallback: boolean): boolean {
-  const last = [...words.matchAll(/(?:^|[\s'"])--(no-)?favor-state(?=$|[\s'"=])/g)].pop()
-  return last ? !last[1] : fallback
-}
-
 /** Tells the person once per session, when defer is on for the state they will work with. */
-async function announceOn($: EngineInterface, state: DeferState, favor = !!state.favorState) {
+async function announceOn($: EngineInterface, state: DeferState) {
   if (!announced && (state.override ?? state.enabled) && state.stateDir) {
     announced = true
-    await Promise.resolve($.ui.toast(DEFER_ON_NOTICE(envOf(state), targetOf(state).name ?? undefined, favor), { timeoutMs: 10000 })).catch(() => {})
+    await Promise.resolve($.ui.toast(DEFER_ON_NOTICE(envOf(state), targetOf(state).name ?? undefined), { timeoutMs: 10000 })).catch(() => {})
   }
 }
 
@@ -456,7 +447,7 @@ export async function deferShowArgs($: EngineInterface, root: string, args: stri
   const flags = deferFlags('show', options, { hasDefer: has(['--defer', '--no-defer']), hasState: has(['--state']), hasTarget: ownTarget, hasFavor: has(['--favor-state', '--no-favor-state']) })
   if (flags.length === 0 || has(['--project-dir'])) return { args, note: null }
   // Only a replay that really gets the defer flags is announced: one with its own --no-defer, --state or --project-dir reads elsewhere.
-  if (!ownTarget && flags.includes('--defer')) await announceOn($, state, favorOf(args.join(' '), !!state.favorState))
+  if (!ownTarget && flags.includes('--defer')) await announceOn($, state)
   const parts: string[] = []
   if (flags.includes('--defer') && options.stateDir) parts.push(`defer to ${deferEnvName(state.stateEnv, options.stateDir)}`)
   if (flags.includes('--target') && options.target) parts.push(`target ${options.target}`)
@@ -617,7 +608,7 @@ export async function bashRewrite($: EngineInterface, e: BashCall): Promise<stri
   if (!(await runsHere($, e.command, root, state.projectDir))) return null
   const { command, added } = rewriteDefer(e.command, effective(state), state.projectDir)
   // A command with a target of its own (as the parser reads it, however it is spelled; a word it cannot read may be one) runs somewhere the notice would not name: the next one announces.
-  if (!parseDbtCommand(e.command).some(one => one.target !== null || one.dynamic) && !/\bDBT_TARGET=/.test(e.command) && added.some(part => part.includes('--defer'))) await announceOn($, state, favorOf(command, !!state.favorState))
+  if (!parseDbtCommand(e.command).some(one => one.target !== null || one.dynamic) && !/\bDBT_TARGET=/.test(e.command) && added.some(part => part.includes('--defer'))) await announceOn($, state)
   if (command === e.command) return null
   // Kept for the call's after phase, which tells Claude what ran (a refused call lets go in bashDropped); at most a few are held.
   if (addedTo.size >= 20) addedTo.delete(addedTo.keys().next().value!)

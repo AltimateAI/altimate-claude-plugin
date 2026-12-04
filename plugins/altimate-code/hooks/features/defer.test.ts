@@ -255,9 +255,8 @@ test('the flags a command got are explained, defer by what it reads from', () =>
   expect(explainAdded('--defer --state prod-state; --target prod', 'prod')).toBe('--defer --state prod-state (reads unbuilt models from prod); --target prod')
   expect(explainAdded('--target prod', 'prod')).toBe('--target prod')
   expect(explainAdded("--defer --state '/my state/o'\\''k' --favor-state; --target prod", 'prod')).toBe("--defer --state '/my state/o'\\''k' --favor-state (reads unselected models from prod, even if built locally); --target prod")
-  expect(DEFER_ON_NOTICE('prod')).toBe("Defer is on: models you haven't built in dev are read from prod. /defer off to stop.")
-  expect(DEFER_ON_NOTICE('prod', 'staging', true)).toBe('Defer is on: models outside your selection are read from prod, even ones built in staging. /defer off to stop.')
-  expect(DEFER_ON_NOTICE('prod', 'staging')).toBe("Defer is on: models you haven't built in staging are read from prod. /defer off to stop.")
+  expect(DEFER_ON_NOTICE('prod')).toBe("Defer is on: models outside your selection are read from prod when dev lacks them (always, with --favor-state). /defer off to stop.")
+  expect(DEFER_ON_NOTICE('prod', 'staging')).toBe('Defer is on: models outside your selection are read from prod when staging lacks them (always, with --favor-state). /defer off to stop.')
 })
 
 const ROOT = '/repo'
@@ -362,7 +361,7 @@ test('the one-time notice waits for the first command to apply: /target as the f
   expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
   await run('target', 'prod')
   await run('defer', 'on')
-  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(['Defer is on: models outside your selection are read from prod, even ones built in prod. /defer off to stop.'])
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(['Defer is on: models outside your selection are read from prod when prod lacks them (always, with --favor-state). /defer off to stop.'])
 })
 
 test('a first command that answered without announcing leaves the notice to the next dbt command', async ($, on) => {
@@ -394,20 +393,6 @@ test('a first dbt command that turns defer off or names its own state does not a
   expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
   expect(toasts.filter(text => text.startsWith('Defer is on')).length).toBe(1)
-})
-
-test("the notice follows the command's own favor-state choice", async ($, on) => {
-  start($, on, DEFER)
-  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'Bash', command: 'dbt run -s child --no-favor-state' })
-  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(["Defer is on: models you haven't built in dev are read from prod. /defer off to stop."])
-})
-
-test('an explicit --favor-state in the command gives the favoring notice', async ($, on) => {
-  start($, on, { ...DEFER, favorState: false })
-  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'Bash', command: 'dbt run -s child --favor-state' })
-  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(['Defer is on: models outside your selection are read from prod, even ones built in dev. /defer off to stop.'])
 })
 
 test('with defer off in the project nothing is rewritten and /defer on says why it cannot', async ($, on) => {
@@ -645,7 +630,7 @@ test('the first time defer is on in a session, one line says what it does, once'
   await $.command.run({ command: 'defer', args: 'status', ...composer })
   await $.command.run({ command: 'defer', args: 'off', ...composer })
   await $.command.run({ command: 'defer', args: 'on', ...composer })
-  expect(toasts).toEqual(['Defer is on: models outside your selection are read from prod, even ones built in dev. /defer off to stop.'])
+  expect(toasts).toEqual(['Defer is on: models outside your selection are read from prod when dev lacks them (always, with --favor-state). /defer off to stop.'])
 })
 
 test('defer off at the start says nothing until /defer on', async ($, on) => {
