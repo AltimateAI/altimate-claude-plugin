@@ -29,6 +29,8 @@ const PART = '"[^"]+"|`[^`]+`|\\[[^\\]]+\\]|[A-Za-z_][\\w$]*'
 const TARGET = `(?:${PART})(?:\\s*\\.\\s*(?:${PART}))*`
 const KEYWORD = 'where|on|using|group|order|having|limit|union|except|intersect|left|right|full|inner|cross|outer|join|natural|window|qualify|lateral|tablesample|pivot|unpivot|offset|fetch|for|with|select|from|semi|anti|asof'
 const READ = new RegExp(`\\b(?:((?:(?:natural|left|right|full|inner|cross|outer|semi|anti|asof)\\s+)*)(join)|(from))\\s+(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'gi')
+const READ_AT = new RegExp(READ.source, 'gid')
+const LIST = new RegExp(`^\\s*,\\s*(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'id')
 const PART_ONLY = new RegExp(`(${PART})`, 'g')
 // A word before `from` that makes it part of an expression, not a table: extract(year from d), trim(both from s), x is distinct from y.
 const EXPRESSION_FROM = new Set(['extract', 'substring', 'trim', 'overlay', 'position'])
@@ -38,6 +40,11 @@ const NEEDS_OPERAND = /(?:[-+*/%|=<>!,(&^~:]|\b(?:and|or|not|is|in|like|ilike|be
 const unquote = (part: string) => part.replace(/^["`[]|["`\]]$/g, '').replace(//g, '(').replace(//g, ')')
 const partsOf = (target: string) => [...target.matchAll(PART_ONLY)].map(one => unquote(one[1]!))
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
+
+/** The SQL with its comments blanked and everything else as written, so a select item never carries a comment. */
+function uncommented(sql: string): string {
+  return sql.replace(/'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\//g, m => (m[0] === '-' || m[0] === '/' ? m.replace(/[^\n]/g, ' ') : m))
+}
 
 /** The depth of nesting (parentheses) at each position of blanked SQL. */
 function depths(bare: string): Int32Array {
@@ -65,7 +72,7 @@ function enclosingFunction(bare: string, index: number): string {
   return ''
 }
 
-export type Parsed = { ctes: { name: string; body: string }[]; final: string }
+export type Parsed = { ctes: { name: string; body: string; names?: string[] }[]; final: string }
 
 /** The statement as its WITH blocks and its final select; null when the WITH clause cannot be read to its end. */
 export function parseStatement(sql: string): Parsed | null {
@@ -74,7 +81,7 @@ export function parseStatement(sql: string): Parsed | null {
   if (!head) return { ctes: [], final: sql.trim().replace(/;\s*$/, '') }
   const ctes: Parsed['ctes'] = []
   let at = head[0].length
-  const open = new RegExp(`^\\s*(${PART})\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'i')
+  const open = new RegExp(`^\\s*(${PART})\\s*(?:\\(([^)]*)\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'i')
   for (;;) {
     const m = open.exec(bare.slice(at))
     if (!m) return null
@@ -85,7 +92,8 @@ export function parseStatement(sql: string): Parsed | null {
       else if (bare[i] === ')') depth--
     }
     if (depth > 0) return null
-    ctes.push({ name: unquote(m[1]!), body: sql.slice(at + m[0].length, i - 1).trim() })
+    const names = m[2] === undefined ? undefined : m[2].split(',').map(one => unquote(one.trim()))
+    ctes.push({ name: unquote(m[1]!), body: sql.slice(at + m[0].length, i - 1).trim(), ...(names ? { names } : {}) })
     at = i
     const comma = /^\s*,/.exec(bare.slice(at))
     if (!comma) break
@@ -125,19 +133,35 @@ function itemOf(text: string): Item {
 }
 
 /** What a block's SQL reads, how it joins and groups, and its select list (null when it has none to read). */
-export function analyse(sql: string): Analysis {
-  const bare = blanked(sql)
+export function analyse(source: string): Analysis {
+  const sql = uncommented(source)
+  const names = blanked(sql)
+  // What the keywords are looked for in: a quoted name keeps its length but none of its words.
+  const bare = names.replace(/"[^"]*"|`[^`]*`/g, m => `${m[0]}${'_'.repeat(m.length - 2)}${m[m.length - 1]}`)
   const depth = depths(bare)
   const reads: Read[] = []
-  for (const m of bare.matchAll(READ)) {
+  const nested = new Set<string>()
+  for (const m of bare.matchAll(/\bwith\b/gi)) for (const cte of parseStatement(sql.slice(m.index!))?.ctes ?? []) nested.add(cte.name.toLowerCase())
+  for (const m of bare.matchAll(READ_AT)) {
     const index = m.index!
     const before = /([A-Za-z_]\w*)\s*$/.exec(bare.slice(0, index))?.[1]?.toLowerCase()
     if (m[3] && (EXPRESSION_FROM.has(enclosingFunction(bare, index)) || before === 'distinct')) continue
     const mods = flat((m[1] ?? '').replace(/\b(?:natural|semi|anti|asof)\b\s*/gi, '')).toUpperCase()
-    reads.push({ parts: partsOf(m[4]!), alias: m[5] ? unquote(m[5]) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]! })
+    const text = (group: number) => names.slice(m.indices![group]![0], m.indices![group]![1])
+    reads.push({ parts: partsOf(text(4)), alias: m[5] ? unquote(text(5)) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]! })
+    // `from a, b c`: the relations after the first comma are reads of the same block.
+    if (m[3]) {
+      let at = index + m[0].length
+      for (let next = LIST.exec(bare.slice(at)); next; next = LIST.exec(bare.slice(at))) {
+        const part = (group: number) => names.slice(at + next.indices![group]![0], at + next.indices![group]![1])
+        reads.push({ parts: partsOf(part(1)), alias: next[2] ? unquote(part(2)) : null, join: null, depth: depth[index]! })
+        at += next[0].length
+      }
+    }
   }
   const set = topLevel(bare, depth, /\b(?:union|intersect|except)\b/i)
-  const derived = topLevel(bare, depth, /\b(?:from|join)\s*\(/i) !== null
+  // A WITH inside the block has names of its own: the block's columns are not followed, and those names are not tables.
+  const derived = topLevel(bare, depth, /\b(?:from|join)\s*\(/i) !== null || nested.size > 0
   const group = topLevel(bare, depth, /\bgroup\s+by\b/i)
   let groupText: string | null = null
   if (group) {
@@ -163,7 +187,9 @@ export function analyse(sql: string): Analysis {
     items = pieces.map(piece => piece.replace(/;\s*$/, '')).filter(piece => piece.trim()).map(itemOf)
     if (items.length === 0) items = null
   }
-  return { reads, group: groupText, items, derived, sets: set !== null }
+  // `union by name` matches columns by name, not by place: the first select does not say what the result has.
+  if (/\b(?:union|intersect|except)\s+(?:all\s+|distinct\s+)?by\s+name\b/i.test(bare)) items = null
+  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.has(read.parts[0]!.toLowerCase()))), group: groupText, items, derived, sets: set !== null }
 }
 
 /** A table written in the SQL, for the pane: the manifest's name for it, else as written. */
@@ -178,19 +204,24 @@ type Known = { cte: Map<string, Column[] | null> }
 export async function buildGraph(sql: string, model: string, nodeId: string | undefined, catalog: Catalog): Promise<SqlGraphView | null> {
   const parsed = parseStatement(sql)
   if (!parsed) return null
+  // Two blocks whose names differ only in case (quoted names) cannot be told apart here: nothing is shown rather than a wrong graph.
+  if (new Set(parsed.ctes.map(cte => cte.name.toLowerCase())).size !== parsed.ctes.length) return null
   const memo = new Map<string, Promise<Column[] | null>>()
+  // The tables being read right now: one that reads itself (an incremental model's `this`) or loops back has no columns to wait for.
+  const active = new Set<string>()
 
   // The columns a table has, from its own compiled SQL: only those of a select list with no unknown part.
   const tableColumns = (node: ManifestNode | null, depth: number): Promise<Column[] | null> => {
-    if (!node?.unique_id || depth > 3) return Promise.resolve(null)
+    if (!node?.unique_id || depth > 3 || active.has(node.unique_id) || node.unique_id === nodeId) return Promise.resolve(null)
     const cached = memo.get(node.unique_id)
     if (cached) return cached
+    active.add(node.unique_id)
     const work = (async () => {
       if (node.resource_type !== 'model' && node.resource_type !== 'snapshot') return null
       const text = await catalog.compiled(node)
       const inner = text ? parseStatement(text) : null
       return inner ? (await walk(inner, depth + 1)).final : null
-    })()
+    })().finally(() => active.delete(node.unique_id!))
     memo.set(node.unique_id, work)
     return work
   }
@@ -227,7 +258,9 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
     const blocks: { name: string; body: string; analysis: Analysis; columns: Column[] | null }[] = []
     for (const cte of statement.ctes) {
       const analysis = analyse(cte.body)
-      const columns = await columnsOf(analysis)
+      let columns = await columnsOf(analysis)
+      // `with a (x, y) as (...)` renames the columns it lists; when the select list does not match them, none are shown.
+      if (cte.names) columns = columns && columns.length === cte.names.length ? columns.map((column, i) => ({ name: cte.names![i]!, expression: column.expression ?? column.name })) : null
       known.cte.set(cte.name.toLowerCase(), columns)
       blocks.push({ name: cte.name, body: cte.body, analysis, columns })
     }

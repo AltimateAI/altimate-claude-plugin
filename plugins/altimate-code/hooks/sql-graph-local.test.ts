@@ -162,3 +162,32 @@ test('a recursive block sees itself, and a block never reads one defined after i
   const early = (await buildGraph('with a as (select * from b), b as (select 1 as x) select * from a', 'm', undefined, catalog))!
   expect(into(early, 'cte:a')).toEqual(['rel:b'])
 })
+
+test('a comment inside a select list or a quoted name with SQL words in it never changes what is read or counted', () => {
+  expect(analyse('select * /* note */ from a').items).toEqual([{ star: '', modified: false, name: '*', expression: null }])
+  expect(analyse('select 1 as x -- from phantom\n from "from phantom"').reads.map(read => read.parts)).toEqual([['from phantom']])
+  expect(analyse('select "a, b" as c from t').items!.map(item => item.name)).toEqual(['c'])
+})
+
+test('every relation of a comma list is read, and a name a nested WITH defines is not a table', () => {
+  expect(analyse('select 1 from a x, b, c as z').reads.map(read => [read.parts.join('.'), read.alias, read.join])).toEqual([['a', 'x', null], ['b', null, null], ['c', 'z', null]])
+  const nested = analyse('select * from (with inner_one as (select 1 as a) select a from inner_one) s')
+  expect(nested.reads.map(read => read.parts.join('.'))).not.toContain('inner_one')
+  expect(nested.derived).toBe(true)
+})
+
+test('a CTE column list names the columns; one that does not match the select list shows none; a union by name shows none', async () => {
+  const listed = (await buildGraph('with a (x, y) as (select 1, 2) select * from a', 'm', undefined, catalog))!
+  expect(listed.nodes.find(node => node.id === 'cte:a')!.columns.map(column => column.name)).toEqual(['x', 'y'])
+  const wrong = (await buildGraph('with a (x) as (select 1, 2) select * from a', 'm', undefined, catalog))!
+  expect(wrong.nodes.find(node => node.id === 'cte:a')!.columns).toEqual([])
+  expect(analyse('select a from t union all by name select b from u').items).toBeNull()
+})
+
+test('blocks that differ only in case are not guessed at, and a model that reads itself still gets its graph', async () => {
+  expect(await buildGraph('with "A" as (select 1), "a" as (select 2) select * from "A"', 'm', undefined, catalog)).toBeNull()
+  const itself = table('incr')
+  const loop: Catalog = { find: parts => (parts[parts.length - 1] === 'incr' ? itself : null), compiled: async () => 'select * from "db"."main"."incr"' }
+  const graph = (await buildGraph('select id from "db"."main"."incr"', 'incr', 'model.shop.incr', loop))!
+  expect(graph.nodes.map(node => node.id).sort()).toEqual(['final', 'rel:model.shop.incr'])
+})

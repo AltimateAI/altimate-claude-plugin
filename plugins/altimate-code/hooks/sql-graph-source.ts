@@ -73,6 +73,33 @@ function modelNode(loaded: Loaded, model: string, pkg: string | null, file: stri
   return pool.find(node => node.original_file_path && at.endsWith(`/${node.original_file_path}`)) ?? null
 }
 
+/** When the project's own inputs to a compile last changed: its settings and its macros (their files, as far as the first 300 entries go). */
+async function inputsChanged($: EngineInterface, root: string): Promise<number> {
+  let newest = (await $.fs.stat(`${root}/dbt_project.yml`).catch(() => null))?.mtimeMs ?? 0
+  let budget = 300
+  const queue = [`${root}/macros`]
+  while (queue.length > 0 && budget > 0) {
+    const dir = queue.shift()!
+    for (const entry of await $.fs.list(dir).catch(() => [])) {
+      if (--budget < 0) break
+      const path = `${dir}/${entry.name}`
+      if (entry.kind === 'dir') queue.push(path)
+      else newest = Math.max(newest, (await $.fs.stat(path).catch(() => null))?.mtimeMs ?? 0)
+    }
+  }
+  return newest
+}
+
+/** The manifest the project writes: the folder its dbt_project.yml names as target-path, else the usual one. */
+async function manifestOf($: EngineInterface, root: string): Promise<string> {
+  const declared = /^target-path:\s*['"]?([^'"#\n]+?)['"]?\s*(?:#.*)?$/m.exec(String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')))?.[1]?.trim()
+  if (declared) {
+    const custom = normalize(declared.startsWith('/') ? declared : `${root}/${declared}`) + '/manifest.json'
+    if (await $.fs.exists(custom).catch(() => false)) return custom
+  }
+  return manifestFile($, root)
+}
+
 /** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or the model file is newer. */
 async function compiledOf($: EngineInterface, loaded: Loaded, root: string, node: RawNode): Promise<string | null> {
   const relative = node.original_file_path
@@ -82,11 +109,12 @@ async function compiledOf($: EngineInterface, loaded: Loaded, root: string, node
   const stat = await $.fs.stat(file).catch(() => null)
   if (stat && stat.kind === 'file') {
     if (source && source.mtimeMs > stat.mtimeMs) return null
+    if ((await inputsChanged($, root)) > stat.mtimeMs) return null
     return String(await $.fs.read(file).catch(() => '')) || null
   }
   const code = node.compiled_code ?? node.compiled_sql
   if (typeof code !== 'string' || !code.trim()) return null
-  return source && source.mtimeMs > loaded.mtimeMs ? null : code
+  return (source && source.mtimeMs > loaded.mtimeMs) || (await inputsChanged($, root)) > loaded.mtimeMs ? null : code
 }
 
 function catalogOf($: EngineInterface, loaded: Loaded, root: string): Catalog {
@@ -109,7 +137,7 @@ export async function localGraph($: EngineInterface, model: string, file: string
   let sawModel = false
   for (const root of folders) {
     const pkg = await projectName($, root)
-    const manifest = await manifestFile($, root)
+    const manifest = await manifestOf($, root)
     for (let attempt = 0; attempt < 2; attempt++) {
       const loaded = await load($, manifest)
       const node = loaded ? modelNode(loaded, model, pkg, file) : null
