@@ -334,7 +334,7 @@ export const DEFER_ON_NOTICE = (env: string, target = 'dev') => `Defer is on: mo
 
 /** What a dbt command's added flags do: "--defer --state prod-state (reads unbuilt models from prod)". */
 export function explainAdded(text: string, env: string): string {
-  return text.replace(/--defer --state (?:'[^']*'|"[^"]*"|[^\s;]+)(?: --favor-state)?/g, flags => `${flags} (reads unbuilt models from ${env})`)
+  return text.replace(/--defer --state (?:'[^']*'|"[^"]*"|\\.|[^\s;'"\\])+(?: --favor-state)?/g, flags => `${flags} (reads unbuilt models from ${env})`)
 }
 
 /** The environment name recorded in the state folder: the manifest's metadata (env, then target); null when it says none. */
@@ -593,7 +593,8 @@ async function resetTarget($: EngineInterface) {
 export async function bashRewrite($: EngineInterface, e: BashCall): Promise<string | null> {
   // Most commands name no dbt: they never cost the settings read.
   if (!/\bdbt\b/.test(e.command) || parseDbtCommand(e.command).length === 0) return null
-  const state = await ensure($)
+  // A command with a target of its own runs somewhere the notice would not name: the next one announces.
+  const state = await ensure($, !/(?:^|\s)(?:--target|-t)(?:[\s=]|$)|\bDBT_TARGET=/.test(e.command))
   if (!state.projectDir) return null
   // The folder the session's shell is in now: an earlier `cd` in the session moves it, which the project root does not.
   const root = (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null))

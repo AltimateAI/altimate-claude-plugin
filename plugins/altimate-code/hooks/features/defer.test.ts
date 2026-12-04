@@ -254,6 +254,7 @@ test('the flags a command got are explained, defer by what it reads from', () =>
   expect(explainAdded('--defer --state prod-state --favor-state', 'prod')).toBe('--defer --state prod-state --favor-state (reads unbuilt models from prod)')
   expect(explainAdded('--defer --state prod-state; --target prod', 'prod')).toBe('--defer --state prod-state (reads unbuilt models from prod); --target prod')
   expect(explainAdded('--target prod', 'prod')).toBe('--target prod')
+  expect(explainAdded("--defer --state '/my state/o'\\''k' --favor-state; --target prod", 'prod')).toBe("--defer --state '/my state/o'\\''k' --favor-state (reads unbuilt models from prod); --target prod")
   expect(DEFER_ON_NOTICE('prod')).toBe("Defer is on: models you haven't built in dev are read from prod. /defer off to stop.")
   expect(DEFER_ON_NOTICE('prod', 'staging')).toBe("Defer is on: models you haven't built in staging are read from prod. /defer off to stop.")
 })
@@ -367,6 +368,15 @@ test('a first command that answered without announcing leaves the notice to the 
   start($, on, DEFER)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'target', args: 'nope', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  expect(toasts.filter(text => text.startsWith('Defer is on')).length).toBe(1)
+})
+
+test('a first dbt command with a target of its own does not announce the session target', async ($, on) => {
+  start($, on, DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run --target qa' })
   expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
   expect(toasts.filter(text => text.startsWith('Defer is on')).length).toBe(1)
