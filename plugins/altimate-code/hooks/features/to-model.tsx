@@ -447,6 +447,8 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const failed = verdict.failed || (!(verdict.mapped && verdict.passed) && !!result.isError)
   // A command that leaves models out can fail the model, but its success proves nothing about it.
   if (!failed && excluded) return
+  // A failure of a whole-project command is this model's only when the output names it.
+  if (failed && !runs.some(one => names(one)) && !output.includes(view.name)) return
   if (failed) {
     await update($, stateAtom, prev => (prev ? { ...prev, phase: 'failed', error: errorLine(output) } : prev))
     return

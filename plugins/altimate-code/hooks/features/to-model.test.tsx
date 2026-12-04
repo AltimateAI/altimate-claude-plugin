@@ -658,3 +658,23 @@ test('the scratch reminder holds for a folder-relative file beside the project f
   expect(await ui.find({ type: 'Text', text: /transform\/q\.sql is still at the project root/ })).toBeDefined()
   await ui.unmount()
 })
+
+test('a whole-project build that fails in another model leaves Created as it is; one whose output names this model turns it to the error', async ($, on) => {
+  const state = { out: { stdout: COMPILED } as { stdout: string; isError?: boolean } }
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  Object.assign(state.out, { stdout: FAILED.replace(/order_totals/g, 'customers'), isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /✓ Created/ })).toBeDefined()
+  await ui.unmount()
+  Object.assign(state.out, { stdout: FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  await clock.settle()
+  const failed = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await failed.find({ key: 'to-model-explain' })).toBeDefined()
+  await failed.unmount()
+})
