@@ -305,6 +305,34 @@ function commentSuffix(chars: readonly string[], open: string): number {
   return 0
 }
 
+/** Each line's graphemes with a quote or dash inside a block comment (which may span lines) replaced by a letter, so only real strings and `--` comments are read as such. Same lengths as the lines. */
+function maskBlockComments(lines: readonly string[]): string[][] {
+  let q = ''
+  let block = false
+  return lines.map((line) => {
+    const chars = graphemes(line)
+    let lineComment = false
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i]
+      if (block) {
+        if (ch === '*' && chars[i + 1] === '/') {
+          block = false
+          i++
+        } else if (isQuote(ch) || ch === '-') chars[i] = 'x'
+      } else if (lineComment) continue
+      else if (q) {
+        if (ch === q) q = ''
+      } else if (isQuote(ch)) q = ch
+      else if (ch === '-' && chars[i + 1] === '-') lineComment = true
+      else if (ch === '/' && chars[i + 1] === '*') {
+        block = true
+        i++
+      }
+    }
+    return chars
+  })
+}
+
 /** The SQL as rows that fit `columns` terminal cells: a line number on the first row of each line, a blank gutter on its continuations, which hang two columns under the line's own indent and break after a space, comma or operator outside a quoted string. A word or string longer than the row is cut where the row ends, with nothing dropped. */
 export function wrapSql(source: string, startLine: number, columns: number): { rows: SqlRow[]; wrapped: boolean } {
   const lines = source.split('\n')
@@ -314,14 +342,18 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
   let wrapped = false
   // A quoted string can run over several source lines: its state travels with them.
   let quote = ''
+  const masked = maskBlockComments(lines)
   lines.forEach((line, index) => {
     const no = String(startLine + index).padStart(digits)
     const indent = line.match(/^\s*/)![0].length
     const hang = Math.min(indent + 2, Math.floor(room / 2))
     let rest = graphemes(line)
-    let commentLen = commentSuffix(rest, quote)
+    // What `rest` is, as the quote scans read it: the same graphemes, minus the quotes of a block comment.
+    let offset = 0
+    const lex = () => masked[index].slice(offset, offset + rest.length)
+    let commentLen = commentSuffix(lex(), quote)
     // The spaces at the end of a line are dropped, except inside a string that goes on over the next line.
-    if (!scanQuote(rest, quote, commentLen)) {
+    if (!scanQuote(lex(), quote, commentLen)) {
       const before = rest.length
       while (rest.length && /\s/.test(rest[rest.length - 1])) rest.pop()
       if (commentLen) commentLen -= before - rest.length
@@ -332,7 +364,7 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
       const pad = first ? '' : ' '.repeat(hang)
       const label = first ? no : ' '.repeat(digits)
       if (widthOf(rest) <= width) {
-        quote = scanQuote(rest, quote, commentLen)
+        quote = scanQuote(lex(), quote, commentLen)
         rows.push({ no: label, text: pad + rest.join('') })
         break
       }
@@ -347,17 +379,19 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
         end++
       }
       end = Math.max(end, 1)
+      const lx = lex()
       let q = quote
       let cut = -1
       let cutQuote = ''
       for (let i = 0; i <= end && i < rest.length; i++) {
         const ch = rest[i]
+        const lc = lx[i]
         const inComment = rest.length - i <= commentLen
         // The first grapheme past the row only counts when it is a space: the row then ends exactly at its edge.
         if (i === end && ch !== ' ') break
         if (q && !inComment) {
-          if (ch === q) q = ''
-        } else if (!q && !inComment && isQuote(ch)) q = ch
+          if (lc === q) q = ''
+        } else if (!q && !inComment && isQuote(lc)) q = lc
         else if (!q && i + 1 < rest.length && /[ ,(=<>+\-*/|]/.test(ch) && rest.slice(0, i + 1).join('').trim() !== '' && !(ch === ' ' && rest[i + 1] === ' ')) {
           cut = i + 1
           cutQuote = q
@@ -366,7 +400,11 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
       if (cut > 0) {
         rows.push({ no: label, text: pad + rest.slice(0, cut).join('').replace(/\s+$/, '') })
         rest = rest.slice(cut)
-        while (rest.length && rest[0] === ' ') rest.shift()
+        offset += cut
+        while (rest.length && rest[0] === ' ') {
+          rest.shift()
+          offset++
+        }
         quote = cutQuote
       } else {
         // A word that would be cut only because of the indent in front of it moves left instead.
@@ -374,13 +412,13 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
         while (rest[lead] === ' ') lead++
         // The word runs to the next place a row may end: a space, comma, parenthesis or operator.
         let token = lead
-        if (token < rest.length && isQuote(rest[token])) {
+        if (token < rest.length && isQuote(lx[token])) {
           // A quoted string is one word, up to its closing quote.
-          const open = rest[token++]
+          const open = lx[token++]
           while (token < rest.length) {
-            if (rest[token++] !== open) continue
+            if (lx[token++] !== open) continue
             // A doubled quote is a quote inside the string, not its end.
-            if (rest[token] !== open) break
+            if (lx[token] !== open) break
             token++
           }
         } else {
@@ -392,10 +430,12 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
         const tokenWidth = widthOf(rest.slice(lead, token)) - (rest[token - 1] === ' ' ? 1 : 0)
         if (!quote && lead > 0 && tokenWidth <= width && lead + tokenWidth > width) {
           rest = rest.slice(lead + tokenWidth - width)
+          offset += lead + tokenWidth - width
           continue
         }
         rows.push({ no: label, text: pad + rest.slice(0, end).join('') })
         rest = rest.slice(end)
+        offset += end
         quote = q
       }
       first = false

@@ -281,3 +281,11 @@ test('wrapSql moves a quoted string whole left of its indent, and a backtick nam
 test('wrapSql treats a doubled quote as part of the string when it moves a literal left of its indent', () => {
   expect(wrapSql(`${' '.repeat(12)}'it''s paid' as status`, 1, 24).rows[0].text.trim()).toBe("'it''s paid'")
 })
+
+test('wrapSql ignores a quote or dashes inside a block comment, on one line or across lines', () => {
+  const one = wrapSql("select /* don't count refunds */ amount, customer_id, order_id from orders", 1, 35).rows
+  expect(one.map((row) => row.text.trim()).join(' ')).toContain('from orders')
+  expect(one.some((row) => /\bor$/.test(row.text.trim()) || row.text.trim() === 'ders')).toBe(false)
+  const multi = wrapSql("/* it's -- a note\n   still a note */ select amount_total, customer_id from orders_enriched", 1, 30).rows
+  expect(multi.map((row) => row.text.trim()).join(' ')).toContain('orders_enriched')
+})
