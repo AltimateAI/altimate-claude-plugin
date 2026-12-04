@@ -903,8 +903,8 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false)
     (graph.children[one] ?? []).map(child => graph.nodes[child]).filter((node): node is GraphNode => !!node && !isTest(node, node.id))
   const direct = kids(id)
   if (direct.length === 0) return [[{ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true }, { text: ' nothing reads this model', dim: true }]]
-  // Children that lead somewhere first: their reach is what a change risks.
-  const ranked = [...direct].sort((a, b) => kids(b.id).length - kids(a.id).length || a.name.localeCompare(b.name))
+  // Drawn in the order the links were found, the order d walks them.
+  const ranked = direct
   const shown = expanded ? ranked : ranked.slice(0, ranked.length > 4 ? 3 : 4)
   const width = Math.max(...shown.map(node => label(node).length))
   const indent = ' '.repeat(focus.name.length + 2)

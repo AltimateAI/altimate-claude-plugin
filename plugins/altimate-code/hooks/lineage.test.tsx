@@ -3439,3 +3439,24 @@ test('a refresh that removes a sibling a walk was cycling to drops it from the c
   expect(await ui.find({ key: 'lineage-down' })).toBeUndefined()
   await ui.unmount()
 })
+
+test('a refresh after the model a walk began on is gone leaves no way back', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
+  await press('lineage-up')
+  await press('lineage-up')
+  expect(await ui.find({ key: 'lineage-back' })).toBeDefined()
+  delete sqlFiles['models/customers.sql']
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the fold button carries ], a key the host accepts', async ($, on) => {
+  const sqlFiles: Record<string, string> = { 'models/fct_orders.sql': 'select 1' }
+  for (let i = 1; i <= 7; i++) sqlFiles[`models/rpt_${i}.sql`] = "select * from {{ ref('fct_orders') }}"
+  const terminal = await walkPane($, on, 'terminal', sqlFiles, 'fct_orders')
+  await terminal.press('lineage-view')
+  expect((await terminal.ui.find({ key: 'lineage-fold-down' }))?.props?.hotkey).toBe(']')
+  await terminal.ui.unmount()
+})

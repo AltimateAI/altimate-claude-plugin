@@ -714,7 +714,8 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
     await update($, walkAtom, prev => {
       if (superseded() || !prev) return prev
       const siblings = walkTargets(graph!, prev.anchor, prev.dir)
-      return siblings.some(sibling => sibling.id === prev.model) ? { ...prev, siblings } : null
+      // A walk whose origin is gone has no way back: it ends too.
+      return siblings.some(sibling => sibling.id === prev.model) && (prev.origin === id || !!graph!.nodes[prev.origin]) ? { ...prev, siblings } : null
     })
   }
   if (isNew) {
@@ -909,7 +910,7 @@ async function reloadIfRewritten($: EngineInterface, focus: LineageFocus): Promi
   const session = followSession
   reloadSession = session
   try {
-    return await followOnce($, { model: focus.model, refresh: true, reload: true })
+    return await followOnce($, { model: focus.model, refresh: true, reload: true, walk: true })
   } finally {
     if (reloadSession === session) reloadSession = null
   }
@@ -2415,7 +2416,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           {walkHint('up') && <Button key="lineage-up" plain hotkey="u" label={walkHint('up')!} onPress={() => walkTo('up')} />}
           {walkHint('down') && <Button key="lineage-down" plain hotkey="d" label={walkHint('down')!} onPress={() => walkTo('down')} />}
           {backTo && <Button key="lineage-back" plain hotkey="b" label={`back to ${backTo.name}`} onPress={goBack} />}
-          {/* U and D fold a side's long list; the graph and folders draw everything, so there is nothing to fold there. */}
+          {/* [ and ] fold a side's long list (a hotkey is a lowercase letter, a digit or a punctuation mark, so not U and D); the graph and folders draw everything, so there is nothing to fold there. */}
           {foldable('up') && <Button key="lineage-fold-up" plain hotkey="[" label={expanded.up ? 'fold upstream' : 'all upstream'} onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
           {foldable('down') && <Button key="lineage-fold-down" plain hotkey="]" label={expanded.down ? 'fold downstream' : 'all downstream'} onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
           {(columnNames.length > 1 || (columnNames.length === 1 && column !== columnNames[0])) && <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />}
