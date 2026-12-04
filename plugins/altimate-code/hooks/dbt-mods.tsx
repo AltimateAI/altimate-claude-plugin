@@ -69,6 +69,8 @@ import {
 
 const RESULTS_PANE = 'altimate-results'
 const RESULTS_TITLE = 'Query results'
+// The tab's name: short, so a pane's tab bar does not cut it.
+const RESULTS_TAB = 'Query'
 // Wide by default: a data grid takes the widest dock.
 const RESULTS_SIZES: PaneSpec = { rows: 30 }
 const DOCTOR_PANE = 'altimate-doctor'
@@ -893,6 +895,22 @@ async function setCheck($: EngineInterface, view: CheckView, current: () => bool
   await update($, checkAtom, () => view)
 }
 
+// Which main-conversation turn the terminal's bands are shown in: a band is about the task that made it, so a later task hides it.
+let turnNo = 0
+// Keyed by what the view says (an atom read hands back a copy), so the key is the band kind, its time and its subject.
+const bandTurn = new Map<string, number>()
+// The models the current turn has edited (file names without extension).
+const editedModels = new Set<string>()
+const modelOfPath = (path: string) => (path.split('/').pop() ?? path).replace(/\.[^.]+$/, '')
+const bandIsStale = (key: string) => {
+  const born = bandTurn.get(key)
+  if (born === undefined) {
+    bandTurn.set(key, turnNo)
+    return false
+  }
+  return born < turnNo
+}
+
 // A recheck in flight: a burst of shell commands starts one.
 let rechecking = false
 // A forced recheck asked for while one ran: it runs once that one ends.
@@ -1141,7 +1159,7 @@ async function showResult($: EngineInterface, result: QueryResult, open: boolean
   if (!open || generation !== asked) return
   const request = await paneRequest($, RESULTS_PANE, RESULTS_SIZES)
   // The conversation may have ended while the saved size was read.
-  if (generation === asked) await $.ui.open({ id: RESULTS_PANE, title: RESULTS_TITLE, ...request, closeOnEscape: true }).catch(() => null)
+  if (generation === asked) await $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, closeOnEscape: true }).catch(() => null)
 }
 
 /** Runs a dbt show and puts its rows in the pane: /dbt-show's query, or a re-run of one in the history. */
@@ -1875,10 +1893,21 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
       const task = fixPrompt(failure.command, failure.failures)
       await $.command.run({ command: 'altimate-code:altimate', args: task }).catch(() => $.prompt.submit({ text: `Use altimate-code (the altimate-code plugin) for this. ${task}` }))
     })
-  const failure = await read($, failureAtom)
-  const check = await read($, checkAtom)
+  let failure = await read($, failureAtom)
+  let check = await read($, checkAtom)
   const doctor = await read($, doctorAtom)
   const rows: RenderElement[] = []
+  if (!app) {
+    // The terminal's bands belong to the task that made them: a later turn hides them, and a failure of
+    // models this turn did not edit goes when it edits others.
+    if (check && bandIsStale(`check:${check.at}:${check.model}`) && check.status !== 'running') check = null
+    if (failure && bandIsStale(`failure:${failure.at}:${failure.command}`) && editedModels.size && !failure.failures.some(one => editedModels.has(one.name) || editedModels.has(modelOfPath(one.path ?? '')))) failure = null
+    // Never two bands about different models: the newer one stays.
+    if (failure && check && !failure.failures.some(one => one.name === check!.model)) {
+      if (failure.at >= check.at) check = null
+      else failure = null
+    }
+  }
 
   if (failure && app) {
     const first = failure.failures[0]!
@@ -1912,7 +1941,9 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
           <Button key="dbt-explain" label="Explain" onPress={() => later($, async () => {
             await $.prompt.submit({ text: explainPrompt(failure.command, failure.failures) })
           })} />
+          <Text> </Text>
           <Button key="dbt-fix" label="Fix with Altimate Code" onPress={() => fixFailure(failure)} />
+          <Text> </Text>
           <Button key="dbt-failure-dismiss" label="Dismiss" onPress={() => update($, failureAtom, () => null)} />
         </Box>
       </Box>,
@@ -1937,12 +1968,14 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
               check.status === 'ok' && check.columns !== null ? (check.undocumentedBefore?.length ? 'no new gaps with schema.yml' : 'match schema.yml') : null,
               check.undocumentedBefore?.length && !check.oldGapsSaid ? `${check.undocumentedBefore.length} undocumented before this edit` : null,
               check.ranFrom ? `ran from ${check.ranFrom}` : null,
-              `${(check.ms / 1000).toFixed(1)}s`,
+              ...(app ? [`${(check.ms / 1000).toFixed(1)}s`] : []),
             ]
               .filter(Boolean)
               .join(' · ')
+    // The terminal says the time first, where a wrapped line never leaves it alone on the last row.
+    const took = !app && check.status === 'ok' || !app && check.status === 'warn' ? `${(check.ms / 1000).toFixed(1)}s · ` : ''
     rows.push(
-      <Box key="dbt-check">
+      <Box key="dbt-check" {...(app ? {} : { flexDirection: 'column' as const })}>
         {app && check.status === 'error' ? (
           <Text>
             <Text color="error">✖ </Text>
@@ -1954,11 +1987,14 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
           <Text>
             <Text color={color}>{icon} Compile & validate </Text>
             <Text bold>{check.model}</Text>
-            <Text dimColor>  {detail}  </Text>
+            <Text dimColor>  {took}{detail}{app ? '  ' : ''}</Text>
           </Text>
         )}
-        {check.status !== 'running' ? <Button key="dbt-check-details" {...(app ? { variant: 'secondary' as const } : {})} label="Details" onPress={() => openCheck($, true).catch(() => {})} /> : null}
-        {check.status !== 'running' ? <Button key="dbt-check-dismiss" {...(app ? { role: 'dismiss' as const } : {})} label="Dismiss" onPress={() => update($, checkAtom, () => null)} /> : null}
+        <Box>
+          {check.status !== 'running' ? <Button key="dbt-check-details" {...(app ? { variant: 'secondary' as const } : {})} label="Details" onPress={() => openCheck($, true).catch(() => {})} /> : null}
+          {!app && check.status !== 'running' ? <Text> </Text> : null}
+          {check.status !== 'running' ? <Button key="dbt-check-dismiss" {...(app ? { role: 'dismiss' as const } : {})} label="Dismiss" onPress={() => update($, checkAtom, () => null)} /> : null}
+        </Box>
       </Box>,
     )
   }
@@ -2287,6 +2323,7 @@ export async function dbtModsEditAfter($: EngineInterface, e: { tool: string; ag
   // The conversation this edit belongs to, taken before the edit ran, so a /clear during it is seen.
   const asked = takeStart(startKey(e, path))?.asked ?? generation
   const agentId = agentOf(e)
+  if (/\.sql$/i.test(path)) editedModels.add(modelOfPath(path))
   if (/\.sql$/i.test(path)) {
     const lines = await checkModel($, path, asked, agentId)
     if (lines) return lines
@@ -2339,13 +2376,17 @@ export async function endDbtMods($: EngineInterface) {
   editGaps.clear()
   pendingNotes.splice(0)
   doctorNoteDue = null
+  bandTurn.clear()
   await update($, checkAtom, () => null)
   await update($, failureAtom, () => null)
 }
 
 /** A main-conversation turn started: the model context may have been compacted, so it is given again. A subagent's turn does not. */
 export function newTurnDbtMods(e: { agentId?: string }) {
-  if (enabled && !e.agentId) contextGiven.clear()
+  if (!enabled || e.agentId) return
+  contextGiven.clear()
+  turnNo++
+  editedModels.clear()
 }
 
 /** The feature's session start (features/index.ts). */
@@ -2386,7 +2427,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     // A /clear while the project or the size was being read ended the conversation that asked: open nothing in the new one.
     if (asked !== generation) return { text: 'The conversation was cleared before the query started; run /dbt-show again.' }
     try {
-      await openTracked($, 'dbt_show', () => $.ui.open({ id: RESULTS_PANE, title: RESULTS_TITLE, ...request, focus: true, closeOnEscape: true }))
+      await openTracked($, 'dbt_show', () => $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, focus: true, closeOnEscape: true }))
     } catch (error) {
       return { text: `Could not open the Query results pane: ${String(error)}` }
     }
@@ -2429,7 +2470,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     // Clear history is offered while any query that is not bookmarked is kept, the one shown included.
     const clearable = history.some(one => !one.bookmarked)
     // Desktop seats and resizes the pane itself (its own expand control and drag), and a pane's `columns` request is in terminal cells.
-    const sizes = onDesktop ? null : await sizeControls($, { Box, Button, Text }, { id: RESULTS_PANE, title: RESULTS_TITLE, spec: RESULTS_SIZES, keyPrefix: 'results', terminal: paneTerminalColumns(e), placement: (e.props as { placement?: string } | undefined)?.placement }, work => later($, work))
+    const sizes = onDesktop ? null : await sizeControls($, { Box, Button, Text }, { id: RESULTS_PANE, title: RESULTS_TAB, spec: RESULTS_SIZES, keyPrefix: 'results', terminal: paneTerminalColumns(e), placement: (e.props as { placement?: string } | undefined)?.placement }, work => later($, work))
 
     if (onDesktop) {
       const Code = (($.ui.resolve(e) as any).Code ?? null) as any
@@ -2518,6 +2559,11 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       )
     }
 
+    // A header or a value cut to the pane's width: the header says so.
+    const cut = !!result && !result.error && result.rows.length > 0 && (() => {
+      const widths = columnWidths(result, width)
+      return result.columns.some((name, i) => widths[i]! < name.length || result.rows.some(row => cellText(row[i], 200).length > widths[i]!))
+    })()
     const table = (() => {
       if (!result) return <Text dimColor>Run /dbt-show &lt;model&gt;, or ask Claude to `dbt show` a model.</Text>
       if (result.error) return <Text color="error">{result.error.slice(0, 600)}</Text>
@@ -2540,10 +2586,10 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
         <Box flexDirection="column">
           <Text>
             <Text bold>{result ? result.title : RESULTS_TITLE}</Text>
-            {result && !result.error ? (
+            {result && !result.error && !busy ? (
               <Text dimColor>
                 {'  '}
-                {result.rows.length} row{result.rows.length === 1 ? '' : 's'} · {result.columns.length} columns{result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)}s` : ''} · {result.by === 'claude' ? "Claude's dbt show" : 'your query'}
+                {result.rows.length} row{result.rows.length === 1 ? '' : 's'} · {cut ? `${result.columns.length} of ${result.columns.length} columns · scroll sideways` : `${result.columns.length} columns`}{result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)}s` : ''} · {result.by === 'claude' ? "Claude's dbt show" : 'your query'}
               </Text>
             ) : null}
           </Text>
@@ -2553,6 +2599,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
               <Button key="results-bookmark" label={saved?.bookmarked ? '★ Bookmarked' : '☆ Bookmark'} onPress={() => later($, () => toggleBookmark($, result))} />
               {!busy && result.replayable !== false ? <Button key="results-rerun" label="Re-run" onPress={() => { const asked = generation; later($, async () => void (await rerun($, result, asked))) }} /> : null}
               {result.replayable === false ? <Text dimColor>{onDesktop ? '  Re-run is off: it depended on Claude\'s shell.' : "  Re-run is off: Claude's command depended on its shell (variables, `~`, other commands before it)"}</Text> : null}
+              {clearable ? <Button key="results-clear" label="Clear history" onPress={() => later($, () => clearHistory($))} /> : null}
             </Box>
           ) : null}
         </Box>
@@ -2574,7 +2621,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
             ))}
           </Box>
         ) : null}
-        {clearable ? (
+        {clearable && !result ? (
           <Box>
             <Button key="results-clear" label="Clear history" onPress={() => later($, () => clearHistory($))} />
           </Box>

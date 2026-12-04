@@ -1466,6 +1466,10 @@ test('a project whose packages are not installed gets a one-line note, not a fai
   expect(toasts.some(one => one.startsWith('✖'))).toBe(false)
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: /^◦ Compile & validate / })).toBeDefined()
+  await $.turn.start({ text: 'another task', turnId: 'later' })
+  const next = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await next.find({ type: 'Text', text: /Compile & validate/ })).toBeUndefined()
+  await next.unmount()
   await band.unmount()
 })
 
@@ -1675,6 +1679,22 @@ test('a failed dbt build offers Explain and Fix; a press sends Power User\'s fai
   await band.unmount()
 })
 
+test('terminal: the failed-run band keeps its buttons on one spaced line, and a later turn editing another model drops it', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'dbt-fix' })).toBeDefined()
+  await $.turn.start({ text: 'now another model', turnId: 'next' })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/staging/stg_orders.sql`, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const later = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await later.find({ key: 'dbt-fix' })).toBeUndefined()
+  await band.unmount()
+  await later.unmount()
+})
+
 test('Fix with Altimate Code hands the failure to altimate-code; a later passing run clears the band', async ($, on) => {
   const { clock, prompts, setBash } = await start($, on)
   setBash({ stdout: BUILD_FAILED, isError: true })
@@ -1770,19 +1790,19 @@ test('the pane is titled Query results, opens wide, and Min / Default / Max resi
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
   // The default is the widest dock (a request the surface caps); a stored value that is no size is ignored.
-  expect(sizes.filter(one => one.id === 'altimate-results').at(-1)).toEqual({ id: 'altimate-results', title: 'Query results', columns: 240, rows: 30 })
+  expect(sizes.filter(one => one.id === 'altimate-results').at(-1)).toEqual({ id: 'altimate-results', title: 'Query', columns: 240, rows: 30 })
 
   const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^Query results$|^orders$/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', text: /● Default/ })).toBeDefined()
   await ui.press({ key: 'results-size-max' })
   await clock.settle()
-  expect(sizes.at(-1)).toEqual({ id: 'altimate-results', title: 'Query results', columns: 240, rows: 60 })
+  expect(sizes.at(-1)).toEqual({ id: 'altimate-results', title: 'Query', columns: 240, rows: 60 })
   expect(await ui.find({ type: 'Button', text: /● Max/ })).toBeDefined()
   expect(store.get('pane-sizes')).toEqual({ 'altimate-results': 'max' })
   await ui.press({ key: 'results-size-min' })
   await clock.settle()
-  expect(sizes.at(-1)).toEqual({ id: 'altimate-results', title: 'Query results', columns: 60, rows: 14 })
+  expect(sizes.at(-1)).toEqual({ id: 'altimate-results', title: 'Query', columns: 60, rows: 14 })
   await ui.unmount()
 
   // A later query opens at the size chosen, not the default.
