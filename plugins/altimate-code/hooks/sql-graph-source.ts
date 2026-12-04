@@ -78,7 +78,9 @@ async function inputsChanged($: EngineInterface, root: string): Promise<number> 
   let newest = (await $.fs.stat(`${root}/dbt_project.yml`).catch(() => null))?.mtimeMs ?? 0
   let budget = 300
   const yml = String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))
-  const declared = /^macro-paths:\s*\[([^\]]*)\]/m.exec(yml)?.[1]?.split(',').map(one => one.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  const inline = /^macro-paths:\s*\[([^\]]*)\]/m.exec(yml)?.[1]?.split(',')
+  const block = /^macro-paths:[ \t]*(?:#.*)?\n((?:[ \t]*-[^\n]*\n?)+)/m.exec(yml)?.[1]?.split('\n').map(line => line.replace(/^\s*-\s*/, '').replace(/\s+#.*$/, ''))
+  const declared = (inline ?? block)?.map(one => one.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
   const queue = (declared?.length ? declared : ['macros']).map(one => normalize(one.startsWith('/') ? one : `${root}/${one}`))
   while (queue.length > 0 && budget > 0) {
     const dir = queue.shift()!

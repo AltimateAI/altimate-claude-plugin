@@ -41,14 +41,19 @@ const unquote = (part: string) => part.replace(/^["`[]|["`\]]$/g, '').replace(/î
 const partsOf = (target: string) => [...target.matchAll(PART_ONLY)].map(one => unquote(one[1]!))
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 
-/** Where the comma that ends the join condition starting at `from` is (its position), -1 when the condition ends some other way. */
-function commaEnding(bare: string, depth: Int32Array, from: number, level: number): number {
-  const stop = /\b(?:join|where|group|order|having|limit|union|intersect|except|window|qualify|natural|left|right|full|inner|cross)\b/gi
+/** The end of the parenthesis that holds `index` (the SQL's end when it is at the top level). */
+function clauseEndOfParen(depth: Int32Array, index: number): number {
+  for (let i = index; i < depth.length - 1; i++) if (depth[i] < depth[index]!) return i
+  return depth.length - 1
+}
+
+/** Where the FROM clause that starts at `from`, at nesting `level`, ends: its next clause keyword, or the end of its parenthesis. */
+function clauseEnd(bare: string, depth: Int32Array, from: number, level: number): number {
+  const stop = /\b(?:where|group|order|having|limit|offset|fetch|union|intersect|except|window|qualify)\b/gi
   stop.lastIndex = from
-  const next = stop.exec(bare)
-  const end = next ? next.index : bare.length
-  for (let i = from; i < end; i++) if (bare[i] === ',' && depth[i] === level) return i
-  return -1
+  for (let m = stop.exec(bare); m; m = stop.exec(bare)) if (depth[m.index] === level) return m.index
+  for (let i = from; i < bare.length; i++) if (depth[i] < level) return i
+  return bare.length
 }
 
 /** The SQL with its comments blanked and everything else as written, so a select item never carries a comment. */
@@ -113,7 +118,7 @@ export function parseStatement(sql: string): Parsed | null {
   return final ? { ctes, final } : null
 }
 
-export type Read = { parts: string[]; alias: string | null; join: string | null; depth: number }
+export type Read = { parts: string[]; alias: string | null; join: string | null; depth: number; at: number }
 type Item = { star: string | null; modified: boolean; name: string; expression: string | null }
 export type Analysis = { reads: Read[]; group: string | null; items: Item[] | null; derived: boolean; sets: boolean }
 
@@ -150,34 +155,37 @@ export function analyse(source: string): Analysis {
   const bare = names.replace(/"[^"]*"|`[^`]*`|(?<![\w\]])\[[^\]\[\n"]*\]/g, m => `${m[0]}${'_'.repeat(m.length - 2)}${m[m.length - 1]}`)
   const depth = depths(bare)
   const reads: Read[] = []
-  const nested = new Set<string>()
-  for (const m of bare.matchAll(/\bwith\b/gi)) for (const cte of parseStatement(sql.slice(m.index!))?.ctes ?? []) nested.add(cte.name.toLowerCase())
+  // The names a WITH inside the block defines, each with the span of the parenthesis it is in.
+  const nested: { names: Set<string>; start: number; end: number }[] = []
+  for (const m of bare.matchAll(/\bwith\b/gi)) {
+    const names = new Set((parseStatement(sql.slice(m.index!))?.ctes ?? []).map(cte => cte.name.toLowerCase()))
+    if (names.size > 0) nested.push({ names, start: m.index!, end: clauseEndOfParen(depth, m.index!) })
+  }
   for (const m of bare.matchAll(READ_AT)) {
     const index = m.index!
     const before = /([A-Za-z_]\w*)\s*$/.exec(bare.slice(0, index))?.[1]?.toLowerCase()
     if (m[3] && (EXPRESSION_FROM.has(enclosingFunction(bare, index)) || before === 'distinct')) continue
     const mods = flat((m[1] ?? '').replace(/\b(?:natural|semi|anti|asof)\b\s*/gi, '')).toUpperCase()
     const text = (group: number) => names.slice(m.indices![group]![0], m.indices![group]![1])
-    reads.push({ parts: partsOf(text(4)), alias: m[5] ? unquote(text(5)) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]! })
-    // `from a, b c`: the relations after the first comma are reads of the same block.
-    if (m[3] || m[2]) {
-      let at = index + m[0].length
-      // After a join, its ON or USING condition comes first; a comma that ends it starts the next relation.
-      if (m[2]) {
-        const stop = bare.slice(at).search(/^\s*(?:on|using)\b/i) === 0 ? commaEnding(bare, depth, at, depth[index]!) : at
-        if (stop < 0) continue
-        at = stop
-      }
-      for (let next = LIST.exec(bare.slice(at)); next; next = LIST.exec(bare.slice(at))) {
-        const part = (group: number) => names.slice(at + next.indices![group]![0], at + next.indices![group]![1])
-        reads.push({ parts: partsOf(part(1)), alias: next[2] ? unquote(part(2)) : null, join: null, depth: depth[index]! })
-        at += next[0].length
+    reads.push({ parts: partsOf(text(4)), alias: m[5] ? unquote(text(5)) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]!, at: index })
+    // `from a, (select ...) s, b c`: every comma of the FROM clause, at its own level, starts another relation of the same block.
+    if (m[3]) {
+      const start = index + m[0].length
+      const end = clauseEnd(bare, depth, start, depth[index]!)
+      for (let i = start; i < end; i++) {
+        if (bare[i] !== ',' || depth[i] !== depth[index]) continue
+        const next = LIST.exec(bare.slice(i))
+        if (!next) continue
+        const part = (group: number) => names.slice(i + next.indices![group]![0], i + next.indices![group]![1])
+        reads.push({ parts: partsOf(part(1)), alias: next[2] ? unquote(part(2)) : null, join: null, depth: depth[index]!, at: i })
+        i += next[0].length - 1
       }
     }
   }
+  reads.sort((x, y) => x.at - y.at)
   const set = topLevel(bare, depth, /\b(?:union|intersect|except)\b/i)
   // A WITH inside the block has names of its own: the block's columns are not followed, and those names are not tables.
-  const derived = topLevel(bare, depth, /\b(?:from|join)\s*\(/i) !== null || nested.size > 0
+  const derived = topLevel(bare, depth, /\b(?:from|join)\s*\(/i) !== null || nested.length > 0
   const group = topLevel(bare, depth, /\bgroup\s+by\b/i)
   let groupText: string | null = null
   if (group) {
@@ -205,7 +213,7 @@ export function analyse(source: string): Analysis {
   }
   // `union by name` matches columns by name, not by place: the first select does not say what the result has.
   if (/\b(?:union|intersect|except)\s+(?:all\s+|distinct\s+)?by\s+name\b/i.test(bare)) items = null
-  return { reads: reads.filter(read => !(read.depth > 0 && read.parts.length === 1 && nested.has(read.parts[0]!.toLowerCase()))), group: groupText, items, derived, sets: set !== null }
+  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.some(scope => read.at >= scope.start && read.at < scope.end && scope.names.has(read.parts[0]!.toLowerCase())))), group: groupText, items, derived, sets: set !== null }
 }
 
 /** A table written in the SQL, for the pane: the manifest's name for it, else as written. */

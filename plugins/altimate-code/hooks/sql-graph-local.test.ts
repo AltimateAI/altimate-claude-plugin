@@ -203,3 +203,10 @@ test('a comma list that follows a join condition is read too', () => {
   const reads = analyse('select 1 from a join b on a.id = b.id, c where c.x = 1').reads
   expect(reads.map(read => [read.parts.join('.'), read.join])).toEqual([['a', null], ['b', 'JOIN'], ['c', null]])
 })
+
+test('a comma list is read after a derived table and a join condition with a subquery; a nested WITH name hides only its own scope', () => {
+  const list = (sql: string) => analyse(sql).reads.map(read => read.parts.join('.'))
+  expect(list('select 1 from a, (select * from b) s, c')).toEqual(['a', 'b', 'c'])
+  expect(list('select 1 from a join d on exists (select 1 from e where e.x = a.x), c')).toEqual(['a', 'd', 'e', 'c'])
+  expect(list('select * from (with x as (select 1) select * from x) a cross join (select * from x) b')).toEqual(['x'])
+})
