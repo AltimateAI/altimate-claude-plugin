@@ -414,7 +414,7 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
         const selected = row === chosen
         const tint = row.status === 'failed' ? 'error' : row.tier ? colour[row.tier] : undefined
         const text = row.status === 'failed'
-          ? `${line(selected ? '▸' : ' ', row.name, String(row.line), '✗ failed', '', '', '', '', '')}  ${fit(row.error ?? '', Math.max(10, columns - 62))}`
+          ? clip(`${line(selected ? '▸' : ' ', row.name, String(row.line), '✗ failed', '', '', '', '', '')}  ${row.error ?? ''}`, columns)
           : line(selected ? '▸' : row.status === 'running' ? '…' : ' ', row.name, String(row.line), own(row), bar(row), row.tier ? TIER_WORD[row.tier] : '', share(row), row.status === 'done' ? ms(row.queryMs) : '', row.status === 'done' && row.rows !== undefined ? row.rows.toLocaleString('en-US') : '')
         return (
           <Button key={`${ROW}${rowId(row)}`} plain autoFocus={selected ? true : undefined} dimColor={row.status === 'pending'} onPress={() => select(rowId(row))}>

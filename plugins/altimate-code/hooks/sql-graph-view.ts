@@ -188,7 +188,7 @@ function blanked(sql: string): string {
   const blank = (m: string) => m.replace(/[^\n]/g, ' ')
   return sql
     .replace(/\{%-?\s*(set\s+\w+|macro\s[^%]*|call\b[^%]*?)\s*-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
-    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, m => (m[0] === '"' || m[0] === '`' ? m.replace(/[()]/g, '_') : blank(m)))
+    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, m => (m[0] === '"' || m[0] === '`' ? m.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')) : blank(m)))
 }
 
 const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -198,7 +198,7 @@ export type Span = { start: number; end: number; text: string }
 /** A CTE's own lines in the model file: its first and last line numbers and the text as written, outdented. */
 export function cteSpan(source: string, name: string, line?: number): Span | null {
   const bare = blanked(source)
-  const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)(${escape(name.replace(/[()]/g, '_'))})\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
+  const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)(${escape(name.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')))})\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
   // Of the definitions of that name, the outermost one: a CTE inside another CTE is not the model's own.
   const depthAt = (at: number) => {
     let d = 0
@@ -211,7 +211,7 @@ export function cteSpan(source: string, name: string, line?: number): Span | nul
   for (let m = pattern.exec(bare); m; m = pattern.exec(bare)) {
     // Given the line the CTE starts on (the profile knows it), that definition is the one asked for.
     // A quoted name is case-sensitive; a bare one is not.
-    if (m[2] && m[3] !== name.replace(/[()]/g, '_')) continue
+    if (m[2] && m[3] !== name.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001'))) continue
     if (line !== undefined && lineAt(m.index + m[1]!.length) === line) {
       head = m
       break

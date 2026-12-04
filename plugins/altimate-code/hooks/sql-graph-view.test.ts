@@ -142,3 +142,7 @@ test('cteSpan: a quoted name is case-sensitive; a narrow pane never gets a row w
   const flow = foldGraph({ nodes: [node('src', 'model'), node('a_very_long_cte_name_here', 'cte'), node('out', 'model')], edges: [['src', 'a_very_long_cte_name_here'], ['a_very_long_cte_name_here', 'out']] } as any, orderNodes)
   for (const columns of [40, 55, 90]) for (const row of tableLines(flowRows({} as any, flow, text => text), null, columns).lines) expect(row.text.length).toBeLessThanOrEqual(columns)
 })
+
+test('cteSpan: names that differ only by a parenthesis are different CTEs', () => {
+  expect(cteSpan('with "a_b_" as (select 1), "a(b)" as (select 2) select 1', 'a(b)')?.text).toBe('"a(b)" as (select 2)')
+})
