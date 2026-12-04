@@ -37,11 +37,22 @@ const stateAtom = atom({ plugin: 'altimate-code', key: 'toModel' } as const, nul
 
 /** The SQL file sits at the project's root: written bare (or ./), or by a full path whose folder is the project's. */
 function atRoot(source: string, projectDir: string | undefined, root: string | null): boolean {
-  const bare = source.replace(/^\.[\\/]/, '')
-  if (!/[\\/]/.test(bare)) return true
-  if (!isAbsolute(bare)) return false
-  const dir = bare.replace(/\\/g, '/').replace(/\/[^/]*$/, '')
-  return dir === (projectDir ?? root ?? '').replace(/\\/g, '/').replace(/\/$/, '')
+  const norm = (text: string) => text.replace(/\\/g, '/').replace(/\/$/, '')
+  const bare = norm(source).replace(/^\.\//, '')
+  const full = isAbsolute(bare) ? bare : root ? `${norm(root)}/${bare}` : bare
+  if (!full.includes('/')) return true
+  return full.replace(/\/[^/]*$/, '') === norm(projectDir ?? root ?? '')
+}
+
+/** Whether the command's --exclude values name the model: each flag takes the words up to the next flag, quoted or after `=`. */
+function excludes(command: string, name: string): boolean {
+  for (const m of command.matchAll(/--exclude(?:=|\s+)((?:[^\s;&|-][^\s;&|]*|"[^"]*"|'[^']*')(?:\s+(?:[^\s;&|-][^\s;&|]*|"[^"]*"|'[^']*'))*)/g)) {
+    for (const word of m[1]!.split(/[\s,]+/)) {
+      const bare = word.replace(/^["']|["']$/g, '').replace(/^\+\d*|\+\d*$/g, '').replace(/^.*\//, '').replace(/\.sql$/, '')
+      if (bare === name) return true
+    }
+  }
+  return false
 }
 
 const isAbsolute = (path: string) => /^([\\/]|[A-Za-z]:)/.test(path)
@@ -435,8 +446,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const view = await read($, stateAtom)
   if (!view?.file) return
   // A command that leaves models out compiled nothing it can vouch for.
-  const excluded = /\s--exclude(?!-resource)\b[^;&|]*/.exec(e.command)?.[0] ?? ''
-  if (new RegExp(`(^|[\\s+/,])${view.name}(\\.sql)?([\\s+,]|$)`).test(excluded)) return
+  if (excludes(e.command, view.name)) return
   const runs = parseDbtCommand(e.command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
   if (runs.length === 0) return
   // Only a command that asks for this model (or the whole project) says anything about it.

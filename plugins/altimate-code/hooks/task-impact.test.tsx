@@ -1457,3 +1457,11 @@ test('a model with a star in its select has no column count', async ($, on) => {
   })
   expect(logs).toContain('◆ New model starred · nothing downstream yet')
 })
+
+test('a multiplication is not a star: the column count stays', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/doubled.sql`, content: 'select id, amount * 2 as doubled from {{ ref("int_orders") }}\n' })
+  })
+  expect(logs).toContain('◆ New model doubled · 2 columns · nothing downstream yet')
+})

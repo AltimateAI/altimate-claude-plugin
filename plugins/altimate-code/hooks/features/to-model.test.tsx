@@ -619,3 +619,32 @@ test('an exclusion of another model leaves the result readable; the scratch remi
   expect(await failed.find({ key: 'to-model-explain' })).toBeDefined()
   await failed.unmount()
 })
+
+for (const [command, shown] of [
+  ['dbt build --exclude other --select order_totals', true],
+  ['dbt build --select order_totals --exclude "order_totals"', false],
+  ['dbt build --select order_totals --exclude=order_totals', false],
+  ['dbt build --select order_totals --exclude a b order_totals', false],
+] as const) {
+  test(`--exclude reads its own values only: ${command}`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(!!(await ui.find({ type: 'Text', text: /✓ Created/ }))).toBe(shown)
+    await ui.unmount()
+  })
+}
+
+test('the scratch reminder holds for a folder-relative file beside the project file', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT, [`${ROOT}/transform/models/order_totals.sql`]: MODEL_TEXT, [`${ROOT}/transform/q.sql`]: SQL }, exists: [`${ROOT}/transform/q.sql`], bash: { stdout: COMPILED } })
+  await run($, 'order_totals transform/q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Write', file_path: `${ROOT}/transform/models/order_totals.sql`, content: MODEL_TEXT })
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /transform\/q\.sql is still at the project root/ })).toBeDefined()
+  await ui.unmount()
+})
