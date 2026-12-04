@@ -87,6 +87,10 @@ const columnAtom = atom({ plugin: 'altimate-code', key: 'lineageColumn' } as con
 const reachAtom = atom({ plugin: 'altimate-code', key: 'lineageReach' } as const, null, { shape: 'lineage-reach-1' })
 const warehouseAtom = atom({ plugin: 'altimate-code', key: 'lineageWarehouse' } as const, null, { shape: 'lineage-warehouse-1' })
 const allColumnsAtom = atom({ plugin: 'altimate-code', key: 'lineageAllColumns' } as const, false)
+// A seed or a source has no columns to trace: the tool's 'not found in manifest' reply is no warning for a model the walk reached.
+const colNote = (columns: { note?: string | null } | null | undefined, node: { resource_type?: string } | null | undefined): string | null =>
+  columns?.note && !(/not found in manifest/i.test(columns.note) && (node?.resource_type === 'seed' || node?.resource_type === 'source')) ? columns.note : null
+
 // The last u or d walk: u/d re-centre the pane one step up or down, b goes back to where the walk began.
 const walkAtom = atom({ plugin: 'altimate-code', key: 'lineageWalk' } as const, null as Walk | null)
 const expandedAtom = atom({ plugin: 'altimate-code', key: 'lineageExpanded' } as const, { up: false, down: false })
@@ -1979,7 +1983,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         if (!next) return
         const walk: Walk = { origin: live?.origin ?? now.model, originName: live?.originName ?? g.nodes[now.model]?.name ?? now.model, dir, anchor: next.anchor, model: next.target.id, siblings: next.siblings }
         await update($, walkAtom, () => walk)
-        if (!(await follow($, { model: next.target.id, walk: true }))) await update($, walkAtom, prev => (prev && prev.model === walk.model && prev.anchor === walk.anchor && prev.dir === walk.dir ? live : prev))
+        if (!(await follow($, { model: next.target.id, walk: true }))) await update($, walkAtom, prev => (prev && prev.model === walk.model && prev.anchor === walk.anchor && prev.dir === walk.dir ? null : prev))
       })
     const backTo = walkLive && walkLive.origin !== focus.model ? { name: walkLive.originName } : null
     const goBack = () =>
@@ -1987,7 +1991,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         const last = await read($, walkAtom)
         if (!last) return
         await update($, walkAtom, () => null)
-        if (!(await follow($, { model: last.origin, walk: true }))) await update($, walkAtom, prev => prev ?? last)
+        await follow($, { model: last.origin, walk: true })
       })
     // A side folds only when it has more than BOX_CAP models to hide (or is unfolded and can fold back).
     const foldable = (side: 'up' | 'down') => {
@@ -2043,7 +2047,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       const stateNotes = [
         stale && noteLine(stale, 'lineage-stale', '⚠ '),
         message && noteLine(message, 'lineage-message'),
-        columns?.note && (/no compiled sql/i.test(columns.note) ? noteLine('', 'lineage-columns-note', '⚠ ', { text: `No compiled SQL for ${node.name}, so column lineage is unknown.`, run: 'compile', retry: false }) : <Text key="lineage-columns-note" color="warning">⚠ {plainWords(columns.note)}</Text>),
+        colNote(columns, node) && (/no compiled sql/i.test(colNote(columns, node)!) ? noteLine('', 'lineage-columns-note', '⚠ ', { text: `No compiled SQL for ${node.name}, so column lineage is unknown.`, run: 'compile', retry: false }) : <Text key="lineage-columns-note" color="warning">⚠ {plainWords(colNote(columns, node)!)}</Text>),
       ].filter(Boolean)
       const reachCard = (key: string) => (
         <Box key={key} flexDirection="column" rowGap={0}>
@@ -2253,7 +2257,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             </Box>
           )}
           {/* altimate-code's "No compiled SQL found" says what to run, not why or what then: a `dbt parse` manifest, and the reload. */}
-          {columns?.note && <Text color="warning">⚠ {/no compiled sql/i.test(columns.note) ? `No compiled SQL for ${node.name}: run \`dbt compile\` to see its columns.` : columns.note}</Text>}
+          {colNote(columns, node) && <Text color="warning">⚠ {/no compiled sql/i.test(colNote(columns, node)!) ? `No compiled SQL for ${node.name}: run \`dbt compile\` to see its columns.` : colNote(columns, node)}</Text>}
         </Box>
 
         {view !== 'list' && foldedList('up')}

@@ -3452,6 +3452,16 @@ test('a refresh after the model a walk began on is gone leaves no way back', asy
   await ui.unmount()
 })
 
+test('a back to a model that is gone ends the walk and keeps the pane on the model it shows', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
+  await press('lineage-up')
+  delete sqlFiles['models/customers.sql']
+  await press('lineage-back')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('the fold button carries ], a key the host accepts', async ($, on) => {
   const sqlFiles: Record<string, string> = { 'models/fct_orders.sql': 'select 1' }
   for (let i = 1; i <= 7; i++) sqlFiles[`models/rpt_${i}.sql`] = "select * from {{ ref('fct_orders') }}"
