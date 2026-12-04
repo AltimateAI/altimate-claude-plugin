@@ -22,6 +22,7 @@ import {
   toSvg,
   touchedColumns,
   upstreamArt,
+  walkTargets,
   warehouseEdges,
 } from './lineage-graph'
 
@@ -498,4 +499,13 @@ test('the Svg leaves out a level with nothing on it: a model with no downstream 
   expect(leaf.length).toBeLessThan(5)
   expect(width(b)).toBe(170 * leaf.length + 20)
   expect(width(a)).toBe(170 * svgColumns(graph, a).length + 20)
+})
+
+test('the downstream walk visits siblings in the order the graph draws them, not by name or reach', () => {
+  const graph = {
+    nodes: Object.fromEntries(['m', 'zebra', 'alpha', 'leaf'].map(id => [id, { id, name: id, type: 'model' }])),
+    parents: { zebra: ['m'], alpha: ['m'], leaf: ['alpha'] },
+    children: { m: ['zebra', 'alpha'], alpha: ['leaf'] },
+  } as any
+  expect(walkTargets(graph, 'm', 'down').map(node => node.name)).toEqual(['zebra', 'alpha'])
 })

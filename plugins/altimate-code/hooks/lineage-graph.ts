@@ -277,13 +277,10 @@ export type Walk = {
   siblings: GraphNode[]
 }
 
-/** The neighbours one step up or down, in the order the drawing lists them (downstream: the ones that lead somewhere first). */
+/** The neighbours one step up or down, in the order the graph and the desktop lists draw them: the order the links were found. */
 export function walkTargets(graph: LineageGraph, id: string, dir: 'up' | 'down'): GraphNode[] {
   const one = (other: string) => graph.nodes[other] ?? nodeOf(other, null)
-  const nodes = (graph[dir === 'up' ? 'parents' : 'children'][id] ?? []).filter(other => !isTest(graph.nodes[other], other)).map(one).filter(node => WALKABLE.has(node.type))
-  if (dir === 'up') return nodes
-  const leads = (node: GraphNode) => (graph.children[node.id] ?? []).filter(other => !isTest(graph.nodes[other], other)).length
-  return [...nodes].sort((a, b) => leads(b) - leads(a) || a.name.localeCompare(b.name))
+  return (graph[dir === 'up' ? 'parents' : 'children'][id] ?? []).filter(other => !isTest(graph.nodes[other], other)).map(one).filter(node => WALKABLE.has(node.type))
 }
 
 /** Where pressing u (`up`) or d would take the pane from `model`: the first neighbour, or the next sibling when the same key was just used. */

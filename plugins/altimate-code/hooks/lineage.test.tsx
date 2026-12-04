@@ -3414,3 +3414,16 @@ test('the u, d and b footer buttons carry their keys', async ($, on) => {
   expect(await label('lineage-down')).toMatch(/to customers \(1\/2\)/)
   await ui.unmount()
 })
+
+test('a refresh that leaves the side with few models drops its fold hint, as pressing it would change nothing', async ($, on) => {
+  const sqlFiles: Record<string, string> = { 'models/fct_orders.sql': 'select 1' }
+  for (let i = 1; i <= 7; i++) sqlFiles[`models/rpt_${i}.sql`] = "select * from {{ ref('fct_orders') }}"
+  const { ui, label, press } = await walkPane($, on, 'terminal', sqlFiles, 'fct_orders')
+  await press('lineage-view')
+  await press('lineage-fold-down')
+  expect(await label('lineage-fold-down')).toMatch(/fold downstream/)
+  for (let i = 3; i <= 7; i++) delete sqlFiles[`models/rpt_${i}.sql`]
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-fold-down' })).toBeUndefined()
+  await ui.unmount()
+})

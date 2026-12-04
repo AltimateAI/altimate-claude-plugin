@@ -1980,7 +1980,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // A side folds only when it has more than BOX_CAP models to hide (or is unfolded and can fold back).
     const foldable = (side: 'up' | 'down') => {
       if (view !== 'ends' && view !== 'list') return false
-      if (view === 'ends') return expanded[side] || (drawn?.folded[side].length ?? 0) > 0
+      // Pressing changes the pane only when the folded drawing of this side hides something, whatever it is drawn as now.
+      if (view === 'ends') return (drawn?.folded[side].length ?? 0) > 0 || (expanded[side] && foldedOf(endsView(graph, focus.model, { capUp: BOX_CAP, capDown: BOX_CAP }))[side].length > 0)
       const art = (open: boolean) => JSON.stringify((side === 'up' ? upstreamArt(graph, focus.model, open, width - 4) : downstreamArt(graph, focus.model, open)).map(row => row.map(cell => cell.text)))
       return art(false) !== art(true)
     }
