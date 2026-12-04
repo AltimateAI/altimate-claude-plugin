@@ -135,3 +135,10 @@ test('two clauses that share a dependency keep the link between their CTEs', () 
   const flow = foldGraph(graph, orderNodes)
   expect(flow.edges).toContainEqual(['x', 'y'])
 })
+
+test('cteSpan: a quoted name is case-sensitive; a narrow pane never gets a row wider than it', () => {
+  expect(cteSpan('with "Orders" as (select 1), "orders" as (select 2) select 1', 'orders')?.text).toBe('"orders" as (select 2)')
+  expect(cteSpan('with Orders as (select 1) select 1', 'orders')?.text).toBe('Orders as (select 1)')
+  const flow = foldGraph({ nodes: [node('src', 'model'), node('a_very_long_cte_name_here', 'cte'), node('out', 'model')], edges: [['src', 'a_very_long_cte_name_here'], ['a_very_long_cte_name_here', 'out']] } as any, orderNodes)
+  for (const columns of [40, 55, 90]) for (const row of tableLines(flowRows({} as any, flow, text => text), null, columns).lines) expect(row.text.length).toBeLessThanOrEqual(columns)
+})

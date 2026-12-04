@@ -14,7 +14,7 @@ import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain
 import { later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { setStatusPart } from '../status-line'
-import { cteSpan, fit, shortPath } from '../sql-graph-view'
+import { clip, cteSpan, fit, shortPath } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader } from '../desktop-kit'
@@ -374,7 +374,7 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
   }
   const own = (row: CteRow) => (row.status === 'failed' ? 'failed' : row.marginalMs !== undefined ? (row.underReads ? '≈0 ms' : `+${ms(row.marginalMs)}`) : row.status === 'running' ? 'timing…' : row.status === 'done' ? 'unknown' : '')
   const line = (marker: string, name: string, at: string, time: string, bar: string, tier: string, pct: string, total: string, rows: string) =>
-    `${marker} ${fit(name, nameW, true)}  ${at.padStart(4)}  ${time.padStart(10)}  ${bar.padEnd(8)}  ${tier.padEnd(6)}  ${pct.padStart(5)}  ${total.padStart(8)}  ${rows.padStart(6)}`.trimEnd()
+    clip(`${marker} ${fit(name, nameW, true)}  ${at.padStart(4)}  ${time.padStart(10)}  ${bar.padEnd(8)}  ${tier.padEnd(6)}  ${pct.padStart(5)}  ${total.padStart(8)}  ${rows.padStart(6)}`.trimEnd(), columns)
   const bar = (row: CteRow) => (row.marginalMs !== undefined && top > 0 ? '█'.repeat(Math.max(row.marginalMs > 0 ? 1 : 0, Math.round((row.marginalMs / top) * 8))) : '')
   const file = fileOf(state)
   const source = chosen && state.showSql && file ? await $.fs.read(file).catch(() => null) : null

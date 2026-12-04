@@ -128,6 +128,9 @@ export function laneRows(nodes: readonly Node[], edges: readonly [string, string
   return new Map([...rows].map(([id, cells]) => [id, cells.join('').padEnd(width * 2).trimEnd().padEnd(width * 2)]))
 }
 
+/** A line cut at `max` characters with an ellipsis, spaces kept. */
+export const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text)
+
 export type FlowRow = { id: string; lane: string; name: string; kind: string; columns: string; reads: string }
 
 /** The nodes as table rows: name, kind, column count, and what each reads with its folded joins and group-bys. */
@@ -164,12 +167,16 @@ export function flowSummary(flow: Flow): string {
 /** The table as lines of one width each: a marker, the lane, then name, kind, columns and reads aligned. */
 export function tableLines(rows: readonly FlowRow[], selected: string | null, columns: number): { header: string; lines: { id: string; text: string }[] } {
   const lane = Math.max(0, ...rows.map(row => row.lane.length))
-  const nameW = Math.min(24, Math.max(4, ...rows.map(row => row.name.length)))
-  const kindW = Math.max(4, ...rows.map(row => row.kind.length))
+  let nameW = Math.min(24, Math.max(4, ...rows.map(row => row.name.length)))
+  let kindW = Math.max(4, ...rows.map(row => row.kind.length))
   const colW = 4
-  const readsW = Math.max(8, columns - 2 - lane - 1 - nameW - 2 - kindW - 2 - colW - 2)
+  const room = () => columns - 2 - lane - 1 - nameW - 2 - kindW - 2 - colW - 2
+  // A narrow pane gives the name and the kind up before the reads, down to a floor each.
+  while (room() < 12 && nameW > 8) nameW--
+  while (room() < 12 && kindW > 6) kindW--
+  const readsW = Math.max(0, room())
   const line = (marker: string, laneText: string, name: string, kind: string, count: string, reads: string) =>
-    `${marker} ${laneText.padEnd(lane)} ${fit(name, nameW, true)}  ${fit(kind, kindW, true)}  ${count.padStart(colW)}  ${fit(reads, readsW)}`.trimEnd()
+    clip(`${marker} ${laneText.padEnd(lane)} ${fit(name, nameW, true)}  ${fit(kind, kindW, true)}  ${count.padStart(colW)}  ${fit(reads, readsW)}`.trimEnd(), columns)
   return {
     header: line(' ', '', 'name', 'kind', 'cols', 'reads').replace(/^( +)/, m => m),
     lines: rows.map(row => ({ id: row.id, text: line(row.id === selected ? '▸' : ' ', row.lane, row.name, row.kind, row.columns, row.reads) })),
@@ -191,7 +198,7 @@ export type Span = { start: number; end: number; text: string }
 /** A CTE's own lines in the model file: its first and last line numbers and the text as written, outdented. */
 export function cteSpan(source: string, name: string, line?: number): Span | null {
   const bare = blanked(source)
-  const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)${escape(name.replace(/[()]/g, '_'))}\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
+  const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)(${escape(name.replace(/[()]/g, '_'))})\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
   // Of the definitions of that name, the outermost one: a CTE inside another CTE is not the model's own.
   const depthAt = (at: number) => {
     let d = 0
@@ -203,6 +210,8 @@ export function cteSpan(source: string, name: string, line?: number): Span | nul
   const lineAt = (at: number) => bare.slice(0, at).split('\n').length
   for (let m = pattern.exec(bare); m; m = pattern.exec(bare)) {
     // Given the line the CTE starts on (the profile knows it), that definition is the one asked for.
+    // A quoted name is case-sensitive; a bare one is not.
+    if (m[2] && m[3] !== name.replace(/[()]/g, '_')) continue
     if (line !== undefined && lineAt(m.index + m[1]!.length) === line) {
       head = m
       break
