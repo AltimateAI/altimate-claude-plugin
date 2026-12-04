@@ -20,7 +20,7 @@ import { emptyState, isApp, notice, paneHeader } from '../desktop-kit'
 import type { BandUi, FeatureContext } from './index'
 
 const PANE = 'altimate-cte-profile'
-const PANE_TITLE = 'Profile CTEs'
+const PANE_TITLE = 'CTEs'
 const PANE_SIZE = { columns: 90, rows: 24 }
 const COMMAND = 'profile-ctes'
 const TOOL = 'dbt_cte_profile'
@@ -114,6 +114,8 @@ export function slowestFirst(rows: readonly CteRow[]): CteRow[] {
 function ownPart(row: CteRow): string {
   return row.underReads ? '≈0 ms (the CTEs it reads cost less inside this query)' : `+${ms(row.marginalMs)}`
 }
+
+const TIER_WORD = { hot: 'slow', warm: 'medium', cool: 'quick' } as const
 
 function ms(value: number | undefined): string {
   return value === undefined ? '' : `${Math.round(value).toLocaleString('en-US')} ms`
@@ -293,7 +295,7 @@ async function settle($: EngineInterface, current: () => boolean) {
   if (timedAny && current()) {
     pendingContext = summaryOf(finished)
     const slowest = slowestFirst(finished.rows.filter(row => row.marginalMs !== undefined))[0]
-    if (slowest) $.ui.toast((await appOnly($)) ? `◆ ${finished.model}: slowest CTE is ${slowest.name} (+${ms(slowest.marginalMs)})` : `◆ profile-ctes · ${finished.model}: slowest is ${slowest.name} (+${ms(slowest.marginalMs)})`, { timeoutMs: 8000 })
+    if (slowest) $.ui.toast((await appOnly($)) ? `◆ ${finished.model}: slowest CTE is ${slowest.name} (+${ms(slowest.marginalMs)})` : `Slowest step: the ${slowest.name} CTE (line ${slowest.line}), ${ownPart(slowest)}`, { timeoutMs: 8000 })
   }
 }
 
@@ -341,20 +343,21 @@ export function register(on: On, context: FeatureContext) {
           <Text bold>{state.model}</Text>
           <Text dimColor>
             {state.status === 'listing' && 'Listing the CTEs…'}
-            {state.status === 'running' && `Timing CTE ${Math.min(settled + 1, state.rows.length)} of ${state.rows.length}…`}
+            {state.status === 'running' && 'Timing the CTEs one by one…'}
             {state.status === 'stopping' && 'Stopping after the running query…'}
             {state.status === 'stopped' && `Stopped: ${timed} of ${state.rows.length} timed${failures}.`}
             {(state.status === 'done' || state.status === 'failed') && state.rows.length > 0 && `${timed} of ${state.rows.length} CTEs timed${failures}, slowest first.`}
           </Text>
         </Box>
         {state.message && <Text color="suggestion">{state.message}</Text>}
+        {timed > 0 && <Text dimColor>slow: at least half of the slowest step · medium: a fifth or more · quick: the rest</Text>}
         {<Box flexDirection="column">
           {slowestFirst(state.rows).map(row => (
             <Text key={`${row.clause}-${row.name}-${row.line}`} color={row.tier ? colour[row.tier] : row.status === 'failed' ? 'error' : undefined} dimColor={row.status === 'pending'}>
               {row.status === 'running' && '… '}
               {row.status === 'failed' && '✗ '}
               {row.name} · line {row.line}
-              {row.marginalMs !== undefined && ` · ${ownPart(row)} (${row.tier}) · ${ms(row.queryMs)} in total · ${row.rows} rows`}
+              {row.marginalMs !== undefined && ` · ${ownPart(row)} (${TIER_WORD[row.tier ?? 'cool']}) · ${ms(row.queryMs)} in total · ${row.rows} rows`}
               {row.status === 'done' && row.marginalMs === undefined && ` · ${ms(row.queryMs)} in total (own part unknown) · ${row.rows} rows`}
               {row.status === 'failed' && ` · ${row.error}`}
             </Text>
@@ -485,9 +488,10 @@ export async function bandLine($: EngineInterface, ui: BandUi): Promise<RenderEl
   if (!state || (state.status !== 'running' && state.status !== 'stopping')) return null
   const settled = state.rows.filter(row => row.status === 'done' || row.status === 'failed').length
   const { Box, Button, Text } = ui
+  const app = ui.surface ? isApp(ui) : await appOnly($)
   return (
     <Box>
-      <Text dimColor>◆ profiling CTEs of {state.model}: {settled}/{state.rows.length} · </Text>
+      <Text dimColor>◆ profiling CTEs of {state.model}{app ? `: ${settled}/${state.rows.length}` : ''} · </Text>
       <Button key="cte-band-stop" plain label="Stop" onPress={() => later($, () => requestStop($))} />
     </Box>
   )

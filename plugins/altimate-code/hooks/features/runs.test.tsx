@@ -911,7 +911,10 @@ for (const surface of ['terminal'] as const) {
     await $.tool.call({ tool: 'Bash', command: 'uv run dbt build -s fct_sales' })
 
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Button', text: /build .*1\/2 passed/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /✖ dbt build · .* · 1 of 2 passed · failed/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Press a row to open it' })).toBeDefined()
+    expect(await ui.find({ key: 'runs-rerun' })).toBeDefined()
+    expect(await ui.find({ key: 'runs-retry' })).toBeDefined()
     await ui.press({ key: 'run-inv-9' })
 
     const rows = await ui.findAll({ type: 'Text', text: /^(error|success) / })

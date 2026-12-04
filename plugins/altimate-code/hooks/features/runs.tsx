@@ -18,6 +18,8 @@ import type { BandUi, FeatureContext } from './index'
 
 const PANE = 'altimate-runs'
 const PANE_TITLE = 'dbt runs'
+// The tab's name: short, so a pane's tab bar does not cut it.
+const PANE_TAB = 'Runs'
 const COMMAND = 'runs'
 const PANE_SIZE = { columns: 90, rows: 30 }
 const STORE_KEY = 'runs'
@@ -610,7 +612,7 @@ export function register(on: On, context: FeatureContext) {
       // A list that cannot be read is a pane that could not open: counted as failed too.
       await openTracked($, 'runs', async () => {
         await load($, await $.session.root())
-        return $.ui.open({ id: PANE, title: PANE_TITLE, ...PANE_SIZE, focus: true, closeOnEscape: true })
+        return $.ui.open({ id: PANE, title: PANE_TAB, ...PANE_SIZE, focus: true, closeOnEscape: true })
       })
     } catch (error) {
       return { text: `Could not open the dbt runs: ${String(error)}` }
@@ -738,19 +740,38 @@ export function register(on: On, context: FeatureContext) {
     }
 
     if (!open) {
+      const now = await $.clock.now()
+      // Identical consecutive runs (the same command and the same outcome) are one row with a count.
+      const groups: { run: RunRecord; count: number }[] = []
+      for (const run of runs) {
+        const last = groups[groups.length - 1]
+        if (last && last.run.commandLine === run.commandLine && last.run.passed === run.passed && last.run.total === run.total && last.run.failed === run.failed) last.count++
+        else groups.push({ run, count: 1 })
+      }
+      const top = runs[0]
       return (
         <Box key="runs" flexDirection="column">
           <Text bold>dbt runs</Text>
           {runs.length === 0 ? (
             <Text dimColor>No dbt command has run in this project yet.</Text>
           ) : (
-            runs.map(run => (
-              <Button
-                key={`run-${run.id}`}
-                label={`${run.command}  ${seconds(run.elapsedSec)}  ${run.passed}/${run.total} passed`}
-                onPress={() => show(run.id)}
-              />
-            ))
+            <Box flexDirection="column">
+              <Text dimColor>Press a row to open it</Text>
+              {groups.map(({ run, count }) => (
+                <Button
+                  key={`run-${run.id}`}
+                  label={`${run.failed > 0 ? '✖ ' : ''}dbt ${run.command} · ${whenText(Date.parse(run.completedAt), now)} · ${run.passed} of ${run.total} passed${run.failed > 0 ? ' · failed' : ''}${count > 1 ? ` · ×${count}` : ''}`}
+                  onPress={() => show(run.id)}
+                />
+              ))}
+              {top ? (
+                <Box>
+                  <Button key="runs-rerun" label="Re-run" onPress={() => fill(asked(top.commandLine))} />
+                  {top.failed > 0 && top.retryLine ? <Text> </Text> : null}
+                  {top.failed > 0 && top.retryLine ? <Button key="runs-retry" label="Re-run failed" onPress={() => fill(asked(top.retryLine))} /> : null}
+                </Box>
+              ) : null}
+            </Box>
           )}
         </Box>
       )

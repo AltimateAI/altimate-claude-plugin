@@ -143,11 +143,12 @@ test('/profile-ctes lists the CTEs read-only, then times each with write permiss
   // payments adds 250 ms, orders 100, final 30: slowest first.
   expect(order.every(at => at >= 0)).toBe(true)
   expect(order).toEqual([...order].sort((a, b) => a - b))
-  expect(texts.find(text => text.startsWith('payments'))).toContain('+250 ms (hot)')
-  expect(texts.find(text => text.startsWith('final'))).toContain('(cool)')
+  expect(texts.find(text => text.startsWith('payments'))).toContain('+250 ms (slow)')
+  expect(texts.find(text => text.startsWith('final'))).toContain('(quick)')
+  expect(texts.some(text => text.startsWith('slow: at least half'))).toBe(true)
   expect(await ui.find({ key: 'cte-send' })).toBeDefined()
   expect(await ui.find({ key: 'cte-stop' })).toBeUndefined()
-  expect(toasts.some(text => text.includes('slowest is payments'))).toBe(true)
+  expect(toasts.some(text => text === 'Slowest step: the payments CTE (line 3), +250 ms')).toBe(true)
   await ui.unmount()
 })
 
@@ -161,7 +162,7 @@ test('the pane fills live and Stop ends the run between queries', async ($, on) 
   // orders is timed, payments is running (its query is held), final has not started.
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(((await ui.find({ type: 'Text', text: /^orders/ })) as any)?.text).toContain('ms')
-  expect(await ui.find({ type: 'Text', text: /Timing CTE 2 of 3/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Timing the CTEs/ })).toBeDefined()
   expect(await ui.find({ key: 'cte-stop' })).toBeDefined()
   expect(calls.map(call => call.cte)).toEqual([undefined, 'orders', 'payments'])
 

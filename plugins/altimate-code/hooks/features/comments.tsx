@@ -17,7 +17,7 @@ import type { BandUi, FeatureContext } from './index'
 
 const COMMAND = 'comments'
 const PANE = 'altimate-comments'
-const PANE_TITLE = 'Team comments'
+const PANE_TITLE = 'Comments'
 const TOOL = 'docs_share_comments'
 // A call the CLI starts and waits on, so a stalled backend is cut off well before a poll's period.
 const LIST_TIMEOUT_MS = 45_000
@@ -131,7 +131,7 @@ export function register(on: On, context: FeatureContext) {
         <Box flexDirection="column">
           <Text bold>Team comments{current.project ? ` · ${current.project}` : ''}</Text>
           <Text dimColor>
-            {current.loading ? 'Loading…' : current.threads.length === 0 ? 'No open threads.' : `${current.threads.length} open thread${current.threads.length === 1 ? '' : 's'}`}
+            {current.loading ? 'Loading…' : current.threads.length === 0 ? 'No open comments' : `${current.threads.length} open thread${current.threads.length === 1 ? '' : 's'}`}
           </Text>
           {current.root === null && <Text dimColor>No dbt project found yet.</Text>}
           {current.error && <Text color="warning">{current.error}</Text>}
@@ -455,7 +455,14 @@ async function fetchThreads($: EngineInterface) {
   try {
     // The cache's age is judged at the moment the list was asked for, not when a slow answer arrives.
     const askedAt = await $.clock.now()
-    const out = await runTool($, TOOL, { action: 'list', project: before.project }, { cliOnly: true, until: askedAt + LIST_TIMEOUT_MS })
+    // A call that never answers ends here too, so the pane never stays on Loading.
+    let gaveUp: ReturnType<typeof setTimeout> | undefined
+    const silence = new Promise<null>(resolve => {
+      gaveUp = setTimeout(() => resolve(null), LIST_TIMEOUT_MS + 5_000)
+    })
+    const answered = await Promise.race([runTool($, TOOL, { action: 'list', project: before.project }, { cliOnly: true, until: askedAt + LIST_TIMEOUT_MS }), silence])
+    clearTimeout(gaveUp)
+    const out = answered ?? { ok: false, text: 'no answer in time', metadata: null }
     const listed = out.metadata as Listed
     // An answer from an earlier session, or one asked for before a post changed the docs, is not shown: a fresh list follows.
     if (mine !== generation || wrote !== writes) return
@@ -471,7 +478,7 @@ async function fetchThreads($: EngineInterface) {
         poll = null
       }
       // Keep what was shown: a failed refresh is no reason to hide the threads already fetched.
-      await change($, current => (mine !== generation ? current : { ...current, loading: false, error: oneLine(out.text) || 'Could not load the comments.' }))
+      await change($, current => (mine !== generation ? current : { ...current, loading: false, error: `Could not load comments: ${oneLine(out.text) || 'no answer'}` }))
       return
     }
     // An answer after the poll stopped on a refusal (signed in again since) is the way back to polling.
@@ -521,7 +528,7 @@ async function fetchThreads($: EngineInterface) {
     await change($, current => ({
       ...current,
       loading: false,
-      error: missing ? 'Team comments need the altimate-code CLI: npm i -g @altimateai/altimate-code' : `Could not load the comments: ${oneLine(String(error))}`,
+      error: missing ? 'Team comments need the altimate-code CLI: npm i -g @altimateai/altimate-code' : `Could not load comments: ${oneLine(String(error))}`,
     }))
   }
 }

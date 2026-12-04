@@ -256,7 +256,7 @@ test('a graph whose names, types and SQL carry escape and control characters is 
   const rows = await ui.findAll({ type: 'Button' })
   expect(rows).toHaveLength(2)
   for (const row of rows) expect(String((row as any).props.label)).not.toMatch(bad)
-  expect(String((rows[1] as any).props.label)).toContain('from src')
+  expect(String((rows[1] as any).props.label)).toContain('reads src')
   const texts = await ui.findAll({ type: 'Text' })
   for (const text of texts) expect(String((text as any).text ?? '')).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/)
   expect(await ui.find({ type: 'Text', text: /select.*1/s })).toBeDefined()
@@ -480,4 +480,24 @@ test('on an app an older /sql-graph answering after a newer one replies that it 
   expect(newer.text).toBeUndefined()
   release()
   expect((await older).text).toBe('The SQL graph for fct_orders was replaced by a newer /sql-graph.')
+})
+
+test('terminal: the list reads as name, plain kind, columns and what it reads; operators have no column count', async ($, on) => {
+  const { clock } = await start($, on, {
+    answer: {
+      nodes: [
+        { id: 'payments', name: 'payments', type: 'source', sql: '', columns: [{ name: 'a' }] },
+        { id: 'order_payments', name: 'order_payments', type: 'cte', sql: 'select 1', columns: [1, 2, 3, 4, 5, 6].map(n => ({ name: `c${n}` })) },
+        { id: 'LEFT_JOIN_1', name: 'LEFT_JOIN_1', type: 'LEFT_JOIN', sql: '', columns: [] },
+      ],
+      edges: [['payments', 'order_payments'], ['order_payments', 'LEFT_JOIN_1']],
+    },
+  })
+  await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const labels = (await ui.findAll({ type: 'Button' })).map((row: any) => String(row.props.label).trim())
+  expect(labels).toContain('order_payments · CTE · 6 columns · reads payments')
+  expect(labels).toContain('LEFT_JOIN_1 · left join · reads order_payments')
+  await ui.unmount()
 })

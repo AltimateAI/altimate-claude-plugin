@@ -152,6 +152,11 @@ export function orderNodes(graph: SqlGraphView): SqlGraphView['nodes'] {
   return ordered.length === graph.nodes.length ? ordered : graph.nodes
 }
 
+/** A node's kind in plain words: CTE, model, source; an operator such as LEFT_JOIN as "left join". */
+export function kindWord(type: string): string {
+  return type.toLowerCase() === 'cte' ? 'CTE' : type.replace(/[_\s]+/g, ' ').trim().toLowerCase()
+}
+
 /** The inputs of a node: the ids with an edge into it. */
 export function inputsOf(graph: SqlGraphView, id: string): string[] {
   return graph.edges.filter(([, to]) => to === id).map(([from]) => from)
@@ -238,7 +243,7 @@ export function register(on: On, context: FeatureContext) {
       return (
         <Box key="sql-graph" flexDirection="column">
           <Text key="title" bold>{`SQL graph · ${plain(shown.model)}`}</Text>
-          <Text key="hint" dimColor>Compiling the model and asking the Altimate backend…</Text>
+          <Text key="hint" dimColor>{`Building the SQL graph for ${plain(shown.model)}…`}</Text>
         </Box>
       )
     }
@@ -262,7 +267,14 @@ export function register(on: On, context: FeatureContext) {
         </Text>
         {nodes.map(node => {
           const from = inputsOf(graph, node.id).map(id => nameOf.get(id) ?? id)
-          const text = `${plain(node.name)} (${plain(node.type)}) · ${node.columns.length} ${node.columns.length === 1 ? 'column' : 'columns'}${from.length ? ` · from ${from.map(plain).join(', ')}` : ''}`
+          const text = [
+            plain(node.name),
+            kindWord(plain(node.type)),
+            node.columns.length > 0 ? `${node.columns.length} ${node.columns.length === 1 ? 'column' : 'columns'}` : null,
+            from.length ? `reads ${from.map(plain).join(', ')}` : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')
           return <Button key={`node-${node.id}`} label={`${node.id === shown.selected ? '▸' : ' '} ${text}`} onPress={() => select(node.id)} />
         })}
         {chosen ? (
