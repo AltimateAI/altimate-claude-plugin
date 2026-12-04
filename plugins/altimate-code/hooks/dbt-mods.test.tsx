@@ -1917,8 +1917,9 @@ test('/dbt-show runs a model or SQL only; a model name followed by prose runs no
   await $.command.run({ command: 'dbt-show', args: '-- peek\nselect 1 as one' })
   await $.command.run({ command: 'dbt-show', args: 'with a as (select 1) select * from a' })
   await $.command.run({ command: 'dbt-show', args: '(select 1)' })
+  await $.command.run({ command: 'dbt-show', args: 'select(1)' })
   await clock.settle()
-  expect(runs.filter(argv => argv[1] === 'show').slice(before).map(argv => argv[2])).toEqual(['--inline', '--inline', '--inline'])
+  expect(runs.filter(argv => argv[1] === 'show').slice(before).map(argv => argv[2])).toEqual(['--inline', '--inline', '--inline', '--inline'])
   // The exact line from a spec: not SQL, so dbt is not run and no failure band is raised.
   const count = runs.length
   const reply: any = await $.command.run({ command: 'dbt-show', args: 'customers opens a 50-row table pane' })
@@ -1943,6 +1944,10 @@ test('a passing run of some of the failed models takes them off the band; the ba
   await clock.settle()
   expect(await band.find({ type: 'Text', text: /customers/ })).toBeDefined()
   expect(await band.find({ type: 'Text', text: /orders, customers/ })).toBeUndefined()
+  // An exclusion names what was left out, not what ran: it clears nothing.
+  await $.tool.call({ tool: 'Bash', command: 'dbt run --exclude customers' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /customers/ })).toBeDefined()
   await $.tool.call({ tool: 'Bash', command: 'dbt run -s customers' })
   await clock.settle()
   // Only the failed test the run's artifact names is left: a model run does not prove a test passes.

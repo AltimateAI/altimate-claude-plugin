@@ -1053,7 +1053,7 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
     const sameContext = !!current && JSON.stringify(current.options ?? []) === JSON.stringify(options)
     if (current && sameContext && current.root === root && (verb === current.verb || verb === 'build')) {
       if (select === null || select === current.select) await update($, failureAtom, () => null)
-      else {
+      else if (!/(?:^|\s)--(?:exclude|selector)\b/.test(select) && !/(?:^|\s)--(?:exclude|selector)\b/.test(current.select ?? '')) {
         // A pass that names some of the failed models answers for those only: the band keeps the rest, and goes when none are left.
         const named = new Set(select.split(/[\s|]+/).map(one => one.replace(/^[+@]+|\+\d*$/g, '')).filter(Boolean))
         const left = current.failures.filter(one => one.kind === 'project' || one.kind === 'test' || !named.has(one.name))
