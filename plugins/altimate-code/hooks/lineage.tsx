@@ -719,8 +719,8 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
     // The sibling list a walk cycles through was read before this refresh: read it again from the whole graph, and end the walk when its anchor or the model it landed on is gone.
     await update($, walkAtom, prev => {
       if (superseded() || !prev) return prev
-      // A walk whose origin is gone has no way back: it ends. A graph cut around the model cannot say the origin is gone.
-      if (via !== 'tools' && prev.origin !== id && !graph!.nodes[prev.origin]) return null
+      // A walk whose origin is gone has no way back: it ends. A node with no file that other models still ref() is a placeholder, not the origin. A graph cut around the model cannot say the origin is gone.
+      if (via !== 'tools' && prev.origin !== id && (!graph!.nodes[prev.origin] || graph!.nodes[prev.origin]!.path === null)) return null
       // A graph read through altimate-code is cut around the model and cannot vouch for the anchor's other neighbours: the cycle starts again from this model.
       if (via === 'tools') return graph!.nodes[prev.model] ? { ...prev, anchor: prev.model, siblings: [graph!.nodes[prev.model]!] } : null
       const siblings = walkTargets(graph!, prev.anchor, prev.dir)

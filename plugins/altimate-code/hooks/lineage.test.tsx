@@ -3465,6 +3465,17 @@ test('a refresh after the model a walk began on is gone leaves no way back', asy
   await ui.unmount()
 })
 
+test('a refresh after the SQL file the walk began on is deleted leaves no way back, though another model still refs it', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'stg_orders')
+  await press('lineage-down')
+  expect(await ui.find({ key: 'lineage-back' })).toBeDefined()
+  delete sqlFiles['models/stg_orders.sql']
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('a back ends the walk, and the pane lands on the origin the graph shown still has', async ($, on) => {
   const sqlFiles: Record<string, string> = { ...WALK_FILES }
   const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
