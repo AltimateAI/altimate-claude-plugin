@@ -403,6 +403,13 @@ test("the notice follows the command's own favor-state choice", async ($, on) =>
   expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(["Defer is on: models you haven't built in dev are read from prod. /defer off to stop."])
 })
 
+test('an explicit --favor-state in the command gives the favoring notice', async ($, on) => {
+  start($, on, { ...DEFER, favorState: false })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -s child --favor-state' })
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(['Defer is on: models outside your selection are read from prod, even ones built in dev. /defer off to stop.'])
+})
+
 test('with defer off in the project nothing is rewritten and /defer on says why it cannot', async ($, on) => {
   const seen = start($, on, { enabled: false, mode: 'none', defaultTarget: 'dev', targets: ['dev'] })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
