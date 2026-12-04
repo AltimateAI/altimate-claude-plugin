@@ -352,6 +352,17 @@ test('/defer off stops the rewrite for the session, /defer on brings it back, /t
   expect(seen.bash).toEqual(['dbt run', 'dbt run --defer --state /work/prod-state --favor-state --target prod'])
 })
 
+test('the one-time notice waits for the first command to apply: /target as the first command names that target, /defer off announces nothing', async ($, on) => {
+  start($, on, DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const run = (command: string, args: string) => $.command.run({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
+  await run('defer', 'off')
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
+  await run('target', 'prod')
+  await run('defer', 'on')
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(["Defer is on: models you haven't built in prod are read from prod. /defer off to stop."])
+})
+
 test('with defer off in the project nothing is rewritten and /defer on says why it cannot', async ($, on) => {
   const seen = start($, on, { enabled: false, mode: 'none', defaultTarget: 'dev', targets: ['dev'] })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })

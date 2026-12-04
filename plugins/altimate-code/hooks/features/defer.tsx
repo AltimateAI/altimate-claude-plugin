@@ -21,7 +21,7 @@ const deferAtom = atom({ plugin: 'altimate-code', key: 'defer' } as const, null 
 // What /defer and /target added to Claude's last dbt command, for the band, until the next prompt.
 const ranAtom = atom({ plugin: 'altimate-code', key: 'deferRan' } as const, null as string | null)
 // The flags added to each rewritten call, by the call's tool_use_id (the command as it ran when there is none), for its result.
-const addedTo = new Map<string, { command: string; added: string[] }>()
+const addedTo = new Map<string, { command: string; added: string[]; env: string }>()
 const callKey = (e: BashCall) => (typeof e.tool_use_id === 'string' && e.tool_use_id ? e.tool_use_id : `command:${e.command}`)
 
 // The commands that take `--defer` in every dbt version this reads state for (older dbt refuses the option on
@@ -387,12 +387,12 @@ let generation = 0
 const RETRY_MS = 60_000
 
 /** The state the project's setting gives, read on first need and kept for the session (a failed read is tried again after a minute); /defer reset reads it again. */
-async function ensure($: EngineInterface): Promise<DeferState> {
+async function ensure($: EngineInterface, announce = true): Promise<DeferState> {
   const have = await read($, deferAtom)
   if (have && (have.failedAt === null || (await $.clock.now()) - have.failedAt < RETRY_MS)) return have
   const mine = generation
   const started = (loading ??= load($, have).then(async state => {
-    if (mine === generation) await publish($, state)
+    if (mine === generation) await publish($, state, announce)
     return state
   }))
   let state: DeferState
@@ -402,15 +402,20 @@ async function ensure($: EngineInterface): Promise<DeferState> {
     // Another session's read must not be dropped by a caller that was waiting on this one; a read that rejected is not kept.
     if (loading === started) loading = null
   }
-  return mine === generation ? state : await ensure($)
+  return mine === generation ? state : await ensure($, announce)
 }
 
 // Whether this session has been told once that defer is on.
 let announced = false
 
-async function publish($: EngineInterface, state: DeferState) {
+async function publish($: EngineInterface, state: DeferState, announce = true) {
   await update($, deferAtom, () => state)
   await setStatusPart($, 'defer', statusText(state)).catch(() => {})
+  if (announce) await announceOn($, state)
+}
+
+/** Tells the person once per session, when defer is on for the state they will work with. */
+async function announceOn($: EngineInterface, state: DeferState) {
   if (!announced && (state.override ?? state.enabled) && state.stateDir) {
     announced = true
     await Promise.resolve($.ui.toast(DEFER_ON_NOTICE(envOf(state), targetOf(state).name ?? undefined), { timeoutMs: 10000 })).catch(() => {})
@@ -461,7 +466,7 @@ export function register(on: On, context: FeatureContext) {
     try {
       const word = e.args.trim().toLowerCase()
       const started = generation
-      let state = await ensure($)
+      let state = await ensure($, false)
       if (word === 'on' || word === 'off') {
         if (word === 'on' && !state.stateDir) {
           if (started === generation) await publish($, state)
@@ -479,6 +484,7 @@ export function register(on: On, context: FeatureContext) {
         return { text: `Defer and target are back to the project's settings. ${describe(state)}` }
       }
       if (word === '' || word === 'status') {
+        await announceOn($, state)
         return { text: describe(state) }
       }
       return { text: 'Usage: /defer [status|on|off|reset]' }
@@ -492,8 +498,9 @@ export function register(on: On, context: FeatureContext) {
     try {
       const name = e.args.trim()
       const started = generation
-      let state = await ensure($)
+      let state = await ensure($, false)
       if (name === '') {
+        await announceOn($, state)
         return { text: describe(state) }
       }
       if (name === 'reset') {
@@ -592,7 +599,7 @@ export async function bashRewrite($: EngineInterface, e: BashCall): Promise<stri
   if (command === e.command) return null
   // Kept for the call's after phase, which tells Claude what ran (a refused call lets go in bashDropped); at most a few are held.
   if (addedTo.size >= 20) addedTo.delete(addedTo.keys().next().value!)
-  addedTo.set(callKey({ ...e, command }), { command, added })
+  addedTo.set(callKey({ ...e, command }), { command, added, env: envOf(state) })
   return command
 }
 
@@ -614,8 +621,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   addedTo.delete(callKey(e))
   // A rewrite the chain gave up on (its deadline passed) never ran: the command that ran says which did.
   if (kept.command !== e.command) return
-  const state = await read($, deferAtom)
-  const env = state ? envOf(state) : 'state'
+  const env = kept.env
   const text = explainAdded(kept.added.join('; '), env)
   await update($, ranAtom, () => text)
   // What was added, as flags only, with what each does.
