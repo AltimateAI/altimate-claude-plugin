@@ -98,6 +98,8 @@ type Finished = {
 let task: Task | null = null
 let finished: Finished | null = null
 let finishSeq = 0
+/** How long the plan's impact stays over the approval dialog. */
+const PLAN_TOAST_MS = 30_000
 let planSeq = 0
 
 const newTask = (): Task => ({ roots: new Map(), originals: new Map(), copies: new Map() })
@@ -622,7 +624,10 @@ async function planReady($: EngineInterface, e: { plan?: unknown; planFilePath?:
   const view: PlanImpactView = { state: 'ready', models: looked, more }
   await update($, planAtom, () => view)
   // In the transcript too: the band is not drawn while the approval dialog is up, and this line is.
-  $.ui.log(planLines(view).map(line => line.trim()).join(' · '))
+  const summary = planLines(view).map(line => line.trim()).join(' · ')
+  $.ui.log(summary)
+  // The approval dialog fills the screen, and the line above it scrolls out of sight: a toast stays over it while the person reads the plan.
+  $.ui.toast(summary, { timeoutMs: PLAN_TOAST_MS })
 }
 
 /** Which opener family this machine has: macOS, Linux, WSL (Linux under Windows), or Windows itself. */

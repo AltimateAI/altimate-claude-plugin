@@ -757,13 +757,14 @@ export function register(on: On, context: FeatureContext) {
           ) : (
             <Box flexDirection="column">
               <Text dimColor>Press a row to open it</Text>
-              {groups.map(({ run, count }) => (
-                <Button
-                  key={`run-${run.id}`}
-                  label={`${run.failed > 0 ? '✖ ' : ''}dbt ${run.command} · ${whenText(Date.parse(run.completedAt), now)} · ${run.passed} of ${run.total} passed${run.failed > 0 ? ' · failed' : ''}${count > 1 ? ` · ×${count}` : ''}`}
-                  onPress={() => show(run.id)}
-                />
-              ))}
+              {(() => {
+                // Plain rows with their columns lined up, the failed ones marked; a press opens the row.
+                const cells = groups.map(({ run, count }) => [`${run.failed > 0 ? '✖' : '✓'} dbt ${run.command}`, whenText(Date.parse(run.completedAt), now), `${run.passed} of ${run.total} passed${run.failed > 0 ? ' · failed' : ''}${count > 1 ? ` · ×${count}` : ''}`])
+                const widths = [0, 1].map(i => Math.max(...cells.map(row => row[i]!.length)))
+                return groups.map(({ run }, i) => (
+                  <Button key={`run-${run.id}`} plain label={`${cells[i]![0]!.padEnd(widths[0]!)}  ${cells[i]![1]!.padEnd(widths[1]!)}  ${cells[i]![2]}`} onPress={() => show(run.id)} />
+                ))
+              })()}
               {top ? (
                 <Box>
                   <Button key="runs-rerun" label="Re-run" onPress={() => fill(asked(top.commandLine))} />

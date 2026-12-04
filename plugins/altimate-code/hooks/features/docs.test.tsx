@@ -7,7 +7,7 @@ const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
 import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, modelPaths, sentGroups } from './docs'
 import { nothingToReport } from '../inert-features'
-import { playsClear } from '../clear-state.testkit'
+import { playsClear, statusRowShows } from '../clear-state.testkit'
 
 const ROOT = '/repo'
 const MANIFEST_PATH = `${ROOT}/target/manifest.json`
@@ -52,6 +52,22 @@ const PANE = {
   props: { title: 'Altimate docs', isFocused: true, bodyColumns: 90, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
 } as const
 
+const JAFFLE_SCHEMA = `version: 2
+
+models:
+  - name: stg_orders
+    columns:
+      - name: order_id
+        tests:
+          - unique
+      - name: status
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['placed', 'shipped']
+`
+const JAFFLE_STATUS = "'Order status: placed, shipped, completed, return_pending or returned.'"
+
 const BAND = {
   plugin: 'altimate-code',
   component: 'AbovePrompt',
@@ -64,7 +80,7 @@ const REACH = {
     models: [
       { name: 'fct_orders', unique_id: 'model.shop.fct_orders', columns: ['customer_id'], lens_types: { customer_id: 'Original' } },
       { name: 'dim_customers', unique_id: 'model.shop.dim_customers', columns: ['id', 'order_count'], lens_types: { id: 'Alias', order_count: 'Transformation' } },
-      { name: 'rpt_ltv', unique_id: 'model.shop.rpt_ltv', columns: ['spend'], lens_types: { spend: 'Not sure' } },
+      { name: 'rpt_ltv', unique_id: 'model.shop.rpt_ltv', columns: ['spend'], lens_types: { spend: 'Transformation' } },
     ],
     exposures: [],
     truncated: false,
@@ -133,7 +149,7 @@ test('model folders come from dbt_project.yml, in either list style, else models
   expect(modelPaths('name: shop\n')).toEqual(['models'])
 })
 
-test('only Original and Alias columns are candidates; a calculation and an unsure column are not', () => {
+test('Original and Alias columns are candidates, and so is one the lineage is not sure of; a calculation is not', () => {
   const { candidates, unrated } = candidatesFrom(REACH)
   expect(candidates).toEqual([
     { model: 'fct_orders', id: 'model.shop.fct_orders', column: 'customer_id', lens: 'Original' },
@@ -873,13 +889,13 @@ kitTest('an edit\'s first coverage read that comes back late does not replace th
 
 test('/clear drops the "docs N to copy" status part with the offers it counted, which the new conversation does not have', async ($, on) => {
   const clear = playsClear($, on)
-  const { clock, statuses } = await start($, on)
+  const { clock } = await start($, on)
   await $.tool.call(EDIT)
   await clock.settle()
-  expect(statuses.at(-1)).toContain('docs 2 to copy')
+  expect(await statusRowShows($, /docs 2 to copy/)).toBe(true)
   await clear()
   await clock.settle()
-  expect(statuses.at(-1) ?? '').not.toContain('docs')
+  expect(await statusRowShows($, /docs/)).toBe(false)
 })
 
 test('after Apply, /propagate says what was sent rather than that no description was written', async ($, on) => {
@@ -910,3 +926,30 @@ test('the count /propagate gives of what Apply sent starts again after a /clear'
   expect(out.text).toMatch(/^No column description has been written yet/)
 })
 
+
+test('a description added under a column that lists tests is read, quoted with colons and all', () => {
+  const after = JAFFLE_SCHEMA.replace('      - name: status\n', `      - name: status\n        description: ${JAFFLE_STATUS}\n`)
+  expect(changedDescriptions(JAFFLE_SCHEMA, after)).toEqual([{ model: 'stg_orders', column: 'status', description: 'Order status: placed, shipped, completed, return_pending or returned.' }])
+})
+
+test('a downstream column the lineage is not sure of (a select * it cannot expand) is offered unticked, and ticking it sends it with the warning', async ($, on) => {
+  const reach = { severity: 'LOW', column_reach: { models: [{ name: 'orders', unique_id: 'model.shop.orders', columns: ['status'], lens_types: { status: 'Not sure' } }], exposures: [], truncated: false } }
+  const { clock, submitted } = await start($, on, { reach })
+  const result: any = await $.tool.call(EDIT)
+  await clock.settle()
+  expect(result.context).toContain('◆ docs · "customer_id": 1 downstream column may take this description · /propagate ("orders.status")')
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Button', text: /\[ \] orders\.status \(not sure\)/ })).toBeDefined()
+  await pane.press({ key: 'docs-apply' })
+  await clock.settle()
+  expect(submitted).toHaveLength(0)
+  await pane.press({ key: `docs-pick-${MANIFEST_PATH}|stg_orders.customer_id>model.shop.orders.status` })
+  await clock.settle()
+  await pane.press({ key: 'docs-apply' })
+  await clock.settle()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('"orders.status" ("model.shop.orders")')
+  expect(submitted[0]).toContain('copy only if the column carries the value unchanged')
+  await pane.unmount()
+})

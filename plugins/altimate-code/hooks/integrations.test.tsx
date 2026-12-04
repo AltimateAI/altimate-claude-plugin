@@ -6,6 +6,7 @@ const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name
 
 import { register } from './integrations'
 import { STATUS_ORDER } from './status-line'
+import { playsClear } from './clear-state.testkit'
 
 const PANE = {
   plugin: 'altimate-code',
@@ -821,6 +822,21 @@ test('desktop: a newly found integration is offered as an Altimate workspace con
   expect(await band.find({ key: 'hide' })).toMatchObject({ props: { label: 'Later', plain: true } })
   expect(await band.find({ key: 'dismiss' })).toMatchObject({ props: { label: 'Dismiss', role: 'dismiss' } })
   await band.unmount()
+})
+
+test('a /clear keeps the offer for what was found: the machine did not change', async ($, on) => {
+  const clear = playsClear($, on)
+  on('session.end', () => ({ sessionId: 'test' }))
+  const { clock, start } = await offerSession($, on, FOUND, new Map())
+  await start()
+  const before = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  if (!(await before.find({ key: 'connect-all' }))) throw new Error('BEFORE_MISSING')
+  await before.unmount()
+  await clear()
+  await clock.settle()
+  const after = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await after.find({ key: 'connect-all' })).toBeDefined()
+  await after.unmount()
 })
 
 test('Dismiss hides the offer in every later session, until the provider is found anew or the offers are restored', async ($, on) => {

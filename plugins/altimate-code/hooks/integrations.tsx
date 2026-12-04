@@ -7,7 +7,7 @@ import { isApp, paneHeader, section } from './desktop-kit'
 import { featureBandLines, featuresSessionStart, registerFeatures } from './features'
 import { narrowBand, registerLineage, startLineage } from './lineage'
 import { startReviewNotices } from './review-notices'
-import { clearStatusParts, setStatusPart } from './status-line'
+import { clearStatusParts, plainStatusLine, readStatusParts, setStatusPart } from './status-line'
 import { registerTaskImpact, startTaskImpact, taskBand } from './task-impact'
 import { installToolChain } from './tool-chain'
 import { sessionStarted } from './usage'
@@ -149,6 +149,9 @@ function failureText(result: { stdout: string; stderr: string }, command?: strin
 
 // A status read that finishes after a newer one started is dropped, so an older answer never overwrites a newer one.
 let latestRefresh = 0
+// The last status read, which describes the machine rather than the conversation: a /clear empties the session's
+// state, and the offers it held are put back from here.
+let lastStatus: IntegrationsStatus | null = null
 
 async function refresh($: EngineInterface, subcommand: 'status' | 'detect' = 'status') {
   const mine = ++latestRefresh
@@ -157,6 +160,7 @@ async function refresh($: EngineInterface, subcommand: 'status' | 'detect' = 'st
     if (mine !== latestRefresh) return
     const next = parseStatus(result.stdout)
     if (next) {
+      lastStatus = next
       await update($, status, () => next)
       await showStatusLine($, next)
     } else {
@@ -705,6 +709,19 @@ export const register: Register = (on, options) => {
     }
   })
 
+  // Plain facts (what is connected, found, to copy) are drawn here, dim and unmarked; only a problem is pinned.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    const text = plainStatusLine(await readStatusParts($))
+    if (!text) return next(e)
+    const ui = $.ui.resolve(e)
+    return (
+      <ui.Box flexDirection="column">
+        {await next(e)}
+        <ui.Text dimColor>{text}</ui.Text>
+      </ui.Box>
+    )
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     // One band per plugin: the end-of-task lineage summary rides under the integrations one, or alone; each
     // feature's line rides under the lineage one.
@@ -729,7 +746,11 @@ export const register: Register = (on, options) => {
         </ui.Box>
       )
     const pass = async () => tail ?? next(e)
-    const current = await read($, status)
+    let current = await read($, status)
+    if (!current && lastStatus) {
+      // A /clear started this conversation with no status (a render only reads state): the machine's is still true.
+      current = lastStatus
+    }
     const offering = (await read($, bandOffer)) ?? options.integrationsBand !== false
     if (!current || !offering || (await read($, isBandHidden))) return pass()
 

@@ -181,7 +181,7 @@ test('/allow-scan lets the next held command through once, then the one after is
   await clock.settle()
   expect(through.deny).toBeUndefined()
   expect(through.context).toEqual(['cost · orders would scan 20.0 GiB, over the 10.0 GiB limit: allowed once'])
-  expect(statuses.filter(Boolean).at(-1)).not.toContain('held')
+  expect(statuses.at(-1) ?? '').not.toContain('held')
   expect(ran).toEqual(['dbt run -s orders'])
 
   expect(((await $.tool.call(bash('dbt run -s orders'))) as any).deny).toBeDefined()
@@ -613,7 +613,7 @@ test('letting a later command through clears the hold from the status line', asy
   await $.tool.call(bash('dbt run -s orders'))
   await $.tool.call(bash('dbt run -s customers'))
   await clock.settle()
-  expect(statuses.filter(Boolean).at(-1)).not.toContain('held')
+  expect(statuses.at(-1) ?? '').not.toContain('held')
 })
 
 test('a variant of the held command that is not estimated leaves the hold in place', async ($, on) => {

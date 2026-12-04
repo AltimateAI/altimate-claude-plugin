@@ -426,7 +426,7 @@ test("when the task's copy of the manifest is gone it reads the project's and sa
 
 test('a plan going up for approval: the models it names, at the model level, without holding the dialog', async ($, on) => {
   const impact = (args: Record<string, any>) => (args.column ? {} : { test_count: 12, exposures: [], exposures_declared: 0 })
-  const { tools, logs, dialogs, clock, turn, mcpAsked } = await start($, on, { impact })
+  const { tools, logs, toasts, dialogs, clock, turn, mcpAsked } = await start($, on, { impact })
   await $.turn.start({ text: 'plan it', turnId: 'p1' })
   await clock.settle()
   const plan = 'Round revenue in `fct_orders` (models/fct_orders.sql); check `stg_payments` and nothing_like_a_model.'
@@ -439,6 +439,7 @@ test('a plan going up for approval: the models it names, at the model level, wit
     ['model.shop.stg_payments', undefined, MANIFEST],
   ])
   expect(logs).toContain('◆ Before this plan · it names 2 dbt models, nothing has changed yet · fct_orders · 6 downstream models · 12 tests · no exposures declared · stg_payments · 6 downstream models · 12 tests · no exposures declared')
+  expect(toasts).toContain('◆ Before this plan · it names 2 dbt models, nothing has changed yet · fct_orders · 6 downstream models · 12 tests · no exposures declared · stg_payments · 6 downstream models · 12 tests · no exposures declared')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no exposures declared' })).toBeDefined()
   expect(mcpAsked).toEqual([])

@@ -34,6 +34,8 @@ const MAX_CANDIDATES = 50
 
 /** The lens types Power User's propagation keeps: a transformation is not the same value. */
 const COPYABLE = new Set(['Original', 'Alias'])
+/** A column the engine cannot tell is a copy (a star expansion it has no columns for): offered, but left unticked for the person to decide. */
+const UNSURE = 'Not sure'
 
 const docsAtom = atom({ plugin: 'altimate-code', key: 'docs' } as const, null as DocsState | null)
 
@@ -291,7 +293,7 @@ export function candidatesFrom(metadata: any): { candidates: DocsCandidate[]; un
     if (lenses) anyRated = true
     for (const name of columns) {
       const lens = lenses?.[String(name)]
-      if (typeof lens === 'string' && COPYABLE.has(lens)) {
+      if (typeof lens === 'string' && (COPYABLE.has(lens) || lens === UNSURE)) {
         candidates.push({ model: String(one.name), ...(typeof one.unique_id === 'string' && { id: one.unique_id }), column: String(name), lens: lens as DocsCandidate['lens'] })
       }
     }
@@ -309,7 +311,7 @@ export function propagationLine(group: DocsGroup): string {
   // Names come from the project and this line goes to Claude, so each is a quoted string: data, not instructions.
   const names = group.candidates.slice(0, MAX_NAMES).map(one => JSON.stringify(`${one.model}.${one.column}`))
   const more = group.candidates.length > MAX_NAMES ? `, +${group.candidates.length - MAX_NAMES} more` : ''
-  return `◆ docs · ${JSON.stringify(group.column)}: ${plural(group.candidates.length, 'downstream column')} can take this description · /propagate (${names.join(', ')}${more})`
+  return `◆ docs · ${JSON.stringify(group.column)}: ${plural(group.candidates.length, 'downstream column')} ${group.candidates.some(one => one.lens !== UNSURE) ? 'can' : 'may'} take this description · /propagate (${names.join(', ')}${more})`
 }
 
 /** The groups a request is written for: one whose candidates are all unticked is left out of it, so Apply leaves its offer be. */
@@ -327,7 +329,7 @@ export function applyPrompt(groups: DocsGroup[], skipped: string[]): string | nu
     blocks.push(
       [
         `Take the description of ${name(group.model, group.column)} as it is written in ${JSON.stringify(group.file)} (dbt project at ${JSON.stringify(group.manifest.replace(/\/target\/manifest\.json$/, ''))}), and put it on:`,
-        ...picked.map(one => `- ${name(one.model, one.column)}${one.id ? ` (${JSON.stringify(one.id)})` : ''}, ${one.lens === 'Alias' ? 'renamed from it' : 'carried as is'}`),
+        ...picked.map(one => `- ${name(one.model, one.column)}${one.id ? ` (${JSON.stringify(one.id)})` : ''}, ${one.lens === 'Alias' ? 'renamed from it' : one.lens === UNSURE ? 'ticked by the person, though the lineage could not confirm it: read its SQL first and copy only if the column carries the value unchanged' : 'carried as is'}`),
       ].join('\n'),
     )
   }
@@ -485,7 +487,10 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       const replaced = new Set(groups.map(g => groupKey(g.manifest, g.model, g.column)))
       const kept = state.groups.filter(g => !replaced.has(groupKey(g.manifest, g.model, g.column)))
       const all = [...kept, ...groups].slice(-MAX_GROUPS)
-      return { ...state, groups: all, skipped: state.skipped.filter(key => all.some(g => key.startsWith(groupPrefix(g)))) }
+      // A column the lineage could not confirm starts unticked: the person decides whether it is a copy.
+      const unsure = groups.flatMap(g => g.candidates.filter(one => one.lens === UNSURE).map(one => candidateKey(g, one)))
+      const skipped = [...new Set([...state.skipped, ...unsure])]
+      return { ...state, groups: all, skipped: skipped.filter(key => all.some(g => key.startsWith(groupPrefix(g)))) }
     })
     await showStatus($)
     for (const group of groups) lines.push(propagationLine(group))
@@ -742,7 +747,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
                       { node: <Button key={`docs-pick-${key}`} plain label={mark} onPress={() => update($, docsAtom, prev => ({ ...(prev ?? empty()), skipped: ticked ? [...(prev?.skipped ?? []), key] : (prev?.skipped ?? []).filter(k => k !== key) }))} />, text: mark },
                       one.column,
                       one.model,
-                      one.lens === 'Alias' ? 'Renamed' : 'Same name',
+                      one.lens === 'Alias' ? 'Renamed' : one.lens === UNSURE ? 'Not sure' : 'Same name',
                     ]
                   }),
                 },
@@ -823,7 +828,7 @@ export function register(on: On, context: FeatureContext) {
                 <Button
                   key={`docs-pick-${key}`}
                   plain
-                  label={`${ticked ? '[x]' : '[ ]'} ${one.model}.${one.column} (${one.lens === 'Alias' ? 'renamed' : 'as is'})`}
+                  label={`${ticked ? '[x]' : '[ ]'} ${one.model}.${one.column} (${one.lens === 'Alias' ? 'renamed' : one.lens === UNSURE ? 'not sure' : 'as is'})`}
                   onPress={() => update($, docsAtom, prev => ({ ...(prev ?? empty()), skipped: ticked ? [...(prev?.skipped ?? []), key] : (prev?.skipped ?? []).filter(k => k !== key) }))}
                 />
               )

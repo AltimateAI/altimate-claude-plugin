@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
+import { statusRowShows } from '../clear-state.testkit'
 import { effective, rewriteDefer, rewriteDeferCommand, runsHere, runsInProject, statusText } from './defer'
 
 const on = { stateDir: '/work/prod-state' }
@@ -272,7 +273,8 @@ test('through the plugin, Claude’s dbt commands run with --defer --state when 
   await $.tool.call({ tool: 'Bash', command: 'dbt build -s x' })
   await $.tool.call({ tool: 'Bash', command: 'dbt build --state ./mine' })
   expect(seen.bash).toEqual(['dbt build --defer --state /work/prod-state --favor-state -s x', 'dbt build --state ./mine'])
-  expect(seen.statuses.at(-1)).toContain('dbt dev · defer prod-state')
+  expect(await statusRowShows($, /dbt dev · defer prod-state/)).toBe(true)
+  expect(seen.statuses.filter(Boolean)).toEqual([])
 })
 
 test('a dbt project below the project, even under dbt_packages, keeps its own settings; the shell folder from an earlier cd counts', async ($, on) => {
@@ -355,9 +357,9 @@ test('a new session clears the status line and the overrides of the one before',
   const seen = start($, on, DEFER)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'target', args: 'prod', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
-  expect(seen.statuses.at(-1)).toContain('dbt prod (session)')
+  expect(await statusRowShows($, /dbt prod \(session\)/)).toBe(true)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-  expect(String(seen.statuses.at(-1))).not.toContain('dbt prod')
+  expect(await statusRowShows($, /dbt prod/)).toBe(false)
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
   expect(seen.bash.at(-1)).toBe('dbt run --defer --state /work/prod-state --favor-state')
 })

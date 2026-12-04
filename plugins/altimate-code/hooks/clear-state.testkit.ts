@@ -43,3 +43,11 @@ export function playsClear($: any, on: any, options: { holdWriteOf?: { key: stri
     written.clear()
   }
 }
+
+/** Whether the plugin's status row (drawn under the prompt when nothing is wrong) shows text matching `text`. */
+export async function statusRowShows($: any, text: RegExp): Promise<boolean> {
+  const row = await $.ui.mount({ plugin: 'altimate-code', component: 'StatusLine', surface: 'terminal', props: { text: null, isManaged: false, isWorking: false, maxRows: 3, columns: 120 } })
+  const found = (await row.find({ type: 'Text', text })) !== undefined
+  await row.unmount()
+  return found
+}

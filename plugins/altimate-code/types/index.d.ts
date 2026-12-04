@@ -595,7 +595,7 @@ export interface DocsCandidate {
   /** The model's unique_id: names repeat across packages and versions. */
   id?: string
   column: string
-  lens: 'Original' | 'Alias'
+  lens: 'Original' | 'Alias' | 'Not sure'
 }
 
 /** A description Claude wrote, and the downstream columns that can take it. */
