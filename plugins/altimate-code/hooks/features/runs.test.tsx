@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import type { RunRecord } from '../../types'
 import { testLabelFromId, testParts, whenText } from '../dbt-mods-core'
-import { fitStore, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, resultsInvocations, shownCommand, summaryLine, toRecord, utf8Length, withRun, writer } from './runs'
+import { fitStore, headline, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, middleCut, nodeLabel, orderedRows, outcomeParts, resultsInvocations, shortCommand, shortWhen, shownCommand, statusMark, summaryLine, toRecord, utf8Length, withRun, wrapCommand, writer } from './runs'
 
 const ROOT = '/repo'
 const T0 = Date.parse('2026-11-13T10:00:00.000Z')
@@ -911,14 +911,14 @@ for (const surface of ['terminal'] as const) {
     await $.tool.call({ tool: 'Bash', command: 'uv run dbt build -s fct_sales' })
 
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Button', text: /✖ dbt build +.+ +1 of 2 failed/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /✗ uv run dbt build -s fct_sales +.+ +1 of 2 failed/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: 'Press a row to open it' })).toBeDefined()
     expect(await ui.find({ key: 'runs-rerun' })).toBeDefined()
     expect(await ui.find({ key: 'runs-retry' })).toBeDefined()
     await ui.press({ key: 'run-inv-9' })
 
-    const rows = await ui.findAll({ type: 'Text', text: /^(error|success) / })
-    expect(rows.map(row => row.text)).toEqual(['error fct_sales 1.5s', 'success stg_orders 1.5s'])
+    const rows = await byKey(ui, /^row-/)
+    expect(rows.map((row: any) => String(row.text).replace(/\s+/g, ' '))).toEqual(['✗ fct_sales 1.5s', '✓ stg_orders 1.5s'])
 
     await ui.press({ key: 'runs-rerun' })
     await ui.press({ key: 'runs-retry' })
@@ -1013,38 +1013,42 @@ test('desktop: the header gives the last run\'s result; Re-run failed is the one
   await ui.unmount()
 })
 
-test('desktop: a run\'s detail lists Failures first as Test, Model and Message, then a Passed count that opens on press', async ($, on) => {
-  await start($, on, () => view('inv-9', FAILED_RUN()))
+test('desktop: a run\'s detail has one results table with failures first, the selected row\'s message, and the buttons below in order', async ($, on) => {
+  const { filled } = await start($, on, () => view('inv-9', FAILED_RUN()))
   await $.tool.call({ tool: 'Bash', command: 'uv run dbt build -s orders' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'run-inv-9' })
-  expect(await ui.find({ type: 'Text', text: 'FAILURES · 1' })).toBeDefined()
-  for (const header of ['Test', 'Model', 'Message']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'not_null' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'orders.amount' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Got 3 results, configured to fail if != 0' })).toBeDefined()
-  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
-  expect(texts.indexOf('FAILURES · 1')).toBeLessThan(texts.indexOf('PASSED · 2'))
-  expect(await ui.find({ key: 'runs-ask' })).toBeDefined()
-  expect(((await ui.find({ key: 'runs-ask' })) as any).props.variant).toBe('secondary')
-  // The passed ones are a count until asked for.
-  expect(await ui.find({ type: 'Text', text: 'unique_orders_order_id' })).toBeUndefined()
-  await ui.press({ key: 'runs-passed-show' })
-  expect(await ui.find({ type: 'Text', text: 'unique_orders_order_id' })).toBeDefined()
+  for (const header of ['Node', 'Time']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✗ 1 failed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✓ 2 passed' })).toBeDefined()
+  const labels = (await byKey(ui, /^row-/)).map((one: any) => String(one.props.label))
+  expect(labels).toEqual(['not_null · orders.amount', 'orders', 'unique · orders.order_id'])
+  // The first row is selected: its full name and message sit under the table.
+  expect(await ui.find({ type: 'Text', text: 'not_null_orders_amount' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Got 3 results, configured to fail if != 0/ })).toBeDefined()
+  await ui.press({ key: 'row-1' })
+  expect(await ui.find({ type: 'Text', text: /Got 3 results/ })).toBeUndefined()
+  // Buttons are at the bottom: Re-run, Re-run failed, Explain, then Back.
+  const order = (await byKey(ui, /^runs-(rerun|retry|ask|back)$/)).map((one: any) => String(one.props.label))
+  expect(order).toEqual(['Re-run', 'Re-run failed', 'Explain', 'Back'])
+  const all = (await ui.findAll({ type: 'Button' })).map((one: any) => one.key)
+  expect(all.indexOf('runs-rerun')).toBeGreaterThan(all.indexOf('row-2'))
+  await ui.press({ key: 'runs-rerun' })
+  expect(filled).toEqual(['Run this command:\n```\ncd /repo && uv run dbt build -s orders\n```'])
   await ui.press({ key: 'runs-back' })
   expect(await ui.find({ key: 'run-inv-9' })).toBeDefined()
   await ui.unmount()
 })
 
-test('desktop: skipped nodes are counted in the result and listed in their own section', async ($, on) => {
+test('desktop: skipped nodes are counted in the summary and listed grey at the end', async ($, on) => {
   await start($, on, () => view('inv-s', [['model.shop.orders', 'success', null], ['model.shop.downstream', 'skipped', null], ['model.shop.later', 'no-op', null]]))
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: 'Last: dbt build · 1 passed, 2 skipped' })).toBeDefined()
   await ui.press({ key: 'run-inv-s' })
-  expect(await ui.find({ type: 'Text', text: 'SKIPPED · 2' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'downstream' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'later' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '– 2 skipped' })).toBeDefined()
+  expect(await ui.find({ key: 'runs-retry' })).toBeUndefined()
+  expect(await ui.find({ key: 'runs-ask' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -1054,7 +1058,7 @@ test('desktop: every retained failure is shown, and nodes beyond the retained ro
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'run-inv-f' })
-  expect(await ui.find({ type: 'Text', text: `bad${MAX_ROWS - 1}` })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: `bad${MAX_ROWS - 1}` })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /and 5 more nodes/ })).toBeDefined()
   await ui.unmount()
 })
@@ -1134,8 +1138,104 @@ test('desktop: the run detail shows the command without its folder and fills an 
   await ui.press({ key: 'run-inv-9' })
   expect(await ui.find({ type: 'Text', text: 'dbt build -s +fct_orders' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^cd \/repo/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: 'not_null_orders_id' })).toBeDefined()
+  expect(((await ui.find({ key: 'row-0' })) as any).props.label).toBe('not_null_orders_id')
   expect(await ui.find({ type: 'Text', text: 'a91c2f3b4d' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: '—' })).toBeDefined()
+  await ui.unmount()
+})
+
+const LONG_TEST = 'test.shop.accepted_values_stg_orders_status__placed__shipped__completed__return_pending__returned.abc12345de'
+const LONG_RUN = (): Row[] => [
+  ['model.shop.stg_orders', 'success', null],
+  [LONG_TEST, 'fail', 'Got 1 result, configured to fail if != 0'],
+  ['test.shop.not_null_stg_orders_order_id.0a1b2c3d4e', 'pass', null],
+]
+const LONG_COMMAND = 'cd /Users/me/jaffle && .venv/bin/dbt build --select "test_name:accepted_values" --target dev --defer --state prod-state'
+
+const byKey = async (ui: any, pattern: RegExp) => (await ui.findAll({ type: 'Button' })).filter((one: any) => pattern.test(String(one.key)))
+const record = (rows: Row[], command = LONG_COMMAND, completedAt = AFTER): RunRecord => toRecord(view('inv-x', rows, 'build', completedAt) as any, { commandLine: command, retryLine: 'dbt retry' })!
+
+test('the shown command drops the folder prefix and the launcher path, and wraps at spaces with a hanging indent', () => {
+  expect(shortCommand(LONG_COMMAND)).toBe('dbt build --select "test_name:accepted_values" --target dev --defer --state prod-state')
+  expect(shortCommand('cd /a && uv run /x/.venv/bin/dbt test')).toBe('uv run dbt test')
+  const lines = wrapCommand(shortCommand(LONG_COMMAND), 40)
+  expect(lines).toEqual(['dbt build --select', '  "test_name:accepted_values" --target', '  dev --defer --state prod-state'])
+  for (const line of lines) expect(line.length).toBeLessThanOrEqual(42)
+  // A token longer than the width keeps its own line, whole.
+  expect(wrapCommand('dbt run --select aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 20)).toEqual(['dbt run --select', '  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'])
+})
+
+test('the header is one summary line: failures first, a local short time, and the date only when it is not today', () => {
+  const run = record(LONG_RUN())
+  expect(outcomeParts(run).map(part => [part.text, part.tone])).toEqual([['✗ 1 failed', 'error'], ['✓ 2 passed', 'success']])
+  const at = new Date(AFTER)
+  const time = at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(/[  ]/g, ' ')
+  expect(headline(run, T0)).toBe(`dbt build · ✗ 1 failed · ✓ 2 passed · 4.2s · ${time}`)
+  expect(shortWhen(AFTER, T0)).toBe(time)
+  const later = T0 + 2 * 24 * 3600_000
+  expect(shortWhen(AFTER, later)).toBe(`${at.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${time}`)
+  expect(headline(run, later)).toContain(', ')
+  expect(shortWhen('not a date', T0)).toBe('')
+  const passing = record([['model.shop.a', 'success', null], ['model.shop.b', 'warn', null], ['model.shop.c', 'skipped', null]])
+  expect(outcomeParts(passing).map(part => [part.text, part.tone])).toEqual([['✓ 1 passed', 'success'], ['! 1 warn', 'warning'], ['– 1 skipped', undefined]])
+})
+
+test('status marks: green ✓, red ✗, yellow !, grey –', () => {
+  expect(['success', 'pass', 'warn', 'skipped', 'error', 'fail'].map(status => statusMark(status))).toEqual([
+    { icon: '✓', tone: 'success' }, { icon: '✓', tone: 'success' }, { icon: '!', tone: 'warning' }, { icon: '–', tone: undefined }, { icon: '✗', tone: 'error' }, { icon: '✗', tone: 'error' },
+  ])
+})
+
+test('a long generic test name reads as test · model.column when the run lists the model, else it is cut in the middle', () => {
+  const run = record(LONG_RUN())
+  const row = orderedRows(run)[0]!
+  expect(row.status).toBe('fail')
+  expect(nodeLabel(row, ['stg_orders'], 60)).toBe('accepted_values · stg_orders.status')
+  const cut = nodeLabel(row, [], 30)
+  expect(cut).toHaveLength(30)
+  expect(cut).toContain('…')
+  expect(cut.startsWith('accepted_values')).toBe(true)
+  expect(cut.endsWith('status')).toBe(true)
+  expect(middleCut('short', 30)).toBe('short')
+  expect(orderedRows(run).map(one => one.status)).toEqual(['fail', 'success', 'pass'])
+})
+
+test('terminal: the detail leads with the summary, then the short command, an aligned table, the selected row\'s message and a footer of keys that act', async ($, on) => {
+  const { filled } = await start($, on, () => view('inv-l', LONG_RUN()))
+  await $.tool.call({ tool: 'Bash', command: LONG_COMMAND })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'run-inv-l' })
+  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text).replace(/\s+/g, ' ').trim())
+  const at = (pattern: RegExp) => texts.findIndex(text => pattern.test(text))
+  const summary = at(/^dbt build/)
+  expect(summary).toBeGreaterThanOrEqual(0)
+  expect(texts[summary]).toMatch(/✗ 1 failed.*✓ 2 passed/)
+  expect(texts.some(text => text.includes('cd /') || text.includes('.venv/bin'))).toBe(false)
+  expect(at(/^dbt build --select/)).toBeGreaterThan(-1)
+  expect(await ui.find({ key: 'runs-back' })).toBeDefined()
+  const rows = (await byKey(ui, /^row-/)).map((row: any) => String(row.text).replace(/\s+/g, ' '))
+  expect(rows).toEqual(['✗ accepted_values · stg_orders.status 1.5s', '✓ stg_orders 1.5s', '✓ not_null · stg_orders.order_id 1.5s'])
+  // The selected (failed) row shows its message.
+  expect(texts.some(text => text === 'Got 1 result, configured to fail if != 0')).toBe(true)
+  // The footer holds only keys that act: back, re-run, re-run failed (a failure exists), copy.
+  const keys = (await byKey(ui, /^runs-/)).map((one: any) => String(one.props.hotkey))
+  expect(keys).toEqual(['b', 'r', 'f', 'c'])
+  // The buttons sit below the table.
+  const all = (await ui.findAll({ type: 'Button' })).map((one: any) => one.key)
+  expect(all.indexOf('runs-back')).toBeGreaterThan(all.indexOf('row-2'))
+  await ui.press({ key: 'row-1' })
+  expect((await ui.findAll({ type: 'Text' })).some((one: any) => String(one.text) === 'Got 1 result, configured to fail if != 0')).toBe(false)
+  await ui.press({ key: 'runs-rerun' })
+  expect(filled).toEqual([`Run this command:\n\`\`\`\n${LONG_COMMAND}\n\`\`\``])
+  await ui.unmount()
+})
+
+test('terminal: a run with no failure has no re-run failed key, and the list rows use the same icons and the short command', async ($, on) => {
+  await start($, on, () => view('inv-p', [['model.shop.a', 'success', null]]))
+  await $.tool.call({ tool: 'Bash', command: 'cd /x && .venv/bin/dbt build' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Button', text: /✓ dbt build +.+ +1 of 1 passed/ })).toBeDefined()
+  await ui.press({ key: 'run-inv-p' })
+  expect(await ui.find({ key: 'runs-retry' })).toBeUndefined()
+  expect((await byKey(ui, /^runs-/)).map((one: any) => String(one.props.hotkey))).toEqual(['b', 'r', 'c'])
   await ui.unmount()
 })
