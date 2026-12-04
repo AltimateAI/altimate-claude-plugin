@@ -263,56 +263,68 @@ export function shortPath(file: string): string {
 
 export type SqlRow = { no: string; text: string }
 
-/** Where a line may be cut: after a space, a comma or an operator, never inside a word or a quoted string. */
-function cutPoint(text: string, from: number, width: number): number {
-  let quote = ''
-  let best = -1
-  for (let i = from; i < text.length && i < from + width; i++) {
-    const ch = text[i]
-    if (quote) {
-      if (ch === quote) quote = ''
-      continue
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch
-      continue
-    }
-    if (i + 1 < text.length && i + 1 - from <= width && /[ ,=<>+\-*/|]/.test(ch) && text.slice(0, i + 1).trim() !== '' && !(ch === ' ' && text[i + 1] === ' ')) best = i + 1
-  }
-  if (best > from) return best
-  // A quoted string or a word longer than the line may be cut anywhere, but only then.
-  return -1
+/** Terminal cells one character takes: two for wide and fullwidth forms, none for combining marks. */
+function cells(ch: string): number {
+  const c = ch.codePointAt(0)!
+  if (c === 0 || (c >= 0x300 && c <= 0x36f) || c === 0x200d || (c >= 0xfe00 && c <= 0xfe0f)) return 0
+  if ((c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd)) return 2
+  return 1
 }
+const widthOf = (chars: readonly string[]) => chars.reduce((n, ch) => n + cells(ch), 0)
 
-/** The SQL as rows that fit `columns`: a line number on the first row of each line, a blank gutter on its continuations, which hang two columns under the line's own indent and break at a token boundary. */
+/** The SQL as rows that fit `columns` terminal cells: a line number on the first row of each line, a blank gutter on its continuations, which hang two columns under the line's own indent and break after a space, comma or operator outside a quoted string. A word or string longer than the row is cut where the row ends, with nothing dropped. */
 export function wrapSql(source: string, startLine: number, columns: number): { rows: SqlRow[]; wrapped: boolean } {
   const lines = source.split('\n')
   const digits = String(startLine + lines.length - 1).length
-  const gutter = digits + 2
-  const room = Math.max(10, columns - gutter)
+  const room = Math.max(10, columns - digits - 2)
   const rows: SqlRow[] = []
   let wrapped = false
   lines.forEach((line, index) => {
     const no = String(startLine + index).padStart(digits)
-    const indent = line.match(/^\s*/)![0]
-    const hang = Math.min(indent.length + 2, Math.floor(room / 2))
-    let rest = line.replace(/\s+$/, '')
+    const indent = line.match(/^\s*/)![0].length
+    const hang = Math.min(indent + 2, Math.floor(room / 2))
+    let rest = Array.from(line.replace(/\s+$/, ''))
     let first = true
-    let width = room
+    let quote = ''
     for (;;) {
-      if (rest.length <= width) {
-        rows.push({ no: first ? no : ' '.repeat(digits), text: first ? rest : ' '.repeat(hang) + rest })
+      const width = first ? room : room - hang
+      const pad = first ? '' : ' '.repeat(hang)
+      const label = first ? no : ' '.repeat(digits)
+      if (widthOf(rest) <= width) {
+        rows.push({ no: label, text: pad + rest.join('') })
         break
       }
       wrapped = true
-      let at = cutPoint(rest, 0, width)
-      if (at < 0) at = width
-      const head = rest.slice(0, at).replace(/\s+$/, '')
-      rows.push({ no: first ? no : ' '.repeat(digits), text: first ? head : ' '.repeat(hang) + head })
-      rest = rest.slice(at).replace(/^\s+/, '')
+      // The longest head that fits, then the last boundary inside it.
+      let end = 0
+      let used = 0
+      while (end < rest.length && used + cells(rest[end]) <= width) used += cells(rest[end++])
+      end = Math.max(end, 1)
+      let q = quote
+      let cut = -1
+      let cutQuote = ''
+      for (let i = 0; i < end; i++) {
+        const ch = rest[i]
+        if (q) {
+          if (ch === q) q = ''
+        } else if (ch === "'" || ch === '"') q = ch
+        else if (i + 1 < rest.length && /[ ,=<>+\-*/|]/.test(ch) && rest.slice(0, i + 1).join('').trim() !== '' && !(ch === ' ' && rest[i + 1] === ' ')) {
+          cut = i + 1
+          cutQuote = q
+        }
+      }
+      if (cut > 0) {
+        rows.push({ no: label, text: pad + rest.slice(0, cut).join('').replace(/\s+$/, '') })
+        rest = rest.slice(cut)
+        while (rest.length && rest[0] === ' ') rest.shift()
+        quote = cutQuote
+      } else {
+        rows.push({ no: label, text: pad + rest.slice(0, end).join('') })
+        rest = rest.slice(end)
+        quote = q
+      }
       first = false
-      width = room - hang
-      if (!rest) break
+      if (!rest.length) break
     }
   })
   return { rows, wrapped }

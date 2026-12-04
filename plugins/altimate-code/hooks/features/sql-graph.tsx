@@ -319,6 +319,8 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const SHOWN_LINES = 40
   const body = lines.length > SHOWN_LINES ? `${lines.slice(0, SHOWN_LINES).join('\n')}\n… ${lines.length - SHOWN_LINES} more lines` : sql
   const wrappedSql = wrapSql(body, span ? span.start : 1, columns)
+  const SHOWN_ROWS = 120
+  const sqlRows = wrappedSql.rows.length > SHOWN_ROWS ? [...wrappedSql.rows.slice(0, SHOWN_ROWS), { no: '', text: `… ${wrappedSql.rows.length - SHOWN_ROWS} more rows not shown` }] : wrappedSql.rows
   const what = kind === 'CTE' ? 'this CTE' : 'this node'
   const select = (id: string) => later($, () => showing($, shown.request, { selected: id, note: null }))
   const copy = (press: any) =>
@@ -359,7 +361,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
           <Text key="sql-head" bold>{`${plain(chosen.name)} · ${kind}${lineRange}`}</Text>
           {!body ? <Text key="sql-text">(no SQL)</Text> : wrappedSql.wrapped || !Code ? (
             <Box key="sql-rows" flexDirection="column">
-              {wrappedSql.rows.map((row, i) => <Text key={`sql-row-${i}`}><Text dimColor>{`${row.no}  `}</Text>{row.text}</Text>)}
+              {sqlRows.map((row, i) => <Text key={`sql-row-${i}`}><Text dimColor>{`${row.no}  `}</Text>{row.text}</Text>)}
             </Box>
           ) : <Code key="sql-code" source={body} language="sql" startLine={span ? span.start : 1} wrap="wrap" />}
         </Box>

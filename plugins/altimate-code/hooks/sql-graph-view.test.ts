@@ -209,3 +209,18 @@ test('wrapSql leaves lines that fit alone and hard-breaks only a token longer th
   expect(rows.length).toBeGreaterThan(1)
   expect(rows.map(row => row.text.trim()).join('')).toBe(long)
 })
+
+test('wrapSql keeps quote state across a hard break, keeps literal spaces, and counts wide characters as two cells', () => {
+  const quoted = `select '${'a'.repeat(30)}' as abcdefghijklmnopqrst`
+  const { rows } = wrapSql(quoted, 1, 25)
+  expect(rows.map(row => row.text.trim()).join('')).toContain('as abcdefghijklmnopqrst'.replace(' ', ''))
+  expect(rows.some(row => row.text.trim() === 'abcdefghijklmnopqrst' || row.text.includes(' abcdefghijklmnopqrst'))).toBe(true)
+  const spaced = `'${'a'.repeat(10)}${' '.repeat(6)}${'b'.repeat(10)}'`
+  const kept = wrapSql(spaced, 1, 15).rows
+  expect(kept.length).toBeGreaterThan(1)
+  expect(kept.map((row, i) => (i ? row.text.slice(2) : row.text)).join('')).toBe(spaced)
+  const wide = wrapSql('select 日本語日本語日本語日本語', 1, 14)
+  for (const row of wide.rows) expect(Array.from(row.text).reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2e80 ? 2 : 1), 0) + 3).toBeLessThanOrEqual(14)
+  expect(wide.rows.length).toBeGreaterThan(1)
+  expect(wide.rows[1].no).toBe(' ')
+})

@@ -306,8 +306,8 @@ test('the SQL of a selected node is cut at a limit and says how much was left ou
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'node-cte:big' })
   await clock.settle()
-  // The text is one long token: it wraps in the pane, and the cut notice is still the last row.
-  expect(await ui.find({ type: 'Text', text: /… \d+ more characters not shown$/ })).toBeDefined()
+  // The text is one long token: it wraps in the pane, and the pane shows a bounded number of rows and says how many were left out.
+  expect(await ui.find({ type: 'Text', text: /… \d+ more rows not shown$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /TAILMARK/ })).toBeUndefined()
   await ui.unmount()
 })
