@@ -297,7 +297,10 @@ export function writer(invocations: readonly Invocation[], written: string | nul
 // ---------------------------------------------------------------------------------------------------
 
 /** One run as it is kept: the counts of every node, the rows failures first, each message cut. */
-export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLine' | 'retryLine'>): RunRecord | null {
+/** A record also keeps how many nodes warned, counted before the rows are cut. */
+type Counted = RunRecord & { warned?: number }
+
+export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLine' | 'retryLine'>): Counted | null {
   const completedAt = view.completedAt ?? ''
   // Without an invocation id the finish time stands in; it is only unique per project, so the project is part of it.
   const id = view.invocationId ?? (completedAt ? `${view.projectDir ?? ''}\u0000${completedAt}` : null)
@@ -315,6 +318,7 @@ export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLin
     passed: view.passed,
     failed: view.failed,
     skipped: view.skipped,
+    warned: view.results.filter(row => row.status === 'warn').length,
     rows: rows.slice(0, MAX_ROWS).map(row => ({
       ...row,
       message: row.message === null ? null : row.message.length > MAX_MESSAGE ? `${row.message.slice(0, MAX_MESSAGE)}…` : row.message,
@@ -415,7 +419,7 @@ export function statusMark(status: string): { icon: string; tone: Tone } {
 
 /** What a run came to, failures first: `✗ 1 failed`, `✓ 2 passed`, `! 1 warn`, `– 1 skipped`. */
 export function outcomeParts(run: RunRecord): { text: string; tone: Tone }[] {
-  const warned = run.rows.filter(row => row.status === 'warn').length
+  const warned = (run as Counted).warned ?? run.rows.filter(row => row.status === 'warn').length
   const passed = Math.max(0, run.passed - warned)
   const parts: { text: string; tone: Tone }[] = []
   if (run.failed > 0) parts.push({ text: `✗ ${run.failed} failed`, tone: 'error' })
@@ -746,7 +750,7 @@ export function register(on: On, context: FeatureContext) {
       }
       const header = paneHeader(
         { Box, Text },
-        open ? { key: 'runs-header', title: PANE_TITLE, subtitle: shortCommand(open.commandLine) } : { key: 'runs-header', title: PANE_TITLE, status: { text: `Last: dbt ${target.command} · ${outcome(target)}`, tone: tone(target) }, actions },
+        open ? { key: 'runs-header', title: PANE_TITLE } : { key: 'runs-header', title: PANE_TITLE, status: { text: `Last: dbt ${target.command} · ${outcome(target)}`, tone: tone(target) }, actions },
       )
       if (!open) {
         return (
@@ -789,6 +793,11 @@ export function register(on: On, context: FeatureContext) {
             ))}
             <Text dimColor>{` · ${[seconds(open.elapsedSec), shortWhen(open.completedAt, now)].filter(Boolean).join(' · ')}`}</Text>
           </Text>
+          <Box key="runs-command" flexDirection="column">
+            {wrapCommand(shortCommand(open.commandLine), 72).map((line, i) => (
+              <Text key={`command-${i}`} dimColor>{line}</Text>
+            ))}
+          </Box>
           <Box key="runs-results" flexDirection="column" marginTop={1}>
             {desktopTable(
               { Box, Text },

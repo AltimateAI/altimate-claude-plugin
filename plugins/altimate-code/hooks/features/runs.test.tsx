@@ -1239,3 +1239,23 @@ test('terminal: a run with no failure has no re-run failed key, and the list row
   expect((await byKey(ui, /^runs-/)).map((one: any) => String(one.props.hotkey))).toEqual(['b', 'r', 'c'])
   await ui.unmount()
 })
+
+test('warnings beyond the retained rows are still counted as warnings, not as passed', () => {
+  const rows: Row[] = Array.from({ length: MAX_ROWS + 10 }, (_, i) => [`model.shop.w${i}`, 'warn', null])
+  const run = toRecord({ ...(view('inv-w', rows, 'build', AFTER) as any), passed: MAX_ROWS + 10 } as any, { commandLine: 'dbt build', retryLine: null })!
+  expect(outcomeParts(run).map(part => part.text)).toEqual([`! ${MAX_ROWS + 10} warn`])
+})
+
+test('desktop: the summary comes before the command, which is dim and wraps at a word', async ($, on) => {
+  await start($, on, () => view('inv-c', LONG_RUN()))
+  await $.tool.call({ tool: 'Bash', command: LONG_COMMAND })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'run-inv-c' })
+  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  const summary = texts.findIndex(text => text.startsWith('dbt build · ✗ 1 failed'))
+  const command = texts.findIndex(text => text.startsWith('dbt build --select'))
+  expect(summary).toBeGreaterThanOrEqual(0)
+  expect(command).toBeGreaterThan(summary)
+  expect(texts.filter(text => text.includes('cd /') || text.includes('.venv'))).toEqual([])
+  await ui.unmount()
+})
