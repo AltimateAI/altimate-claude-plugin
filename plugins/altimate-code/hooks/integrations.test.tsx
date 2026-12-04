@@ -837,6 +837,27 @@ test('a /clear keeps the offer for what was found: the machine did not change', 
   const after = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
   expect(await after.find({ key: 'connect-all' })).toBeDefined()
   await after.unmount()
+  const reply: any = await $.command.run({ command: 'integrations', args: 'dismiss', origin: { kind: 'composer' } } as any)
+  expect(String(reply.text)).not.toMatch(/Nothing is offered/)
+})
+
+test('a /clear keeps what was dismissed and the pane and /integrations dismiss still see the offer', async ($, on) => {
+  const clear = playsClear($, on)
+  on('session.end', () => ({ sessionId: 'test' }))
+  const kept = new Map<string, unknown>()
+  const { clock, start } = await offerSession($, on, FOUND, kept)
+  await start()
+  const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  await band.press({ key: 'dismiss' })
+  await clock.settle()
+  await band.unmount()
+  await clear()
+  await clock.settle()
+  const after = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
+  expect(await after.find({ key: 'connect-all' })).toBeUndefined()
+  await after.unmount()
+  const reply: any = await $.command.run({ command: 'integrations', args: 'restore', origin: { kind: 'composer' } } as any)
+  expect(reply.text).toBe('Showing 1 integration found: GitHub')
 })
 
 test('Dismiss hides the offer in every later session, until the provider is found anew or the offers are restored', async ($, on) => {

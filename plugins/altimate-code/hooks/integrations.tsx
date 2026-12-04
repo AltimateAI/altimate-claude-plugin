@@ -63,18 +63,22 @@ const offerKey = (one: Provider) => [one.state, (one.found?.source ?? one.source
 async function loadDismissed($: EngineInterface) {
   const saved = await Promise.resolve().then(() => $.store.get(DISMISSED_KEY)).catch(() => null)
   const valid = saved && typeof saved === 'object' ? Object.entries(saved as Record<string, unknown>).filter(([, one]) => typeof one === 'string') : []
-  await update($, dismissed, () => Object.fromEntries(valid) as Record<string, string>)
+  lastDismissed = Object.fromEntries(valid) as Record<string, string>
+  await update($, dismissed, () => lastDismissed)
   const offer = await Promise.resolve().then(() => $.store.get(BAND_OFFER_KEY)).catch(() => null)
-  await update($, bandOffer, () => (typeof offer === 'boolean' ? offer : null))
+  lastOffer = typeof offer === 'boolean' ? offer : null
+  await update($, bandOffer, () => lastOffer)
 }
 
 /** Keeps the person's choice of offering new integrations, for this session and the next ones. */
 async function saveBandOffer($: EngineInterface, on: boolean) {
+  lastOffer = on
   await update($, bandOffer, () => on)
   await Promise.resolve().then(() => $.store.set(BAND_OFFER_KEY, on)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
 }
 
 async function saveDismissed($: EngineInterface, next: Record<string, string>) {
+  lastDismissed = next
   await update($, dismissed, () => next)
   // Kept for this session either way; say so when it cannot be kept for the next ones.
   await Promise.resolve().then(() => $.store.set(DISMISSED_KEY, next)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
@@ -82,14 +86,14 @@ async function saveDismissed($: EngineInterface, next: Record<string, string>) {
 
 /** The providers the band offers now: found on this machine, and not dismissed in the place and account they were found in. */
 async function foundOffers($: EngineInterface): Promise<Provider[]> {
-  const current = await read($, status)
-  const turnedDown = await read($, dismissed)
+  const current = await readStatus($)
+  const turnedDown = await readDismissed($)
   return (current?.providers ?? []).filter(one => (one.state === 'detected' || one.found) && turnedDown[one.id] !== offerKey(one))
 }
 
 /** Dismisses what the band offers now, for good: it comes back only for a provider found anew, or from the pane. */
 async function dismissOffers($: EngineInterface, offered: Provider[]) {
-  await saveDismissed($, { ...(await read($, dismissed)), ...Object.fromEntries(offered.map(one => [one.id, offerKey(one)])) })
+  await saveDismissed($, { ...(await readDismissed($)), ...Object.fromEntries(offered.map(one => [one.id, offerKey(one)])) })
 }
 
 const ICON: Record<Provider['state'], string> = {
@@ -152,6 +156,23 @@ let latestRefresh = 0
 // The last status read, which describes the machine rather than the conversation: a /clear empties the session's
 // state, and the offers it held are put back from here.
 let lastStatus: IntegrationsStatus | null = null
+// The person's dismissals and choice of offering, as last loaded or set: they too describe the person, not the conversation.
+let lastDismissed: Record<string, string> = {}
+let lastOffer: boolean | null = null
+
+/** The status last read: a /clear starts the conversation with none, and the machine's is still true. */
+async function readStatus($: EngineInterface) {
+  return (await read($, status)) ?? lastStatus
+}
+
+async function readDismissed($: EngineInterface) {
+  const now = await read($, dismissed)
+  return Object.keys(now).length > 0 ? now : lastDismissed
+}
+
+async function readOffer($: EngineInterface) {
+  return (await read($, bandOffer)) ?? lastOffer
+}
 
 async function refresh($: EngineInterface, subcommand: 'status' | 'detect' = 'status') {
   const mine = ++latestRefresh
@@ -687,7 +708,7 @@ export const register: Register = (on, options) => {
       if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
         await saveDismissed($, {})
         await update($, isBandHidden, () => false)
-        if (!(await read($, status))) return { text: 'Still looking for integrations on this machine: the offers will show when it finishes.' }
+        if (!(await readStatus($))) return { text: 'Still looking for integrations on this machine: the offers will show when it finishes.' }
         const offered = await foundOffers($)
         return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')}` }
       }
@@ -746,16 +767,12 @@ export const register: Register = (on, options) => {
         </ui.Box>
       )
     const pass = async () => tail ?? next(e)
-    let current = await read($, status)
-    if (!current && lastStatus) {
-      // A /clear started this conversation with no status (a render only reads state): the machine's is still true.
-      current = lastStatus
-    }
-    const offering = (await read($, bandOffer)) ?? options.integrationsBand !== false
+    const current = await readStatus($)
+    const offering = (await readOffer($)) ?? options.integrationsBand !== false
     if (!current || !offering || (await read($, isBandHidden))) return pass()
 
     // Only what is new to the person: a provider they dismissed, in the place and account it was dismissed in, stays quiet.
-    const turnedDown = await read($, dismissed)
+    const turnedDown = await readDismissed($)
     const undecided = (one: Provider) => turnedDown[one.id] !== offerKey(one)
     const stopped = current.providers.filter(one => (one.state === 'rejected' || one.state === 'expired') && undecided(one))
     const found = current.providers.filter(one => (one.state === 'detected' || one.found) && undecided(one))
@@ -823,9 +840,9 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
-    const current = await read($, status)
+    const current = await readStatus($)
     // Only a dismissal that still holds: one for a provider found elsewhere or with another account is a new offer.
-    const turnedDown = await read($, dismissed)
+    const turnedDown = await readDismissed($)
     const stillTurnedDown = (current?.providers ?? []).filter(one => turnedDown[one.id] === offerKey(one))
     const running = await read($, busy)
     const note = await read($, message)
@@ -851,7 +868,7 @@ export const register: Register = (on, options) => {
         dismissedCount: stillTurnedDown.length,
         details: await read($, detailsOf),
         errorShown: await read($, errorDetails),
-        offering: (await read($, bandOffer)) ?? options.integrationsBand !== false,
+        offering: (await readOffer($)) ?? options.integrationsBand !== false,
       })
     }
 
