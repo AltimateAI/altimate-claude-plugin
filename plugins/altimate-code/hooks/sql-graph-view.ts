@@ -115,7 +115,7 @@ export function laneRows(nodes: readonly Node[], edges: readonly [string, string
     const cells: string[] = []
     for (let i = 0; i < Math.max(lanes.length, last + 1); i++) {
       const across = i > col && i < last
-      const glyph = i === col ? '●' : arriving.includes(i) ? '┘' : forks.includes(i) ? '┐' : lanes[i] !== null && lanes[i] !== undefined ? (across ? '┼' : '│') : across ? '─' : ' '
+      const glyph = i === col ? '●' : arriving.includes(i) ? (i < last ? '┴' : '┘') : forks.includes(i) ? (i < last ? '┬' : '┐') : lanes[i] !== null && lanes[i] !== undefined ? (across ? '┼' : '│') : across ? '─' : ' '
       cells.push(glyph + (i >= col && i < last ? '─' : ' '))
     }
     rows.set(node.id, cells)
@@ -180,7 +180,7 @@ export function tableLines(rows: readonly FlowRow[], selected: string | null, co
 function blanked(sql: string): string {
   const blank = (m: string) => m.replace(/[^\n]/g, ' ')
   return sql
-    .replace(/\{%-?\s*(set\s+\w+|macro\s[^%]*|call\b[^%]*)-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
+    .replace(/\{%-?\s*(set\s+\w+|macro\s[^%]*|call\b[^%]*?)\s*-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
     .replace(/'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, blank)
     .replace(/"(?:[^"]|"")*"|`[^`]*`/g, m => m.replace(/[()]/g, '_'))
 }
@@ -192,7 +192,22 @@ export type Span = { start: number; end: number; text: string }
 /** A CTE's own lines in the model file: its first and last line numbers and the text as written, outdented. */
 export function cteSpan(source: string, name: string): Span | null {
   const bare = blanked(source)
-  const head = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)${escape(name)}\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'i').exec(bare)
+  const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)${escape(name)}\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
+  // Of the definitions of that name, the outermost one: a CTE inside another CTE is not the model's own.
+  const depthAt = (at: number) => {
+    let d = 0
+    for (let i = 0; i < at; i++) d += bare[i] === '(' ? 1 : bare[i] === ')' ? -1 : 0
+    return d
+  }
+  let head: RegExpExecArray | null = null
+  let best = Infinity
+  for (let m = pattern.exec(bare); m; m = pattern.exec(bare)) {
+    const d = depthAt(m.index)
+    if (d < best) {
+      best = d
+      head = m
+    }
+  }
   if (!head) return null
   const start = head.index + head[1]!.length
   let depth = 0

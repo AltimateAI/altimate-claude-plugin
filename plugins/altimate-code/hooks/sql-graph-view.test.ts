@@ -111,3 +111,10 @@ test('a clause that feeds another consumer as well as its CTE keeps that depende
   expect(flow.edges).toContainEqual(['a', 'x'])
   expect(flow.edges).toContainEqual(['x', 'y'])
 })
+
+test('a three-way split and a merge beside a split use the joining glyphs ┬ and ┴, and the outermost CTE of a name wins', () => {
+  const nodes = [node('a', 'model'), node('b', 'cte'), node('c', 'cte'), node('d', 'cte')]
+  expect(laneRows(nodes as any, [['a', 'b'], ['a', 'c'], ['a', 'd']]).get('a')).toBe('●─┬─┐ ')
+  const source = 'with outer_cte as (with orders as (select 1) select * from orders), orders as (select 2) select 1'
+  expect(cteSpan(source, 'orders')?.text).toBe('orders as (select 2)')
+})
