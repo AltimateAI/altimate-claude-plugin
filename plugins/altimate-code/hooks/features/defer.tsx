@@ -435,10 +435,12 @@ async function announceOn($: EngineInterface, state: DeferState) {
 export async function deferShowArgs($: EngineInterface, root: string, args: string[]): Promise<{ args: string[]; note: string | null }> {
   const at = args.indexOf('show')
   if (at < 0) return { args, note: null }
-  const state = await ensure($).catch(() => null)
+  const state = await ensure($, false).catch(() => null)
   if (!state?.projectDir || state.projectDir.replace(/[\\/]+$/, '') !== root.replace(/[\\/]+$/, '')) return { args, note: null }
   const options = effective(state)
   const has = (names: string[]) => args.some(word => names.some(name => word === name || word.startsWith(`${name}=`)))
+  // A replay that keeps a target of its own runs somewhere the notice would not name.
+  if (!has(['--target', '-t'])) await announceOn($, state)
   const flags = deferFlags('show', options, { hasDefer: has(['--defer', '--no-defer']), hasState: has(['--state']), hasTarget: has(['--target', '-t']), hasFavor: has(['--favor-state', '--no-favor-state']) })
   if (flags.length === 0 || has(['--project-dir'])) return { args, note: null }
   const parts: string[] = []
