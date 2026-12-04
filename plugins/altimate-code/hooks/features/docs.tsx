@@ -804,7 +804,7 @@ export function register(on: On, context: FeatureContext) {
     if (isApp(e)) return desktopPane($, { Box, Button, Text }, state, groups, drawn, picked)
     return (
       <Box flexDirection="column">
-        <Text bold>docs</Text>
+        <Text bold>{PANE_TITLE}</Text>
         {coverage ? (
           <Text dimColor>
             {coverage.model}: {coverage.documented} of {coverage.total} columns documented ({coverage.percent}%)
@@ -828,7 +828,7 @@ export function register(on: On, context: FeatureContext) {
                 <Button
                   key={`docs-pick-${key}`}
                   plain
-                  label={`${ticked ? '[x]' : '[ ]'} ${one.model}.${one.column} (${one.lens === 'Alias' ? 'renamed' : one.lens === UNSURE ? 'not sure' : 'as is'})`}
+                  label={`${ticked ? '[x]' : '[ ]'} ${one.model}.${one.column} (${one.lens === 'Alias' ? 'renamed' : one.lens === UNSURE ? 'not confirmed, check first' : 'as is'})`}
                   onPress={() => update($, docsAtom, prev => ({ ...(prev ?? empty()), skipped: ticked ? [...(prev?.skipped ?? []), key] : (prev?.skipped ?? []).filter(k => k !== key) }))}
                 />
               )
@@ -837,11 +837,15 @@ export function register(on: On, context: FeatureContext) {
         ))}
         {groups.length ? (
           <Box>
-            <Button
-              key="docs-apply"
-              label={`Apply to ${plural(picked, 'column')}`}
-              onPress={() => applyOffers($, drawn)}
-            />
+            {picked > 0 ? (
+              <Button
+                key="docs-apply"
+                label={`Apply to ${plural(picked, 'column')}`}
+                onPress={() => applyOffers($, drawn)}
+              />
+            ) : (
+              <Text dimColor>Tick a column to copy the description to it. </Text>
+            )}
             <Button
               key="docs-dismiss"
               label="Dismiss"

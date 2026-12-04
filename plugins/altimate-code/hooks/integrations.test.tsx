@@ -857,7 +857,7 @@ test('a /clear keeps what was dismissed and the pane and /integrations dismiss s
   expect(await after.find({ key: 'connect-all' })).toBeUndefined()
   await after.unmount()
   const reply: any = await $.command.run({ command: 'integrations', args: 'restore', origin: { kind: 'composer' } } as any)
-  expect(reply.text).toBe('Showing 1 integration found: GitHub')
+  expect(reply.text).toBe('Showing 1 integration found: GitHub · answer the offer above')
 })
 
 test('Dismiss hides the offer in every later session, until the provider is found anew or the offers are restored', async ($, on) => {
@@ -899,7 +899,7 @@ test('/integrations restore brings a dismissed offer back without opening the pa
   await hidden.unmount()
   const reply: any = await $.command.run({ command: 'integrations', args: 'restore', origin: { kind: 'composer' } } as any)
   await clock.settle()
-  expect(reply.text).toBe('Showing 1 integration found: GitHub')
+  expect(reply.text).toBe('Showing 1 integration found: GitHub · answer the offer above')
   expect(kept.get('integrations-band-dismissed')).toEqual({})
   const shown = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
   expect(await shown.find({ key: 'connect-all' })).toBeDefined()
@@ -1405,5 +1405,5 @@ test('/integrations dismiss is the band\'s Dismiss from the keyboard, and restor
   const again: any = await $.command.run({ command: 'integrations', args: 'dismiss', origin: { kind: 'composer' } } as any)
   expect(again.text).toBe('Nothing is offered to dismiss.')
   const restored: any = await $.command.run({ command: 'integrations', args: 'restore', origin: { kind: 'composer' } } as any)
-  expect(restored.text).toBe('Showing 1 integration found: GitHub')
+  expect(restored.text).toBe('Showing 1 integration found: GitHub · answer the offer above')
 })

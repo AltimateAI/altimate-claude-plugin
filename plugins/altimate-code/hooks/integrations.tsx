@@ -710,7 +710,7 @@ export const register: Register = (on, options) => {
         await update($, isBandHidden, () => false)
         if (!(await readStatus($))) return { text: 'Still looking for integrations on this machine: the offers will show when it finishes.' }
         const offered = await foundOffers($)
-        return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')}` }
+        return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')} · answer the offer above` }
       }
       // `/integrations dismiss` is the band's Dismiss from the keyboard.
       if (/^\s*dismiss\s*$/i.test(String(e.args ?? ''))) {

@@ -376,9 +376,10 @@ function describe(state: DeferState | null): string {
   const defer =
     on && state.stateDir
       ? `Defer is on${session}: comparing with ${state.stateDir}${state.favorState ? ', favoring it' : ''}.`
-      : `Defer is off${session}: ${(state.reason ?? 'no state to compare with').replace(/[.\s]+$/, '')}.`
+      : `Defer is off${session}: ${(state.reason ?? 'no production run to compare with (set --state to enable)').replace(/[.\s]+$/, '')}.`
   const target = `Target: ${state.target ?? state.defaultTarget ?? 'profile default'}${state.target ? ' (set for this session)' : ''}.`
-  return [defer, target, state.targets.length ? `Other targets: ${state.targets.filter(one => one !== (state.target ?? state.defaultTarget)).join(', ')}.` : null].filter(Boolean).join(' ')
+  const others = state.targets.filter(one => one !== (state.target ?? state.defaultTarget))
+  return [defer, target, others.length ? `Other targets: ${others.join(', ')}.` : null].filter(Boolean).join(' ')
 }
 
 /** Adds this feature's own hooks. */

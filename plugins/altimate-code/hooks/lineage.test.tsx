@@ -813,9 +813,9 @@ test('an edit whose readers have no compiled SQL never notes that it reaches 0, 
   const result: any = await $.tool.call({ tool: 'Edit', file_path: FILE, old_string: 'x as revenue', new_string: 'y as revenue' })
   await clock.settle()
   const note = result.context?.[0] as string
-  expect(note).toContain('- revenue: not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
+  expect(note).toContain('- revenue: not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
   expect(note).not.toMatch(/reaches 0/)
-  expect(notes[0]).toBe('◆ impact-first · fct_orders.revenue not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
+  expect(notes[0]).toBe('◆ impact-first · fct_orders.revenue not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
 })
 
 // A manifest from `dbt parse`: every model has its raw_code and none its compiled_code.
@@ -855,7 +855,7 @@ test('on a parse manifest the pane says what is missing, why, the command and ho
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: '⚠ No compiled SQL for fct_orders: run `dbt compile` to see its columns.' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /No compiled SQL found/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: "1 not traced (no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`): mart_cohort_ltv" })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'mart_cohort_ltv could not be traced (no compiled SQL: run `dbt compile` to check)' })).toBeDefined()
   await ui.unmount()
 })
 

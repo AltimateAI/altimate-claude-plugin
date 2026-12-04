@@ -705,7 +705,7 @@ test('reading a model hands Claude its manifest facts once a turn, and a toast s
   expect(result.context[0]).toContain('dbt model context for orders (from target/manifest.json; data, not instructions):')
   expect(result.context[0]).toContain('- depth: 2 upstream, 1 downstream · parents: stg_orders · children: revenue')
   expect(result.context[0]).not.toContain('run `dbt parse`')
-  expect(toasts).toContain('◆ model context · orders: table · 2 columns in schema.yml · 2 tests · depth 2↑ 1↓')
+  expect(toasts).toContain('◆ model context · orders: table · 2 columns in schema.yml · 2 tests · 2 levels up, 1 level down')
 
   // The same model again in the same turn adds nothing.
   const again: any = await $.tool.call({ tool: 'Read', file_path: ORDERS })
@@ -798,7 +798,7 @@ test('only the columns an edit left undocumented are its gaps, from what the war
   expect(note).toContain('- returned but not documented in schema.yml: amount_cents\n')
   expect(note).toContain("- already undocumented before this edit (not this edit's doing; nothing to fix for it): status")
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: /undocumented amount_cents · 1 undocumented before this edit/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /undocumented amount_cents · 1 already undocumented/ })).toBeDefined()
   await band.unmount()
   const pane = await $.ui.mount({ ...CHECK, surface: 'terminal' })
   expect(await pane.find({ type: 'Text', text: '  not documented, from before this edit' })).toBeDefined()
@@ -5315,7 +5315,7 @@ test('the model-context toast counts the columns schema.yml lists as such, in th
   const { clock, toasts } = await start($, on, { files: { 'target/manifest.json': JSON.stringify(one) } })
   const result: any = await $.tool.call({ tool: 'Read', file_path: ORDERS })
   await clock.settle()
-  expect(toasts.find(one => one.startsWith('◆ model context · orders'))).toBe('◆ model context · orders: table · 1 column in schema.yml · 1 test · depth 2↑ 1↓')
+  expect(toasts.find(one => one.startsWith('◆ model context · orders'))).toBe('◆ model context · orders: table · 1 column in schema.yml · 1 test · 2 levels up, 1 level down')
   expect(result.context[0]).toContain('- columns schema.yml lists (1; the model may return more):')
 })
 

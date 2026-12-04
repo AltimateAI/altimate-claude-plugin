@@ -268,12 +268,12 @@ test('an edited model is traced downstream at the task end for the band; the rep
   expect(directional(tools)).toEqual([{ manifest_path: frozen(), model: 'fct_orders', column: 'revenue', change_type: 'modify', direction: 'downstream' }])
   expect(writes.has(REPORT)).toBe(false)
   // One log line: the transcript draws a newline in a log as a replacement glyph.
-  expect(logs).toContain('◆ Lineage after this task · 1 model changed · fct_orders · 6 downstream models · revenue  reaches 4 columns in 3 models (2 end columns) · 3 more may change · ⚠ Partly traced: 1 model not read')
+  expect(logs).toContain('◆ Lineage after this task · 1 model changed · fct_orders · 6 downstream models · revenue  reaches 4 columns in 3 models · 3 more may change · ⚠ Partly traced: 1 model not read')
 
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: '◆ Lineage after this task · 1 model changed' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: '  revenue  reaches 4 columns in 3 models (2 end columns) · 3 more may change' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '  revenue  reaches 4 columns in 3 models · 3 more may change' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: '⚠ Partly traced: 1 model not read' })).toBeDefined()
   expect(await band.find({ key: 'lineage-open' })).toBeDefined()
 
@@ -438,10 +438,10 @@ test('a plan going up for approval: the models it names, at the model level, wit
     ['model.shop.fct_orders', undefined, MANIFEST],
     ['model.shop.stg_payments', undefined, MANIFEST],
   ])
-  expect(logs).toContain('◆ Before this plan · it names 2 dbt models, nothing has changed yet · fct_orders · 6 downstream models · 12 tests · no exposures declared · stg_payments · 6 downstream models · 12 tests · no exposures declared')
-  expect(toasts).toContain('◆ Before this plan · it names 2 dbt models, nothing has changed yet · fct_orders · 6 downstream models · 12 tests · no exposures declared · stg_payments · 6 downstream models · 12 tests · no exposures declared')
+  expect(logs.filter(one => one.includes('Before this plan'))).toEqual([])
+  expect(toasts).toContain('◆ Plan touches 2 dbt models: fct_orders (6 downstream), stg_payments (6 downstream)')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no exposures declared' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no dashboards declared' })).toBeDefined()
   expect(mcpAsked).toEqual([])
   // No report for a plan: nothing has changed.
   expect(await band.find({ key: 'lineage-report-open' })).toBeUndefined()
@@ -1007,10 +1007,10 @@ test('a column whose downstream models have no compiled SQL is not shown as reac
   })
   const line = logs.find(one => one.startsWith('◆ Lineage after this task'))!
   expect(line).not.toMatch(/reaches 0/)
-  expect(line).toContain('revenue  not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
+  expect(line).toContain('revenue  not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: '  revenue  not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: '  revenue  reaches 0 columns in 0 models (0 end columns) · 2 more may change' })).toBeUndefined()
+  expect(await band.find({ type: 'Text', text: '  revenue  not traced: 2 downstream models have no compiled SQL (run `dbt compile`)' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '  revenue  reaches 0 columns in 0 models · 2 more may change' })).toBeUndefined()
   await band.press({ key: 'lineage-report-open' })
   await clock.settle()
   const report = embedded(writes.get(REPORT)!)
@@ -1018,7 +1018,7 @@ test('a column whose downstream models have no compiled SQL is not shown as reac
   expect(JSON.stringify(report.focuses[0].impact)).toContain('The reach of')
   expect(JSON.stringify(report.focuses[0].impact)).toContain('no compiled SQL')
   // The downstream section carries the reason, so the page never says no model carries the value.
-  expect(report.focuses[0].down).toEqual({ hops: [], truncated: false, error: 'The reach is unknown: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`).' })
+  expect(report.focuses[0].down).toEqual({ hops: [], truncated: false, error: 'The reach is unknown: 2 downstream models have no compiled SQL (run `dbt compile`).' })
   // Upstream gives the missing compiled SQL as the reason, never "a constant".
   const upstream = JSON.stringify(report.focuses[0].upstream)
   expect(upstream).toContain(`can't be traced upstream: the manifest has no compiled SQL for ",{"code":"fct_orders"}`)

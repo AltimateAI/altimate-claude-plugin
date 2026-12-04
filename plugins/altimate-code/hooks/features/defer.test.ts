@@ -529,7 +529,7 @@ test('the terminal status is short plain sentences, and says when a target is se
   start($, on, NO_DEFER)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const reply = async (command: string, args: string) => ((await $.command.run({ command, args, ...composer })) as any).text
-  expect(await reply('defer', 'status')).toBe('Defer is off: no state to compare with. Target: dev. Other targets: prod.')
+  expect(await reply('defer', 'status')).toBe('Defer is off: no production run to compare with (set --state to enable). Target: dev. Other targets: prod.')
   await reply('target', 'prod')
-  expect(await reply('defer', 'status')).toBe('Defer is off: no state to compare with. Target: prod (set for this session). Other targets: dev.')
+  expect(await reply('defer', 'status')).toBe('Defer is off: no production run to compare with (set --state to enable). Target: prod (set for this session). Other targets: dev.')
 })

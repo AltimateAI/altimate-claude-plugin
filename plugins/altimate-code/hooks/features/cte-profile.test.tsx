@@ -148,7 +148,7 @@ test('/profile-ctes lists the CTEs read-only, then times each with write permiss
   expect(texts.some(text => text.startsWith('slow: at least half'))).toBe(true)
   expect(await ui.find({ key: 'cte-send' })).toBeDefined()
   expect(await ui.find({ key: 'cte-stop' })).toBeUndefined()
-  expect(toasts.some(text => text === 'Slowest step: the payments CTE (line 3), +250 ms')).toBe(true)
+  expect(toasts.some(text => text === 'Slowest: payments, +250 ms')).toBe(true)
   await ui.unmount()
 })
 

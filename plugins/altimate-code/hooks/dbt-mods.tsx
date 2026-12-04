@@ -1088,7 +1088,13 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
   const names = failures.map(one => one.name)
   noteProblem(`dbt ${verb} failed`, failures[0]!.message)
   if (await appOnly($)) $.ui.toast(`✖ dbt ${verb} failed: ${failures[0]!.label ?? names[0]}${names.length > 1 ? ` (+${names.length - 1} more)` : ''}`, { timeoutMs: 8000 })
-  else $.ui.toast(`✖ dbt ${verb} failed · ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3}` : ''} · Explain or Fix above the prompt`, { timeoutMs: 8000 })
+  else {
+    // A long test name keeps its start and its end, so the toast fits the screen instead of running off it.
+    const short = (name: string) => (name.length > 40 ? `${name.slice(0, 22)}…${name.slice(-16)}` : name)
+    const shown = names.slice(0, 3).map(short)
+    const listed = shown.join(', ').length > 60 ? shown.slice(0, 1) : shown
+    $.ui.toast(`✖ dbt ${verb} failed · ${listed.join(', ')}${names.length > listed.length ? ` +${names.length - listed.length}` : ''} · Explain or Fix above the prompt`, { timeoutMs: 8000 })
+  }
   return view
 }
 
@@ -1906,6 +1912,8 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
     // models this turn did not edit goes when it edits others.
     if (check && bandIsStale(`check:${check.at}:${check.model}`) && check.status !== 'running') check = null
     if (failure && bandIsStale(`failure:${failure.at}:${failure.command}`) && editedModels.size && !failure.failures.some(one => failureTouches(one, editedModels, modelOfPath))) failure = null
+    // A check from before a failed run no longer says the model is fine.
+    if (failure && check && check.status !== 'running' && check.at < failure.at) check = null
     // Never two bands about different models: the newer one stays.
     if (failure && check && !failure.failures.some(one => one.name === check!.model || one.model === check!.model)) {
       if (failure.at >= check.at) check = null
@@ -1970,7 +1978,7 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
               check.missing.length ? `missing ${check.missing.join(', ')}` : null,
               check.undocumented.length ? `undocumented ${check.undocumented.join(', ')}` : null,
               check.status === 'ok' && check.columns !== null ? (check.undocumentedBefore?.length ? 'no new gaps with schema.yml' : 'match schema.yml') : null,
-              check.undocumentedBefore?.length && !check.oldGapsSaid ? `${check.undocumentedBefore.length} undocumented before this edit` : null,
+              check.undocumentedBefore?.length && !check.oldGapsSaid ? `${check.undocumentedBefore.length} already undocumented` : null,
               check.ranFrom ? `ran from ${check.ranFrom}` : null,
               ...(app ? [`${(check.ms / 1000).toFixed(1)}s`] : []),
             ]

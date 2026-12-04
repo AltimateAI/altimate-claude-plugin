@@ -306,7 +306,7 @@ export function unknownReach(answer: ColumnAnswer | null): string | null {
     return `not traced: ${count(unseen.length, 'downstream model')} may read it without naming it (${how})`
   }
   const missing = (answer.unresolved ?? []).filter(one => /no compiled sql/i.test(String(one?.reason ?? ''))).length
-  if (missing > 0 && missing >= unread) return `not traced: ${count(missing, 'downstream model')} ${missing === 1 ? 'has' : 'have'} no compiled SQL (\`dbt parse\` writes none; run \`dbt compile\`)`
+  if (missing > 0 && missing >= unread) return `not traced: ${count(missing, 'downstream model')} ${missing === 1 ? 'has' : 'have'} no compiled SQL (run \`dbt compile\`)`
   if (missing > 0) return `not traced: ${count(unread, 'downstream model')} could not be read (${missing} with no compiled SQL: run \`dbt compile\`)`
   const why = (answer.unresolved ?? []).map(one => String(one?.reason ?? '')).find(Boolean)
   return `not traced: ${count(unread, 'downstream model')} could not be read${why ? ` (${why})` : ''}`
@@ -375,7 +375,7 @@ export function summaryLines(view: TaskSummaryView): string[] {
       else {
         const r = col.reach
         // What the value reaches, and how many more it may reach: nothing is reported unaffected.
-        const parts = [`reaches ${plural(r.columns, 'column')} in ${plural(r.models, 'model')} (${plural(r.ends, 'end column')})`]
+        const parts = [`reaches ${plural(r.columns, 'column')} in ${plural(r.models, 'model')}`]
         parts.push(`${r.mayCarry} more may change`)
         lines.push(`  ${name} ${parts.join(' · ')}`)
       }
@@ -385,13 +385,15 @@ export function summaryLines(view: TaskSummaryView): string[] {
     if (model.moreValues) lines.push(`  + ${plural(model.moreValues, 'more column')} whose values may change, in the report`)
   }
   // The tick only when nothing was left out: a changed column past the three traced may reach models the traced ones do not.
+  // A column already says it was not traced (and why): the footer does not say the same fact again.
+  const said = view.models.some(one => one.columns.some(col => col.note?.startsWith('not traced')))
   if (view.unresolved > 0 || view.truncated || (view.unseen ?? 0) > 0) {
     const why = [
-      view.unresolved ? `${plural(view.unresolved, 'model')} not read` : '',
-      view.unseen ? `${plural(view.unseen, 'model')} may read it without naming it` : '',
+      view.unresolved && !said ? `${plural(view.unresolved, 'model')} not read` : '',
+      view.unseen && !said ? `${plural(view.unseen, 'model')} may read it without naming it` : '',
       view.truncated ? 'the trace hit its limit' : '',
     ].filter(Boolean).join('; ')
-    lines.push(`⚠ Partly traced: ${why}`)
+    if (why) lines.push(`⚠ Partly traced: ${why}`)
   } else if (view.state === 'ready' && view.models.some(one => one.columns.some(col => col.reach)) && view.models.every(one => !one.more)) {
     lines.push('✓ Every downstream model was read')
   }
@@ -409,7 +411,7 @@ export function planLines(view: PlanImpactView): string[] {
     else {
       const parts = [`${plural(model.modelLevel ?? 0, 'downstream model')}`]
       if (model.tests !== null) parts.push(plural(model.tests, 'test'))
-      if (model.exposures !== null) parts.push(model.exposures > 0 ? plural(model.exposures, 'exposure') : model.declared === 0 ? 'no exposures declared' : 'no exposures downstream')
+      if (model.exposures !== null) parts.push(model.exposures > 0 ? plural(model.exposures, 'dashboard') : model.declared === 0 ? 'no dashboards declared' : 'no dashboards downstream')
       lines.push(`${model.name} · ${parts.join(' · ')}`)
     }
   }

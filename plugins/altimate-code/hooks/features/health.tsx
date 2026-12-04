@@ -569,7 +569,7 @@ async function drawStatus($: EngineInterface, issues: readonly HealthInsight[]) 
 function tell($: EngineInterface, problem: string) {
   if (problem === toldProblem || problem === NEEDS_CLI || problem === NO_CLI) return
   toldProblem = problem
-  $.ui.toast(`◆ ${problem}`, { timeoutMs: 8000 })
+  $.ui.toast(`◆ ${problem.replace(/(?:[A-Za-z]:)?(?:[\\/][\w.~-]+){2,}/g, path => path.split(/[\\/]/).pop() ?? path)}`, { timeoutMs: 8000 })
 }
 
 /**

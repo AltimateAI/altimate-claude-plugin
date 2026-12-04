@@ -157,6 +157,20 @@ export function kindWord(type: string): string {
   return type.toLowerCase() === 'cte' ? 'CTE' : type.replace(/[_\s]+/g, ' ').trim().toLowerCase()
 }
 
+const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer)\s+)*(?:join|group\s+by|order\s+by|where|having|qualify|union|limit|window)\b/i
+
+/** A node as the pane names it: a clause such as `GROUP BY x` by what it feeds, a final select that shares a CTE's name as "name (final select)". */
+export function nodeLabel(graph: SqlGraphView, node: SqlGraphView['nodes'][number]): string {
+  if (node.type.toLowerCase() !== 'cte' && CLAUSE.test(node.name.trim())) {
+    const kind = node.name.trim().match(CLAUSE)![0].toLowerCase().replace(/\s+/g, ' ')
+    const target = graph.edges.find(([from]) => from === node.id)?.[1]
+    const into = graph.nodes.find(one => one.id === target)
+    return `${kind} in ${into ? nodeLabel(graph, into) : 'the final select'}`
+  }
+  const twin = node.type.toLowerCase() !== 'cte' && graph.nodes.some(one => one.id !== node.id && one.type.toLowerCase() === 'cte' && one.name === node.name)
+  return twin ? `${node.name} (final select)` : node.name
+}
+
 /** The inputs of a node: the ids with an edge into it. */
 export function inputsOf(graph: SqlGraphView, id: string): string[] {
   return graph.edges.filter(([, to]) => to === id).map(([from]) => from)
@@ -258,7 +272,7 @@ export function register(on: On, context: FeatureContext) {
     const graph = shown.graph
     const nodes = orderNodes(graph)
     const chosen = nodes.find(node => node.id === shown.selected)
-    const nameOf = new Map(nodes.map(node => [node.id, node.name]))
+    const nameOf = new Map(nodes.map(node => [node.id, nodeLabel(graph, node)]))
     const select = (id: string) => later($, () => showing($, shown.request, { selected: id }))
     return (
       <Box key="sql-graph" flexDirection="column">
@@ -268,7 +282,7 @@ export function register(on: On, context: FeatureContext) {
         {nodes.map(node => {
           const from = inputsOf(graph, node.id).map(id => nameOf.get(id) ?? id)
           const text = [
-            plain(node.name),
+            plain(nodeLabel(graph, node)),
             kindWord(plain(node.type)),
             node.columns.length > 0 ? `${node.columns.length} ${node.columns.length === 1 ? 'column' : 'columns'}` : null,
             from.length ? `reads ${from.map(plain).join(', ')}` : null,
@@ -279,7 +293,7 @@ export function register(on: On, context: FeatureContext) {
         })}
         {chosen ? (
           <Box key="sql" flexDirection="column" marginTop={1}>
-            <Text key="node" bold>{plain(chosen.name)}</Text>
+            <Text key="node" bold>{plain(nodeLabel(graph, chosen))}</Text>
             <Text key="text">{chosen.sql ? sqlText(chosen.sql) : '(no SQL)'}</Text>
           </Box>
         ) : (
@@ -326,7 +340,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
   const graph = shown.graph
   const nodes = orderNodes(graph)
   const chosen = nodes.find(node => node.id === shown.selected)
-  const nameOf = new Map(nodes.map(node => [node.id, node.name]))
+  const nameOf = new Map(nodes.map(node => [node.id, nodeLabel(graph, node)]))
   const ctes = nodes.filter(node => node.type === 'cte').length
   // The final select is what nothing else reads.
   const consumed = new Set(graph.edges.map(([from]) => from))
@@ -347,7 +361,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
             max: [30, 14, 8, 50],
             rows: nodes.map(node => {
               const from = inputsOf(graph, node.id).map(id => nameOf.get(id) ?? id)
-              const label = `${node.id === shown.selected ? '▸ ' : ''}${plain(node.name)}`
+              const label = `${node.id === shown.selected ? '▸ ' : ''}${plain(nodeLabel(graph, node))}`
               return [{ node: <Button key={`node-${node.id}`} plain label={label} onPress={() => select(node.id)} />, text: label }, plain(node.type), String(node.columns.length), from.map(plain).join(', ')] as Cell[]
             }),
           },
@@ -355,7 +369,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       })}
       {section({ Box, Text }, {
         key: 'sql-graph-sql',
-        title: chosen ? `SQL · ${plain(chosen.name)}` : 'SQL',
+        title: chosen ? `SQL · ${plain(nodeLabel(graph, chosen))}` : 'SQL',
         children: chosen ? (chosen.sql && Code ? <Code key="text" source={sqlText(chosen.sql)} language="sql" /> : <Text key="text">{chosen.sql ? sqlText(chosen.sql) : '(no SQL)'}</Text>) : <Text dimColor>Select a CTE to see its SQL.</Text>,
       })}
     </Box>

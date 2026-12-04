@@ -255,6 +255,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
       }))
       // A refusal (no write permission, another project, an adapter that did not start) or a missing tool would meet every later CTE too.
       const last = i === list.length - 1
+      if (last) await setStatusPart($, 'cteProfile', null).catch(() => {})
       if (refused) {
         if (!last && current()) await update($, stateAtom, prev => (prev && current() ? { ...prev, message: 'Ended early: the next CTE cannot be timed (see the reason above).' } : prev))
         break
@@ -295,7 +296,7 @@ async function settle($: EngineInterface, current: () => boolean) {
   if (timedAny && current()) {
     pendingContext = summaryOf(finished)
     const slowest = slowestFirst(finished.rows.filter(row => row.marginalMs !== undefined))[0]
-    if (slowest) $.ui.toast((await appOnly($)) ? `◆ ${finished.model}: slowest CTE is ${slowest.name} (+${ms(slowest.marginalMs)})` : `Slowest step: the ${slowest.name} CTE (line ${slowest.line}), ${ownPart(slowest)}`, { timeoutMs: 8000 })
+    if (slowest) $.ui.toast((await appOnly($)) ? `◆ ${finished.model}: slowest CTE is ${slowest.name} (+${ms(slowest.marginalMs)})` : `Slowest: ${slowest.name}, ${ownPart(slowest)}`, { timeoutMs: 8000 })
   }
 }
 
@@ -357,8 +358,8 @@ export function register(on: On, context: FeatureContext) {
               {row.status === 'running' && '… '}
               {row.status === 'failed' && '✗ '}
               {row.name} · line {row.line}
-              {row.marginalMs !== undefined && ` · ${ownPart(row)} (${TIER_WORD[row.tier ?? 'cool']}) · ${ms(row.queryMs)} in total · ${row.rows} rows`}
-              {row.status === 'done' && row.marginalMs === undefined && ` · ${ms(row.queryMs)} in total (own part unknown) · ${row.rows} rows`}
+              {row.marginalMs !== undefined && ` · ${ownPart(row)} (${TIER_WORD[row.tier ?? 'cool']}) · ${ms(row.queryMs)} in total · ${row.rows}\u00a0rows`}
+              {row.status === 'done' && row.marginalMs === undefined && ` · ${ms(row.queryMs)} in total (own part unknown) · ${row.rows}\u00a0rows`}
               {row.status === 'failed' && ` · ${row.error}`}
             </Text>
           ))}
@@ -366,7 +367,7 @@ export function register(on: On, context: FeatureContext) {
         <Box>
           {running && <Button key="cte-stop" label="Stop" onPress={() => later($, () => requestStop($))} />}
           {!running && state.status !== 'stopping' && timed > 0 && (
-            <Button key="cte-send" label="Tell Claude" onPress={() =>
+            <Button key="cte-send" label="Ask Claude to speed this up" onPress={() =>
                 later($, async () => {
                   await $.prompt.submit({ text: `${summaryOf(state)}\n\nWhich CTE is worth optimizing first, and how?` })
                   // Claude has it now: the next tool result does not carry it again.

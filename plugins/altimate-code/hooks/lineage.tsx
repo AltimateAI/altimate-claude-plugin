@@ -2228,7 +2228,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           <Box flexDirection="column" gap={1}>
             <Box flexDirection="column">
               <Text dimColor>UPSTREAM · {source}</Text>
-              {upstreamArt(graph, focus.model, expanded.up).map((row, i) => drawRow(ui, $, graph, row, `up-${i}`))}
+              {upstreamArt(graph, focus.model, expanded.up, width - 4).map((row, i) => drawRow(ui, $, graph, row, `up-${i}`))}
             </Box>
             <Box flexDirection="column">
               <Text dimColor>DOWNSTREAM · {source}</Text>
@@ -2300,7 +2300,12 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             {reach ? (
               <Box flexDirection="column">
                 <Text>
-                  read by <Text color="warning">{countText(reach.models.length, reach.uncertain.length + reach.untraced.length, reach.truncated)}</Text> ·{' '}
+                  {reach.models.length === 0 && reach.uncertain.length + reach.untraced.length > 0 ? '' : 'read by '}
+                  <Text color="warning">
+                    {reach.models.length === 0 && reach.uncertain.length + reach.untraced.length > 0
+                      ? `${plural(reach.uncertain.length + reach.untraced.length, 'model')} may read it`
+                      : countText(reach.models.length, reach.uncertain.length + reach.untraced.length, reach.truncated)}
+                  </Text>{' '}·{' '}
                   <Text color="warning">{countText(reach.exposures.length, reach.uncertainExposures.length, !!reach.exposuresError, 'dashboard')}</Text>
                   {reach.truncated ? <Text dimColor> (stopped early)</Text> : null}
                 </Text>
@@ -2318,7 +2323,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                 ) : null}
                 {reach.untraced.length > 0 ? (
                   <Text color="warning">
-                    {reach.untraced.length} not traced ({/no compiled sql/i.test(reach.untraced[0]!.reason) ? "no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`" : reach.untraced[0]!.reason}): {reach.untraced.slice(0, 4).map(one => one.name).join(', ')}
+                    {reach.untraced.slice(0, 4).map(one => one.name).join(', ')} could not be traced ({/no compiled sql/i.test(reach.untraced[0]!.reason) ? 'no compiled SQL: run `dbt compile` to check' : reach.untraced[0]!.reason})
                   </Text>
                 ) : null}
                 {reach.models.length > 0 ? (

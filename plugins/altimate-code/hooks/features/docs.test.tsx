@@ -940,9 +940,8 @@ test('a downstream column the lineage is not sure of (a select * it cannot expan
   expect(result.context).toContain('◆ docs · "customer_id": 1 downstream column may take this description · /propagate ("orders.status")')
 
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await pane.find({ type: 'Button', text: /\[ \] orders\.status \(not sure\)/ })).toBeDefined()
-  await pane.press({ key: 'docs-apply' })
-  await clock.settle()
+  expect(await pane.find({ type: 'Button', text: /\[ \] orders\.status \(not confirmed, check first\)/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /Tick a column to copy/ })).toBeDefined()
   expect(submitted).toHaveLength(0)
   await pane.press({ key: `docs-pick-${MANIFEST_PATH}|stg_orders.customer_id>model.shop.orders.status` })
   await clock.settle()

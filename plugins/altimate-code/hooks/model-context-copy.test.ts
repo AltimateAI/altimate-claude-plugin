@@ -11,5 +11,5 @@ test('an app reads the model context in plain words, with no depth arrows', () =
 })
 
 test('the terminal keeps its line', () => {
-  expect(modelContextToastText(view, false)).toBe('◆ model context · orders: table · 9 columns in schema.yml · 6 tests · depth 2↑ 0↓')
+  expect(modelContextToastText(view, false)).toBe('◆ model context · orders: table · 9 columns in schema.yml · 6 tests · 2 levels up, none down')
 })

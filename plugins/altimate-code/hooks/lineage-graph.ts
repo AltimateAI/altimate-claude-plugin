@@ -780,6 +780,8 @@ export function subgraph(graph: LineageGraph, id: string): LineageGraph {
 export type Segment = { text: string; node?: string; color?: string; dim?: boolean; bold?: boolean }
 
 const label = (node: GraphNode) => (node.type === 'exposure' ? `◆ ${node.label ?? node.name}` : node.name)
+const fullLabel = label
+const cut = (text: string, cap: number) => (text.length > cap ? `${text.slice(0, cap - 1)}…` : text)
 const pad = (text: string, width: number) => ' '.repeat(Math.max(0, width - text.length))
 
 /**
@@ -791,15 +793,22 @@ const pad = (text: string, width: number) => ' '.repeat(Math.max(0, width - text
  *   stg_refunds  ─┘                  ├─▶ ■ fct_orders
  *                     stg_customers ─┘
  */
-export function upstreamArt(graph: LineageGraph, id: string, expanded = false): Segment[][] {
+export function upstreamArt(graph: LineageGraph, id: string, expanded = false, width = 0): Segment[][] {
   const focus = graph.nodes[id]
   if (!focus) return []
   const all = upstreamOf(graph, id)
   const shown = expanded ? all : all.slice(0, 4)
   if (shown.length === 0) return [[{ text: 'no upstream nodes', dim: true }]]
   const grandOf = (one: (typeof all)[number]) => (expanded ? one.parents : one.parents.slice(0, 3))
-  const w1 = Math.max(0, ...shown.flatMap(one => grandOf(one).map(node => label(node).length)))
-  const w2 = Math.max(...shown.map(one => label(one.node).length))
+  // Names that would make a row wider than the pane are cut with an ellipsis, never wrapped mid-word.
+  const widths = (cap: number) => ({
+    w1: Math.max(0, ...shown.flatMap(one => grandOf(one).map(node => Math.min(cap, fullLabel(node).length)))),
+    w2: Math.max(...shown.map(one => Math.min(cap, fullLabel(one.node).length))),
+  })
+  let cap = Math.max(...shown.flatMap(one => [fullLabel(one.node).length, ...grandOf(one).map(node => fullLabel(node).length)]))
+  while (width > 0 && cap > 8 && widths(cap).w1 + widths(cap).w2 + 14 + focus.name.length > width) cap--
+  const { w1, w2 } = widths(cap)
+  const label = (node: GraphNode) => cut(fullLabel(node), cap)
   const rows: Segment[][] = []
   const parentRows: number[] = []
   for (const one of shown) {

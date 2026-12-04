@@ -148,7 +148,7 @@ describe('the summary', () => {
     expect(lines).toEqual([
       '◆ Lineage after this task · 1 model changed',
       'fct_orders · 6 downstream models',
-      '  revenue  reaches 4 columns in 3 models (2 end columns) · 3 more may change',
+      '  revenue  reaches 4 columns in 3 models · 3 more may change',
       '⚠ Partly traced: 1 model not read',
     ])
   })
@@ -253,8 +253,8 @@ describe('a plan', () => {
   test('names its models at the model level and says nothing has changed yet', () => {
     expect(planLines({ state: 'ready', models: [model, { ...model, name: 'stg_a', modelLevel: 1, tests: 1, exposures: 2, declared: 4 }, { ...model, name: 'stg_b', modelLevel: null, tests: null, exposures: null, failed: true }], more: 2 })).toEqual([
       '◆ Before this plan · it names 5 dbt models, nothing has changed yet',
-      'mrt_usage · 39 downstream models · 307 tests · no exposures declared',
-      'stg_a · 1 downstream model · 1 test · 2 exposures',
+      'mrt_usage · 39 downstream models · 307 tests · no dashboards declared',
+      'stg_a · 1 downstream model · 1 test · 2 dashboards',
       'stg_b · could not be read',
       '… and 2 more',
     ])
@@ -271,7 +271,7 @@ describe('a plan on an app', () => {
   test('says no dashboards are declared when the project declares none, and keeps the terminal\'s distinction', () => {
     expect(appPlanLines({ state: 'ready', models: [model], more: 0 })[1]).toBe('mrt_usage · 3 downstream models · 1 test · no dashboards declared')
     expect(appPlanLines({ state: 'ready', models: [{ ...model, declared: 4 }], more: 0 })[1]).toBe('mrt_usage · 3 downstream models · 1 test · no dashboards')
-    expect(planLines({ state: 'ready', models: [model], more: 0 })[1]).toContain('no exposures declared')
+    expect(planLines({ state: 'ready', models: [model], more: 0 })[1]).toContain('no dashboards declared')
   })
 })
 
@@ -483,7 +483,7 @@ describe('may carry it, by reason', () => {
 
   test('the band says what the value reaches and how many more may change, and never that a model is unaffected', () => {
     const band = summaryLines(summaryOf([CHANGE], [{ ...TRACE, down: MANY, up: null }], null))[2]
-    expect(band).toBe('  revenue  reaches 4 columns in 3 models (2 end columns) · 7 more may change')
+    expect(band).toBe('  revenue  reaches 4 columns in 3 models · 7 more may change')
   })
 
   test('the report draws the groups, and no section for an older answer or for models said to be unaffected', () => {
@@ -598,7 +598,7 @@ test('models read in full that the value was not traced to keep the reach at 0 w
   expect(unknownReach(mixed)).toBe('not traced: 2 downstream models could not be read (1 with no compiled SQL: run `dbt compile`)')
   // Every unread model without compiled SQL (a `dbt parse` manifest): what is missing, why, and the command.
   const parsed = { ...notTraced, unresolved: [{ model: 1, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }, { model: 2, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }] } as any
-  expect(unknownReach(parsed)).toBe('not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
+  expect(unknownReach(parsed)).toBe('not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
   // A model read only in part may carry it for certain reasons the check could not see: the reach is unknown too.
   const partly = { ...notTraced, may_carry: [{ id: 'model.p.b', name: 'b', reason: 'read_in_part' }] } as any
   expect(unknownReach(partly)).toBe('not traced: 1 downstream model could not be read')
@@ -624,7 +624,7 @@ test('a reach left unknown by a model read only in part keeps the footer a lower
   ] as any
   const lines = summaryLines(summaryOf([change], traces, null))
   expect(lines).toContain('  amount  not traced: 1 downstream model could not be read')
-  expect(lines).toContain('⚠ Partly traced: 1 model not read')
+  expect(lines.some(line => line.startsWith('⚠ Partly traced'))).toBe(false)
   expect(lines).not.toContain('✓ Every downstream model was read')
 })
 
@@ -642,7 +642,6 @@ test('a reach of 0 beside readers that select * is not traced, and the footer ne
     '◆ Lineage after this task · 1 model changed',
     'stg_payments · 2 downstream models',
     '  amount  not traced: 2 downstream models may read it without naming it (select *)',
-    '⚠ Partly traced: 2 models may read it without naming it',
   ])
 })
 
@@ -681,7 +680,7 @@ test('a change no select item shows (a value computed in a Jinja block) names th
   expect(summaryLines(summaryOf([change], traces, null))).toEqual([
     '◆ Lineage after this task · 1 model changed',
     'core__medical_claim · 97 downstream models',
-    '  values may change in paid_amount → reaches 1 column in 1 model (1 end column) · 3 more may change',
+    '  values may change in paid_amount → reaches 1 column in 1 model · 3 more may change',
     '✓ Every downstream model was read',
   ])
   // None the manifest has: the values may still change, said without a count of 0.

@@ -623,11 +623,10 @@ async function planReady($: EngineInterface, e: { plan?: unknown; planFilePath?:
   if (seq !== planSeq) return
   const view: PlanImpactView = { state: 'ready', models: looked, more }
   await update($, planAtom, () => view)
-  // In the transcript too: the band is not drawn while the approval dialog is up, and this line is.
-  const summary = planLines(view).map(line => line.trim()).join(' · ')
-  $.ui.log(summary)
-  // The approval dialog fills the screen, and the line above it scrolls out of sight: a toast stays over it while the person reads the plan.
-  $.ui.toast(summary, { timeoutMs: PLAN_TOAST_MS })
+  // The approval dialog fills the screen: a toast stays over it while the person reads the plan, and the band says it again once the dialog closes.
+  const total = looked.length + more
+  const names = looked.map(one => (one.failed ? `${one.name} (not read)` : `${one.name} (${one.modelLevel ?? 0} downstream)`))
+  $.ui.toast(`◆ Plan touches ${total} dbt model${total === 1 ? '' : 's'}: ${names.slice(0, 2).join(', ')}${total > 2 ? `, +${total - 2} more` : ''}`, { timeoutMs: PLAN_TOAST_MS })
 }
 
 /** Which opener family this machine has: macOS, Linux, WSL (Linux under Windows), or Windows itself. */
@@ -774,7 +773,7 @@ export async function taskBand($: EngineInterface, ui: Ui, surface?: string): Pr
   const report = view?.report ?? null
   // The app says it short: a "run `dbt compile`" aside becomes a button (the lines stay whole for the terminal and the report).
   // The count of models without compiled SQL stays in the line; only the asking for a command goes.
-  const asideOf = (line: string) => line.replace(/ \(`dbt parse` writes none; run `dbt compile`\)$/, '').replace(/: run `dbt compile`\)$/, ')')
+  const asideOf = (line: string) => line.replace(/ \(run `dbt compile`\)$/, '').replace(/: run `dbt compile`\)$/, ')')
   const needsCompile = onApp && shown.some(line => asideOf(line) !== line)
   const compiling = needsCompile ? await dbtBusyNow($) : null
   const compile = () => later($, () => compileTaskProjects($))
