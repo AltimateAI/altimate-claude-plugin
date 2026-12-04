@@ -3393,10 +3393,23 @@ test('b still goes back after a walk crosses to a sibling, and refresh works on 
   await ui.unmount()
 })
 
-test('a source with no known columns shows no c, and a list whose summary cannot expand shows no ]', async ($, on) => {
+test('a source with no known columns shows no c, and a summary that cannot expand shows no ]', async ($, on) => {
   const { ui, press } = await walkPane($, on, 'terminal', WALK_FILES, 'stg_orders')
   await press('lineage-up')
   expect(await ui.find({ key: 'lineage-column' })).toBeUndefined()
   expect(await ui.find({ key: 'lineage-fold-down' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the u, d and b footer buttons carry their keys', async ($, on) => {
+  const { ui, label, press } = await walkPane($, on, 'terminal')
+  const hotkey = async (key: string) => (await ui.find({ key }))?.props?.hotkey
+  expect(await hotkey('lineage-up')).toBe('u')
+  expect(await hotkey('lineage-down')).toBe('d')
+  await press('lineage-down')
+  expect(await hotkey('lineage-back')).toBe('b')
+  await press('lineage-back')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  expect(await label('lineage-down')).toMatch(/to customers \(1\/2\)/)
   await ui.unmount()
 })

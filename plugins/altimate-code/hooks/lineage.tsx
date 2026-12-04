@@ -1967,7 +1967,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         if (!next) return
         const walk: Walk = { origin: live?.origin ?? now.model, originName: live?.originName ?? g.nodes[now.model]?.name ?? now.model, dir, anchor: next.anchor, model: next.target.id, siblings: next.siblings }
         await update($, walkAtom, () => walk)
-        if (!(await follow($, { model: next.target.id, walk: true }))) await update($, walkAtom, prev => (prev === walk ? live : prev))
+        if (!(await follow($, { model: next.target.id, walk: true }))) await update($, walkAtom, prev => (prev && prev.model === walk.model && prev.anchor === walk.anchor && prev.dir === walk.dir ? live : prev))
       })
     const backTo = walkLive && walkLive.origin !== focus.model ? { name: walkLive.originName } : null
     const goBack = () =>
@@ -1975,7 +1975,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         const last = await read($, walkAtom)
         if (!last) return
         await update($, walkAtom, () => null)
-        await follow($, { model: last.origin, walk: true })
+        if (!(await follow($, { model: last.origin, walk: true }))) await update($, walkAtom, prev => prev ?? last)
       })
     // A side folds only when it has more than BOX_CAP models to hide (or is unfolded and can fold back).
     const foldable = (side: 'up' | 'down') => {
