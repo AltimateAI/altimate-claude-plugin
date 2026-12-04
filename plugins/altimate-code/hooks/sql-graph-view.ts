@@ -65,7 +65,17 @@ export function foldGraph(graph: SqlGraphView, order: (graph: SqlGraphView) => N
   const seen = new Set<string>()
   const edges: [string, string][] = []
   for (const [from, to] of graph.edges) {
-    if (folded.has(from)) continue
+    // A clause that feeds more than the CTE it is in: that CTE feeds the other consumer.
+    if (folded.has(from)) {
+      const at = host(from)!
+      const other = folded.has(to) ? host(to)! : to
+      const key = `${at}\u0000${other}`
+      if (at !== other && !folded.has(to) && !seen.has(key)) {
+        seen.add(key)
+        edges.push([at, other])
+      }
+      continue
+    }
     const target = folded.has(to) ? host(to)! : to
     const key = `${from}\u0000${target}`
     if (from === target || seen.has(key)) continue
@@ -93,7 +103,8 @@ export function laneRows(nodes: readonly Node[], edges: readonly [string, string
     while (lanes.length <= col) lanes.push(null)
     const forks: number[] = []
     for (let k = 1; k < outs.length; k++) {
-      let j = lanes.findIndex((to, i) => to === null && i !== col && !arriving.includes(i) && !forks.includes(i))
+      // A split lane sits right of the node, where the `─┐` that joins it can be drawn.
+      let j = lanes.findIndex((to, i) => i > col && to === null && !arriving.includes(i) && !forks.includes(i))
       if (j < 0) {
         lanes.push(null)
         j = lanes.length - 1
@@ -133,7 +144,7 @@ export function flowRows(graph: SqlGraphView, flow: Flow, plain: (text: string) 
     return {
       id: node.id,
       lane: lanes.get(node.id) ?? '',
-      name: nameOf.get(node.id) ?? node.id,
+      name: (nameOf.get(node.id) ?? node.id).replace(/ \(final select\)$/, ''),
       kind,
       columns: node.columns.length > 0 ? String(node.columns.length) : '',
       reads: [...(reads.length ? [reads.join(', ')] : []), ...notes].join(' · '),
@@ -153,7 +164,7 @@ export function flowSummary(flow: Flow): string {
 /** The table as lines of one width each: a marker, the lane, then name, kind, columns and reads aligned. */
 export function tableLines(rows: readonly FlowRow[], selected: string | null, columns: number): { header: string; lines: { id: string; text: string }[] } {
   const lane = Math.max(0, ...rows.map(row => row.lane.length))
-  const nameW = Math.min(26, Math.max(4, ...rows.map(row => row.name.length)))
+  const nameW = Math.min(24, Math.max(4, ...rows.map(row => row.name.length)))
   const kindW = Math.max(4, ...rows.map(row => row.kind.length))
   const colW = 4
   const readsW = Math.max(8, columns - 2 - lane - 1 - nameW - 2 - kindW - 2 - colW - 2)
@@ -165,9 +176,13 @@ export function tableLines(rows: readonly FlowRow[], selected: string | null, co
   }
 }
 
-/** The source with comments and string contents blanked, line breaks and length kept, so positions match the original. */
+/** The source with comments, string contents and jinja capture blocks blanked, line breaks and length kept, so positions match the original. A quoted name keeps its letters, only its parentheses are hidden. */
 function blanked(sql: string): string {
-  return sql.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, m => m.replace(/[^\n]/g, ' '))
+  const blank = (m: string) => m.replace(/[^\n]/g, ' ')
+  return sql
+    .replace(/\{%-?\s*(set\s+\w+|macro\s[^%]*|call\b[^%]*)-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
+    .replace(/'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, blank)
+    .replace(/"(?:[^"]|"")*"|`[^`]*`/g, m => m.replace(/[()]/g, '_'))
 }
 
 const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

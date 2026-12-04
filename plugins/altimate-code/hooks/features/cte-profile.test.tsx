@@ -151,7 +151,7 @@ test('/profile-ctes lists the CTEs read-only, then times each with write permiss
   expect(order).toEqual([...order].sort((a, b) => a - b))
   expect(texts.find(text => /^[▸ …] +\S/.test(text) && text.replace(/^[▸ …]+/, '').startsWith('payments'))).toMatch(/\+250 ms\s+█+\s+slow/)
   expect(texts.find(text => /^[▸ …] +\S/.test(text) && text.replace(/^[▸ …]+/, '').startsWith('final'))).toMatch(/quick/)
-  expect(texts.some(text => text.startsWith('slow: at least half'))).toBe(true)
+  expect(texts.some(text => text.startsWith('slow: half the slowest'))).toBe(true)
   expect(await ui.find({ key: 'cte-send' })).toBeDefined()
   expect(await ui.find({ key: 'cte-stop' })).toBeUndefined()
   expect(toasts.some(text => text === 'Slowest: payments, +250 ms')).toBe(true)

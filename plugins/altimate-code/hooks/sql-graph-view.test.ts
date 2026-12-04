@@ -87,3 +87,27 @@ test('a file path is shown from models/', () => {
   expect(shortPath('/Users/x/shop/models/marts/orders.sql')).toBe('models/marts/orders.sql')
   expect(shortPath('/tmp/orders.sql')).toBe('orders.sql')
 })
+
+test('a split never reuses a lane left of the node, so the ─┐ is always joined to it', () => {
+  const nodes = [node('a', 'model'), node('b', 'model'), node('d', 'cte'), node('c', 'cte'), node('e', 'cte'), node('f', 'cte')]
+  const edges: [string, string][] = [['a', 'd'], ['b', 'c'], ['c', 'e'], ['c', 'f']]
+  for (const row of laneRows(nodes as any, edges).values()) expect(row).not.toMatch(/┐\s*●/)
+  expect(laneRows(nodes as any, edges).get('c')).toMatch(/●─┐/)
+})
+
+test('cteSpan finds quoted names, ignores parentheses inside quoted names and jinja capture blocks', () => {
+  expect(cteSpan('with "orders" as (select 1)', 'orders')).toEqual({ start: 1, end: 1, text: '"orders" as (select 1)' })
+  expect(cteSpan('with orders as (\n select `)` from t\n)', 'orders')).toEqual({ start: 1, end: 3, text: 'orders as (\n select `)` from t\n)' })
+  const source = '{% set example %}\nwith orders as (select 0)\n{% endset %}\nwith orders as (select 1)'
+  expect(cteSpan(source, 'orders')).toEqual({ start: 4, end: 4, text: 'orders as (select 1)' })
+})
+
+test('a clause that feeds another consumer as well as its CTE keeps that dependency', () => {
+  const graph: any = {
+    nodes: [node('a', 'model'), node('x', 'cte'), node('y', 'cte'), node('join', 'left join', { name: 'LEFT JOIN b' })],
+    edges: [['a', 'join'], ['join', 'x'], ['join', 'y']],
+  }
+  const flow = foldGraph(graph, orderNodes)
+  expect(flow.edges).toContainEqual(['a', 'x'])
+  expect(flow.edges).toContainEqual(['x', 'y'])
+})

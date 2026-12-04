@@ -367,14 +367,14 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
   const ordered = slowestFirst(state.rows)
   const chosen = ordered.find(row => rowId(row) === state.selected) ?? ordered[0]
   const top = Math.max(0, ...ordered.map(row => row.marginalMs ?? 0))
-  const nameW = Math.min(24, Math.max(3, ...ordered.map(row => row.name.length)))
+  const nameW = Math.max(8, Math.min(24, columns - 64, Math.max(3, ...ordered.map(row => row.name.length))))
   const share = (row: CteRow) => {
     const total = ordered.reduce((sum, one) => sum + (one.marginalMs ?? 0), 0)
     return row.marginalMs !== undefined && total > 0 ? `${Math.round((row.marginalMs / total) * 100)}%` : ''
   }
   const own = (row: CteRow) => (row.status === 'failed' ? 'failed' : row.marginalMs !== undefined ? (row.underReads ? '≈0 ms' : `+${ms(row.marginalMs)}`) : row.status === 'running' ? 'timing…' : row.status === 'done' ? 'unknown' : '')
   const line = (marker: string, name: string, at: string, time: string, bar: string, tier: string, pct: string, total: string, rows: string) =>
-    `${marker} ${fit(name, nameW, true)}  ${at.padStart(4)}  ${time.padStart(11)}  ${bar.padEnd(8)}  ${tier.padEnd(6)}  ${pct.padStart(4)}  ${total.padStart(10)}  ${rows.padStart(8)}`.trimEnd()
+    `${marker} ${fit(name, nameW, true)}  ${at.padStart(4)}  ${time.padStart(10)}  ${bar.padEnd(8)}  ${tier.padEnd(6)}  ${pct.padStart(4)}  ${total.padStart(8)}  ${rows.padStart(6)}`.trimEnd()
   const bar = (row: CteRow) => (row.marginalMs !== undefined && top > 0 ? '█'.repeat(Math.max(row.marginalMs > 0 ? 1 : 0, Math.round((row.marginalMs / top) * 8))) : '')
   const file = fileOf(state)
   const source = chosen && state.showSql && file ? await $.fs.read(file).catch(() => null) : null
@@ -408,7 +408,7 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
       <Text bold>{`${file ? shortPath(file).split('/').pop() : state.model} · ${state.rows.length} ${state.rows.length === 1 ? 'CTE' : 'CTEs'}`}</Text>
       <Text dimColor>{status}</Text>
       {state.message && <Text color="suggestion">{state.message}</Text>}
-      {timed > 0 && <Text dimColor>slow: at least half of the slowest step · medium: a fifth or more · quick: the rest</Text>}
+      {timed > 0 && <Text dimColor>slow: half the slowest or more · medium: a fifth · quick: the rest</Text>}
       {ordered.length > 0 && <Text dimColor>{line(' ', 'cte', 'line', 'own time', '', 'heat', 'share', 'total', 'rows')}</Text>}
       {ordered.map(row => {
         const selected = row === chosen
