@@ -252,3 +252,11 @@ test('wrapSql keeps the spaces inside a quoted string when it moves a word left,
   expect(wrapSql(spaced, 1, 15).rows.map((row, i) => (i ? row.text.slice(2) : row.text)).join('')).toBe(spaced)
   expect(wrapSql('🇺🇸'.repeat(10), 1, 13).rows.length).toBeGreaterThan(1)
 })
+
+test('wrapSql carries a quoted string across source lines, ends a row at a space on its edge, counts a skin-tone emoji as two cells and fits a narrow pane', () => {
+  const rows = wrapSql("select 'abc\nhello     world'", 1, 13).rows.map(row => row.text)
+  expect(rows.join('')).toContain('hello     ')
+  expect(wrapSql('select abc from t', 1, 13).rows.map(row => row.text)).toEqual(['select abc', '  from t'])
+  expect(wrapSql('✌🏽'.repeat(10), 1, 13).rows.length).toBeGreaterThan(1)
+  for (const row of wrapSql('x'.repeat(20), 1, 10).rows) expect(row.text.length + 3).toBeLessThanOrEqual(10)
+})

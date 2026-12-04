@@ -268,7 +268,7 @@ function cells(ch: string): number {
   // A joined emoji sequence or a symbol with the emoji selector is drawn as one two-cell glyph.
   if (ch.includes('\u200d') || ch.includes('\ufe0f')) return 2
   const c = ch.codePointAt(0)!
-  if (c >= 0x1f1e6 && c <= 0x1f1ff) return 2
+  if ((c >= 0x1f1e6 && c <= 0x1f1ff) || /[\u{1f3fb}-\u{1f3ff}]/u.test(ch)) return 2
   if (c === 0 || (c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff) || c === 0x200d || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfe20 && c <= 0xfe2f)) return 0
   if (c === 0x1f004 || c === 0x1f0cf || c === 0x1f18e || (c >= 0x1f191 && c <= 0x1f19a) || (c >= 0x1f200 && c <= 0x1f251)) return 2
   if ((c >= 0x1100 && c <= 0x115f) || c === 0x231a || c === 0x231b || (c >= 0x23e9 && c <= 0x23ec) || c === 0x23f0 || c === 0x23f3 || c === 0x25fd || c === 0x25fe || c === 0x2614 || c === 0x2615 || (c >= 0x2648 && c <= 0x2653) || c === 0x267f || c === 0x2693 || c === 0x26a1 || c === 0x26aa || c === 0x26ab || c === 0x26bd || c === 0x26be || c === 0x26c4 || c === 0x26c5 || c === 0x26ce || c === 0x26d4 || c === 0x26ea || c === 0x26f2 || c === 0x26f3 || c === 0x26f5 || c === 0x26fa || c === 0x26fd || c === 0x2705 || c === 0x270a || c === 0x270b || c === 0x2728 || c === 0x274c || c === 0x274e || (c >= 0x2753 && c <= 0x2755) || c === 0x2757 || (c >= 0x2795 && c <= 0x2797) || c === 0x27b0 || c === 0x27bf || c === 0x2b1b || c === 0x2b1c || c === 0x2b50 || c === 0x2b55 || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd)) return 2
@@ -278,25 +278,38 @@ const widthOf = (chars: readonly string[]) => chars.reduce((n, ch) => n + cells(
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const graphemes = (text: string): string[] => Array.from(segmenter.segment(text), part => part.segment)
 
+/** The quote a run of characters leaves open, starting from the quote already open. */
+function scanQuote(chars: readonly string[], open: string): string {
+  let q = open
+  for (const ch of chars) {
+    if (q) {
+      if (ch === q) q = ''
+    } else if (ch === "'" || ch === '"') q = ch
+  }
+  return q
+}
+
 /** The SQL as rows that fit `columns` terminal cells: a line number on the first row of each line, a blank gutter on its continuations, which hang two columns under the line's own indent and break after a space, comma or operator outside a quoted string. A word or string longer than the row is cut where the row ends, with nothing dropped. */
 export function wrapSql(source: string, startLine: number, columns: number): { rows: SqlRow[]; wrapped: boolean } {
   const lines = source.split('\n')
   const digits = String(startLine + lines.length - 1).length
-  const room = Math.max(10, columns - digits - 2)
+  const room = Math.max(4, columns - digits - 2)
   const rows: SqlRow[] = []
   let wrapped = false
+  // A quoted string can run over several source lines: its state travels with them.
+  let quote = ''
   lines.forEach((line, index) => {
     const no = String(startLine + index).padStart(digits)
     const indent = line.match(/^\s*/)![0].length
     const hang = Math.min(indent + 2, Math.floor(room / 2))
     let rest = graphemes(line.replace(/\s+$/, ''))
     let first = true
-    let quote = ''
     for (;;) {
       const width = first ? room : room - hang
       const pad = first ? '' : ' '.repeat(hang)
       const label = first ? no : ' '.repeat(digits)
       if (widthOf(rest) <= width) {
+        quote = scanQuote(rest, quote)
         rows.push({ no: label, text: pad + rest.join('') })
         break
       }
@@ -314,8 +327,10 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
       let q = quote
       let cut = -1
       let cutQuote = ''
-      for (let i = 0; i < end; i++) {
+      for (let i = 0; i <= end && i < rest.length; i++) {
         const ch = rest[i]
+        // The first grapheme past the row only counts when it is a space: the row then ends exactly at its edge.
+        if (i === end && ch !== ' ') break
         if (q) {
           if (ch === q) q = ''
         } else if (ch === "'" || ch === '"') q = ch
