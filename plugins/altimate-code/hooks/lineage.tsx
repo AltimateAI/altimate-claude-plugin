@@ -676,6 +676,8 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
     via = 'tools'
   }
   if (!graph || !id) {
+    // A refresh that cannot find the model the walk is on ends the walk; the pane stays on the model it shows.
+    if (input.refresh) await update($, walkAtom, prev => (prev && prev.model === input.model ? null : prev))
     await say(`No dbt model matches "${wanted}" in the ${fromSql ? "project's SQL files" : 'manifest'}.`)
     return false
   }
@@ -720,7 +722,7 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
       // A walk whose origin is gone has no way back: it ends.
       if (prev.origin !== id && !graph!.nodes[prev.origin]) return null
       // A graph read through altimate-code is cut around the model and cannot vouch for the anchor's other neighbours: the cycle starts again from this model.
-      if (via === 'tools') return { ...prev, anchor: prev.model, siblings: [graph!.nodes[prev.model]!].filter(Boolean) }
+      if (via === 'tools') return graph!.nodes[prev.model] ? { ...prev, anchor: prev.model, siblings: [graph!.nodes[prev.model]!] } : null
       const siblings = walkTargets(graph!, prev.anchor, prev.dir)
       return siblings.some(sibling => sibling.id === prev.model) ? { ...prev, siblings } : null
     })

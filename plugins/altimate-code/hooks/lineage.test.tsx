@@ -3440,6 +3440,19 @@ test('a refresh that removes a sibling a walk was cycling to drops it from the c
   await ui.unmount()
 })
 
+test('a refresh when the model a walk is on is gone ends the walk and keeps the pane on the model shown', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press, header } = await walkPane($, on, 'terminal', sqlFiles, 'stg_orders')
+  await press('lineage-down')
+  await press('lineage-down')
+  const shown = await header()
+  delete sqlFiles['models/orders.sql']
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  expect(await header()).toBe(shown)
+  await ui.unmount()
+})
+
 test('a refresh after the model a walk began on is gone leaves no way back', async ($, on) => {
   const sqlFiles: Record<string, string> = { ...WALK_FILES }
   const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
