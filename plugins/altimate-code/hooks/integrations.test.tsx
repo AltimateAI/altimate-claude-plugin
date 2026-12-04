@@ -1254,6 +1254,20 @@ test('/integrations posts no transcript line on an app', async ($, on) => {
   await app.clock.settle()
 })
 
+test('/integrations does not say its pane opened when Claude Code could not place it', async ($, on) => {
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no room for a pane' } }))
+  on('session.surfaces', () => ({ value: ['terminal'] }))
+  const clock = mock.clock(on)
+  on('command.register', () => ({ value: { command: 'integrations' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  fakeCli(on, { connect: { exitCode: 0, body: {} } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const reply: any = await $.command.run({ command: 'integrations', args: '', origin: { kind: 'composer' } } as any)
+  expect(reply.text).toBe('Could not open Altimate integrations: Error: no room for a pane')
+  await clock.settle()
+})
+
 test('/integrations on the terminal keeps its transcript line', async ($, on) => {
   on('ui.open', () => ({ value: {} }))
   on('session.surfaces', () => ({ value: ['terminal'] }))

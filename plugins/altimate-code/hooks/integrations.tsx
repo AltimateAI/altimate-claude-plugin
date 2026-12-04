@@ -10,7 +10,7 @@ import { startReviewNotices } from './review-notices'
 import { clearStatusParts, plainStatusLine, readStatusParts, setStatusPart } from './status-line'
 import { registerTaskImpact, startTaskImpact, taskBand } from './task-impact'
 import { installToolChain } from './tool-chain'
-import { sessionStarted } from './usage'
+import { mustBePlaced, sessionStarted } from './usage'
 
 const PANE = 'altimate-integrations'
 const PANE_TITLE = 'Altimate integrations'
@@ -413,7 +413,7 @@ async function cancelForm($: EngineInterface, provider: ProviderId) {
 
 async function openPane($: EngineInterface) {
   await update($, isBandHidden, () => false)
-  await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true })
+  mustBePlaced(await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true }))
 }
 
 /** Runs a form step with the pane's progress line, so a second press cannot start another. */

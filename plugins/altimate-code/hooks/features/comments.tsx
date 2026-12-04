@@ -11,7 +11,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import type { CommentsState, CommentsThread } from '../../types'
 import { later, runTool } from '../altimate-cli'
-import { openTracked } from '../usage'
+import { mustBePlaced, openTracked } from '../usage'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { BandUi, FeatureContext } from './index'
 
@@ -413,7 +413,7 @@ function startPoll($: EngineInterface) {
 
 /** The pane a person opens (/comments, the band's Open), counted as a use of it. */
 function openCommentsPane($: EngineInterface) {
-  return openTracked($, 'comments', () => $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true }))
+  return openTracked($, 'comments', () => $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true })).then(mustBePlaced)
 }
 
 async function open($: EngineInterface) {

@@ -15,6 +15,7 @@ import { desktopTable, type Cell } from '../desktop-table'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import { nextCheckOf, type CheckLanded } from '../dbt-mods'
 import { setStatusPart } from '../status-line'
+import { mustBePlaced } from '../usage'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { BandUi, FeatureContext } from './index'
 
@@ -681,7 +682,7 @@ async function showStatus($: EngineInterface) {
 // ---------------------------------------------------------------------------------------------------
 
 async function openPane($: EngineInterface) {
-  await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true })
+  mustBePlaced(await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true }))
 }
 
 /** Sends the ticked columns of the offers drawn to Claude as one request, and clears what was sent. */

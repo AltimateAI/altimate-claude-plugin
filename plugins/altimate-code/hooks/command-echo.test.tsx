@@ -29,7 +29,9 @@ for (const [index, commands] of GROUPS.entries()) {
     for (const command of commands) {
       const ran = $.command.run({ command, args: 'orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } }).catch(() => undefined)
       await clock.settle()
-      await Promise.race([ran, new Promise(done => setTimeout(done, 100))])
+      // Each command is awaited to its end, so a second engine run it makes later cannot slip past the count.
+      await ran
+      await clock.settle()
     }
     expect(reached).toEqual(commands.map(command => `${command} orders`))
   })

@@ -10,7 +10,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import type { SqlGraphState, SqlGraphView } from '../../types'
 import { creditsRefusal, later, openPage, runTool, within } from '../altimate-cli'
-import { openTracked } from '../usage'
+import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { columnSources, cteSpan, flowRows, flowSummary, foldGraph, shortPath, tableLines } from '../sql-graph-view'
@@ -238,7 +238,7 @@ export function register(on: On, context: FeatureContext) {
       if (!model) return { text: 'Read or edit a dbt model, or run /sql-graph <model>.' }
       const shownModel = plain(model)
       try {
-        await openTracked($, 'sql_graph', () => $.ui.open({ id: PANE, title: PANE_TITLE, ...PANE_SIZE, focus: true, closeOnEscape: true }))
+        mustBePlaced(await openTracked($, 'sql_graph', () => $.ui.open({ id: PANE, title: PANE_TITLE, ...PANE_SIZE, focus: true, closeOnEscape: true })))
       } catch (error) {
         return { text: plain(`Could not open the SQL graph: ${String(error)}`) }
       }

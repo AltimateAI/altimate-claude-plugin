@@ -218,6 +218,8 @@ const DOWNSTREAM_AFTER = `models:
 `
 
 type Options = {
+  /** Claude Code could not place the pane. */
+  unplaced?: boolean
   /** The first impact trace fails, as one that runs out of its round does. */
   reachFailsOnce?: boolean
   /** The first trace runs out of time and the background retry is refused for credits. */
@@ -274,7 +276,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('turn.complete', (_: unknown, e: { answer: string }) => ({ text: e.answer }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: ROOT }))
-  on('ui.open', () => ({ value: {} }))
+  on('ui.open', () => ({ value: options.unplaced ? { isPlaced: false, reason: 'no room for a pane' } : {} }))
   on('ui.log', () => ({ value: undefined }))
   const toasts: string[] = []
   on('ui.toast', (_: unknown, e: any) => (toasts.push(String(e.message ?? e.text ?? '')), { value: undefined }))
@@ -1000,4 +1002,11 @@ test('a background trace refused for credits says so in a toast, with no status 
   await clock.settle()
   expect(toasts).toContain("Your Altimate workspace has no credits left, so the downstream columns can't be traced.")
   expect(toasts.join(' ')).not.toMatch(/API POST|402/)
+})
+
+test('/propagate does not say the pane opened when Claude Code could not place it', async ($, on) => {
+  const { clock } = await start($, on, { unplaced: true })
+  const reply: any = await $.command.run({ command: 'propagate' })
+  expect(reply.text).toBe('Could not open Altimate docs: Error: no room for a pane')
+  await clock.settle()
 })

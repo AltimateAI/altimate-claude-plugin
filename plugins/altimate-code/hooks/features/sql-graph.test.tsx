@@ -26,7 +26,7 @@ const GRAPH = {
   ],
 }
 
-type Options = { answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; yml?: string; surfaces?: string[]; instance?: string }
+type Options = { unplaced?: boolean; answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; yml?: string; surfaces?: string[]; instance?: string }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
@@ -39,7 +39,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('turn.complete', (_: unknown, e: { answer: string }) => ({ text: e.answer }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: ROOT }))
-  on('ui.open', () => ({ value: {} }))
+  on('ui.open', () => ({ value: options.unplaced ? { isPlaced: false, reason: 'no room for a pane' } : {} }))
   on('ui.log', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.render', ($$: any, e: any) => {
@@ -685,4 +685,11 @@ test('a failure that is not a credits refusal is shown as before, with no credit
   expect(await ui.find({ type: 'Text', text: /failed with status 500/ })).toBeDefined()
   expect(await ui.find({ key: 'sql-graph-credits-page' }).catch(() => null)).toBeFalsy()
   await ui.unmount()
+})
+
+test('/sql-graph does not say the graph is open when Claude Code could not place the pane', async ($, on) => {
+  const { clock } = await start($, on, { unplaced: true })
+  const reply: any = await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  expect(reply.text).toBe('Could not open the SQL graph: Error: no room for a pane')
+  await clock.settle()
 })
