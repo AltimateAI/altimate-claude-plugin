@@ -11,6 +11,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 import type { DocsCandidate, DocsCoverageView, DocsGroup, DocsState } from '../../types'
 import { creditsRefusal, later, runTool, within } from '../altimate-cli'
 import { appOnly } from '../dbt-mods-core'
+import { projectRoot } from '../bash-edits'
 import { desktopTable, type Cell } from '../desktop-table'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import { nextCheckOf, type CheckLanded } from '../dbt-mods'
@@ -308,6 +309,161 @@ export function candidatesFrom(metadata: any): { candidates: DocsCandidate[]; un
   return { candidates, unrated: anyColumns && !anyRated }
 }
 
+// ---------------------------------------------------------------------------------------------------
+// What a description says, and what the downstream columns already have
+// ---------------------------------------------------------------------------------------------------
+
+// Why the pane has nothing to copy, when it can say: shown in place of the generic empty text.
+let note: string | null = null
+// The text a description reads as once its doc blocks are filled in, by manifest and description.
+const shownText = new Map<string, string>()
+const MAX_SHOWN = 200
+
+const DOC_REF = /\{\{\s*doc\(\s*(["'])([^"']+)\1\s*(?:,\s*(["'])([^"']*)\3\s*)?\)\s*\}\}/g
+const DOC_BLOCK = /\{%-?\s*docs\s+([\w.-]+)\s*-?%\}([\s\S]*?)\{%-?\s*enddocs\s*-?%\}/g
+
+type RawNode = { resource_type?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }> }
+type LoadedManifest = { nodes: Record<string, RawNode>; docs: Record<string, { name?: string; block_contents?: string; package_name?: string }> }
+
+async function loadManifest($: EngineInterface, path: string): Promise<LoadedManifest | null> {
+  try {
+    const data = JSON.parse((await $.fs.read(path)) ?? '') as Partial<LoadedManifest>
+    return { nodes: data.nodes ?? {}, docs: data.docs ?? {} }
+  } catch {
+    return null
+  }
+}
+
+/** The text of the doc blocks the project's .md files define, by name (read only when the manifest does not have the block). */
+async function docFileBlocks($: EngineInterface, root: string, folders: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const queue = folders.map(folder => `${root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
+  let budget = 300
+  while (queue.length > 0 && budget > 0) {
+    const dir = queue.shift()!
+    for (const entry of await $.fs.list(dir).catch(() => [])) {
+      if (--budget < 0) break
+      const path = `${dir}/${entry.name}`
+      if (entry.kind === 'dir') queue.push(path)
+      else if (/\.md$/i.test(entry.name)) {
+        const text = String((await $.fs.read(path).catch(() => '')) ?? '')
+        for (const match of text.matchAll(DOC_BLOCK)) out.set(match[1]!, match[2]!.trim())
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * A description as it reads: every `{{ doc("name") }}` replaced by that doc block's text (from the manifest's docs,
+ * else the project's .md files). `docs` names the blocks used; one that cannot be found stays as written.
+ */
+export async function resolveDescription($: EngineInterface, project: { root: string; models: string[] }, manifest: LoadedManifest | null, description: string): Promise<{ text: string; docs: string[] }> {
+  if (!description.includes('doc(')) return { text: collapse(description), docs: [] }
+  const docs: string[] = []
+  let files: Map<string, string> | null = null
+  const wanted = [...description.matchAll(DOC_REF)].map(match => match[2]!)
+  const known = (name: string) => Object.values(manifest?.docs ?? {}).find(one => one.name === name)?.block_contents
+  if (wanted.some(name => known(name) === undefined)) files = await docFileBlocks($, project.root, project.models)
+  let text = description
+  for (const name of new Set(wanted)) {
+    const body = known(name) ?? files?.get(name)
+    if (body === undefined) continue
+    docs.push(name)
+    text = text.replace(new RegExp(`\\{\\{\\s*doc\\(\\s*(["'])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\1\\s*(?:,\\s*(["'])[^"']*\\2\\s*)?\\)\\s*\\}\\}`, 'g'), () => body)
+  }
+  return { text: collapse(text), docs }
+}
+
+const clip = (text: string, size = 80) => (text.length > size ? `${text.slice(0, size - 1)}…` : text)
+const docNote = (docs: string[]) => (docs.length ? ` (doc ${docs.join(', ')})` : '')
+
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+const nodeOf = (manifest: LoadedManifest, id: string | undefined, model: string): RawNode | undefined =>
+  (id ? manifest.nodes[id] : undefined) ?? Object.values(manifest.nodes).find(node => node.resource_type === 'model' && node.name === model)
+const columnOf = (node: RawNode | undefined, column: string) => Object.entries(node?.columns ?? {}).find(([name]) => sameName(name, column))?.[1]
+
+/**
+ * Downstream models the lineage engine could not trace (no compiled SQL in the manifest, an engine that gave up) that
+ * still take a column of this name: offered as "Not sure", unticked, for the person to decide.
+ */
+function nameMatches(metadata: any, manifest: LoadedManifest | null, column: string, have: DocsCandidate[]): DocsCandidate[] {
+  if (!manifest) return []
+  const reach = metadata?.column_reach
+  const open: any[] = [...(Array.isArray(reach?.untraced) ? reach.untraced : []), ...(Array.isArray(reach?.uncertain) ? reach.uncertain : [])]
+  const word = new RegExp(`(?<![\\w])${column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'i')
+  const out: DocsCandidate[] = []
+  for (const one of open) {
+    const id = typeof one?.unique_id === 'string' ? one.unique_id : undefined
+    const node = nodeOf(manifest, id, String(one?.name ?? ''))
+    if (!node || node.resource_type !== 'model') continue
+    const model = node.name ?? String(one?.name)
+    if (have.some(c => (c.id ?? c.model) === (node.unique_id ?? id ?? model) && sameName(c.column, column)) || out.some(c => c.model === model)) continue
+    if (columnOf(node, column) || word.test(node.raw_code ?? node.raw_sql ?? '')) out.push({ model, ...((node.unique_id ?? id) && { id: node.unique_id ?? id }), column, lens: UNSURE })
+  }
+  return out
+}
+
+type Sorted = { todo: DocsCandidate[]; same: DocsCandidate[]; different: { one: DocsCandidate; text: string }[] }
+
+/** Splits the downstream columns by what they already say: nothing (to copy), the same text, or another text. */
+async function sortByDescription($: EngineInterface, project: { root: string; models: string[] }, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[]): Promise<Sorted> {
+  const out: Sorted = { todo: [], same: [], different: [] }
+  // The schema file as it is now beats the manifest, which is as old as the last dbt compile.
+  const files = new Map<string, ReturnType<typeof describedColumns>>()
+  const fromFile = async (node: RawNode | undefined, model: string, column: string): Promise<string | null> => {
+    if (!node?.patch_path) return null
+    const path = `${project.root}/${node.patch_path.replace(/^[^:]*:\/\//, '')}`
+    if (!files.has(path)) files.set(path, describedColumns(String((await $.fs.read(path).catch(() => '')) ?? '')))
+    const own = files.get(path)!.find(one => sameName(one.model, model) && sameName(one.column, column))
+    return own ? own.description : null
+  }
+  for (const one of candidates) {
+    const node = nodeOf(manifest ?? { nodes: {}, docs: {} }, one.id, one.model)
+    const has = collapse((await fromFile(node, one.model, one.column)) ?? columnOf(node, one.column)?.description ?? '')
+    if (!has) out.todo.push(one)
+    else if (has === wanted || (await resolveDescription($, project, manifest, has)).text === wanted) out.same.push(one)
+    else out.different.push({ one, text: has })
+  }
+  return out
+}
+
+/** The sentence that says what the other downstream columns already have, for what is not to be copied. */
+function leftOver(group: { model: string; column: string }, sorted: Sorted, docs: string[], untraced: string[]): string[] {
+  const out: string[] = []
+  const names = (list: DocsCandidate[]) => list.map(one => `${one.model}.${one.column}`).join(', ')
+  if (sorted.same.length) out.push(`${names(sorted.same)} already ${sorted.same.length === 1 ? 'uses' : 'use'} the same description${docNote(docs)}`)
+  if (sorted.different.length) out.push(`${names(sorted.different.map(d => d.one))} already ${sorted.different.length === 1 ? 'has' : 'have'} a different description, left as it is`)
+  if (untraced.length) out.push(`${untraced.join(', ')} could not be traced: run \`dbt compile\``)
+  return out
+}
+
+const untracedNames = (metadata: any): string[] => (Array.isArray(metadata?.column_reach?.untraced) ? metadata.column_reach.untraced.map((one: any) => String(one?.name)) : [])
+
+/** Closest of `names` to `wanted` (a typo, another case), or null. */
+function closest(wanted: string, names: string[]): string | null {
+  const w = wanted.toLowerCase()
+  const dist = (a: string, b: string) => {
+    const row = Array.from({ length: b.length + 1 }, (_, j) => j)
+    for (let i = 1; i <= a.length; i++) {
+      let prev = row[0]!
+      row[0] = i
+      for (let j = 1; j <= b.length; j++) {
+        const tmp = row[j]!
+        row[j] = Math.min(row[j]! + 1, row[j - 1]! + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1))
+        prev = tmp
+      }
+    }
+    return row[b.length]!
+  }
+  let best: [string, number] | null = null
+  for (const name of names) {
+    const d = name.toLowerCase().includes(w) || w.includes(name.toLowerCase()) ? 1 : dist(w, name.toLowerCase())
+    if (d <= Math.max(2, Math.floor(w.length / 3)) && (!best || d < best[1])) best = [name, d]
+  }
+  return best?.[0] ?? null
+}
+
 const groupPrefix = (group: { manifest: string; model: string; column: string }) => `${groupKey(group.manifest, group.model, group.column)}>`
 const candidateKey = (group: { manifest: string; model: string; column: string }, one: { model: string; id?: string; column: string }) => `${groupPrefix(group)}${one.id ?? one.model}.${one.column}`
 
@@ -506,20 +662,39 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       if (!result?.metadata) continue
       const found = candidatesFrom(result.metadata)
       const { unrated } = found
-      const candidates = found.candidates.slice(0, MAX_CANDIDATES)
-      if (found.candidates.length > candidates.length) lines.push(`◆ docs · ${plural(found.candidates.length - candidates.length, 'more downstream column')} of ${JSON.stringify(`${one.model}.${one.column}`)} ${found.candidates.length - candidates.length === 1 ? 'is' : 'are'} not offered`)
+      const manifestData = await loadManifest($, project.manifest)
+      const wanted = await resolveDescription($, project, manifestData, one.description)
+      const sorted = await sortByDescription($, project, manifestData, wanted.text, [...found.candidates, ...nameMatches(result.metadata, manifestData, one.column, found.candidates)])
+      const candidates = sorted.todo.slice(0, MAX_CANDIDATES)
+      const label = JSON.stringify(`${one.model}.${one.column}`)
+      if (sorted.todo.length > candidates.length) lines.push(`◆ docs · ${plural(sorted.todo.length - candidates.length, 'more downstream column')} of ${label} ${sorted.todo.length - candidates.length === 1 ? 'is' : 'are'} not offered`)
       if (unrated && !saidOldReach) {
         saidOldReach = true
         lines.push('◆ docs · this altimate-code does not rate how each downstream column comes from the traced one, so no description can be offered to copy: npm i -g @altimateai/altimate-code')
       }
-      if (!candidates.length) continue
+      const said = leftOver(one, sorted, wanted.docs, untracedNames(result.metadata).filter(name => !candidates.some(c => c.model === name)))
+      if (!candidates.length) {
+        const why = said.length ? said.join('; ') : unrated ? '' : 'no downstream column carries it'
+        if (why) {
+          note = `${one.model}.${one.column}: ${why}.`
+          lines.push(`◆ docs · ${one.model}.${one.column}: ${why}`)
+        }
+        continue
+      }
+      note = null
+      shownText.set(`${project.manifest}|${one.description}`, clip(wanted.text + docNote(wanted.docs), MAX_SHOWN))
       groups.push({ model: one.model, column: one.column, description: one.description, manifest: project.manifest, file: tidy(file.path), candidates })
+      if (said.length) lines.push(`◆ docs · ${one.model}.${one.column}: ${said.join('; ')}`)
     }
     return { groups, lines }
   }
   const stillMine = (list: typeof changed) => heldIn === conversation && list.every(one => latestEdit.get(editKey(one)) === mine)
   const publish = async (groups: DocsGroup[], fresh: () => boolean = () => true) => {
-    if (!groups.length) return
+    if (!groups.length) {
+      // The reason nothing is offered is drawn in the pane.
+      if (note && fresh()) await update($, docsAtom, prev => (prev ? { ...prev } : prev))
+      return
+    }
     await update($, docsAtom, prev => {
       const state = prev ?? empty()
       // Checked where the state is written, which may be after a wait or a retry.
@@ -781,7 +956,9 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       {total === 0
         ? emptyState({ Box, Text }, copiedThisSession > 0
             ? { key: 'docs-empty', title: 'Nothing left to copy.', body: `${plural(copiedThisSession, 'downstream column')} went to Claude. When Claude writes another column description, matching downstream columns show up here.` }
-            : { key: 'docs-empty', title: 'Nothing to copy yet.', body: 'When Claude writes a column description, matching downstream columns show up here.' })
+            : note
+              ? { key: 'docs-empty', title: 'Nothing to copy.', body: note }
+              : { key: 'docs-empty', title: 'Nothing to copy yet.', body: 'When Claude writes a column description, matching downstream columns show up here, or run /propagate model.column for any column.' })
         : null}
       {groups.map(group =>
         section({ Box, Text }, {
@@ -790,7 +967,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
           count: group.candidates.length,
           children: (
             <Box flexDirection="column">
-              <Text dimColor>{group.description}</Text>
+              <Text dimColor>{shownText.get(`${group.manifest}|${group.description}`) ?? group.description}</Text>
               {desktopTable(
                 { Box, Text },
                 {
@@ -833,16 +1010,118 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
   )
 }
 
+/** `/propagate model.column`: that column's description and where it can go, for any column, written this session or not. */
+async function propagateColumn($: EngineInterface, arg: string): Promise<string> {
+  const spelled = /^`?([^\s.`]+)\.([^\s`]+?)`?$/.exec(arg.trim())
+  if (!spelled) return `Say which column: /propagate model.column, for example /propagate stg_orders.status.`
+  const [, model, column] = spelled as unknown as [string, string, string]
+  const starts: string[] = []
+  for (const start of [await $.session.cwd().catch(() => null), await $.session.root().catch(() => null)]) if (start) starts.push(start)
+  const roots: string[] = []
+  for (const start of starts) {
+    const root = await projectRoot($, start, false).catch(() => null)
+    if (root && !roots.includes(root)) roots.push(root)
+  }
+  if (!roots.length) return 'No dbt project here: start the session in a dbt project folder.'
+  let seen: { project: Project; manifest: LoadedManifest } | null = null
+  let missing = ''
+  for (const root of roots) {
+    const path = `${root}/target/manifest.json`
+    const loaded = (await $.fs.exists(path).catch(() => false)) ? await loadManifest($, path) : null
+    if (!loaded) {
+      missing = `${root}/target/manifest.json is missing: run \`dbt compile\` so the models can be found.`
+      continue
+    }
+    const yaml = String((await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')) ?? '')
+    const pkg = /^name:\s*['"]?([A-Za-z0-9_]+)['"]?\s*(?:#.*)?$/m.exec(yaml)?.[1]
+    const project: Project = { root, manifest: path, models: modelPaths(yaml), ...(pkg && { package: pkg }) }
+    const models = Object.values(loaded.nodes).filter(node => node.resource_type === 'model' && (!pkg || node.package_name === pkg))
+    if (models.some(node => node.name === model)) {
+      seen = { project, manifest: loaded }
+      break
+    }
+    if (!seen) seen = { project, manifest: loaded }
+  }
+  if (!seen) return missing
+  const { project, manifest } = seen
+  const models = Object.values(manifest.nodes).filter(node => node.resource_type === 'model' && (!project.package || node.package_name === project.package))
+  const node = models.find(one => one.name === model) ?? models.find(one => sameName(one.name ?? '', model))
+  if (!node) {
+    const near = closest(model, models.map(one => one.name ?? ''))
+    return `No model ${model}${near ? `; did you mean ${near}.${column}?` : `: the project has ${models.length} models, e.g. ${models.slice(0, 4).map(one => one.name).join(', ')}.`}`
+  }
+  const ownName = node.name!
+  const patch = node.patch_path ? `${project.root}/${node.patch_path.replace(/^[^:]*:\/\//, '')}` : null
+  const yamlText = patch ? await $.fs.read(patch).catch(() => null) : null
+  const written = yamlText ? describedColumns(yamlText).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
+  const known = columnOf(node, column)
+  const word = new RegExp(`(?<![\\w])${column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'i')
+  if (!known && !written && !word.test(node.raw_code ?? node.raw_sql ?? '')) {
+    const names = [...Object.values(node.columns ?? {}).map(one => one.name ?? ''), ...(yamlText ? describedColumns(yamlText).filter(one => sameName(one.model, ownName)).map(one => one.column) : [])].filter(Boolean)
+    const near = closest(column, names)
+    return `No column ${ownName}.${column}${near ? `; did you mean ${ownName}.${near}?` : ''}`
+  }
+  const column2 = written?.column ?? known?.name ?? column
+  const raw = written?.description ?? collapse(known?.description ?? '')
+  if (!raw) return `${ownName}.${column2} has no description to copy.`
+  const wanted = await resolveDescription($, project, manifest, raw)
+  const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: node.unique_id ?? (await modelRef($, project, ownName)), column: column2, change_type: 'modify' }, { until: (await $.clock.now()) + 20_000, cliOnly: true }).catch(() => null)
+  const label = `${ownName}.${column2}`
+  const head = `${label}: "${clip(wanted.text)}"${docNote(wanted.docs)}`
+  if (!result || !result.ok || !result.metadata) {
+    const credits = await creditsRefusal($, [result?.text, result?.metadata?.error], "the downstream columns can't be traced")
+    return `${head}\n${credits ? credits.message : 'The downstream columns could not be traced: altimate-code gave no answer.'}`
+  }
+  const partial = await creditsRefusal($, [result.metadata.column_reach_error], "the downstream columns can't be traced")
+  if (partial) return `${head}\n${partial.message}`
+  const found = candidatesFrom(result.metadata)
+  const all = [...found.candidates, ...nameMatches(result.metadata, manifest, column2, found.candidates)]
+  const sorted = await sortByDescription($, project, manifest, wanted.text, all)
+  const todo = sorted.todo.slice(0, MAX_CANDIDATES)
+  const rows = [
+    ...sorted.todo.map(one => `- ${one.model}.${one.column}: no description, ${one.lens === UNSURE ? 'may take it (not confirmed by the lineage)' : 'can take it'}`),
+    ...sorted.same.map(one => `- ${one.model}.${one.column}: already the same description${docNote(wanted.docs)}`),
+    ...sorted.different.map(({ one, text }) => `- ${one.model}.${one.column}: a different description ("${clip(text, 60)}"), left as it is`),
+  ]
+  const stuck = untracedNames(result.metadata).filter(name => !all.some(one => one.model === name))
+  const tail = stuck.length ? [`${stuck.join(', ')} could not be traced: run \`dbt compile\` first.`] : []
+  if (!rows.length) {
+    note = `${label}: no downstream column carries it.${tail.length ? ` ${tail[0]}` : ''}`
+    await update($, docsAtom, prev => ({ ...(prev ?? empty()) }))
+    return [head, 'No downstream column carries this column.', ...tail].join('\n')
+  }
+  if (!todo.length) {
+    note = `${label}: ${leftOver({ model: ownName, column: column2 }, sorted, wanted.docs, stuck).join('; ')}.`
+    await update($, docsAtom, prev => ({ ...(prev ?? empty()) }))
+    return [head, `Nothing to copy: ${leftOver({ model: ownName, column: column2 }, sorted, wanted.docs, []).join('; ')}.`, ...rows, ...tail].join('\n')
+  }
+  note = null
+  shownText.set(`${project.manifest}|${raw}`, clip(wanted.text + docNote(wanted.docs), MAX_SHOWN))
+  const group: DocsGroup = { model: ownName, column: column2, description: raw, manifest: project.manifest, file: patch ? tidy(patch) : tidy(`${project.root}/${node.original_file_path ?? ''}`), candidates: todo }
+  await update($, docsAtom, prev => {
+    const state = prev ?? empty()
+    const same = (g: DocsGroup) => groupKey(g.manifest, g.model, g.column) === groupKey(group.manifest, group.model, group.column)
+    const groups = [...state.groups.filter(g => !same(g)), group].slice(-MAX_GROUPS)
+    const unsure = todo.filter(one => one.lens === UNSURE).map(one => candidateKey(group, one))
+    return { ...state, groups, skipped: [...new Set([...state.skipped.filter(key => groups.some(g => key.startsWith(groupPrefix(g)))), ...unsure])] }
+  })
+  await showStatus($)
+  return [head, `${plural(todo.length, 'downstream column')} can take it:`, ...rows, ...tail, 'Open the pane to apply.'].join('\n')
+}
+
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
     // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
+      const typed = typeof e.args === 'string' ? e.args.trim() : ''
+      const answer = typed !== '' ? await propagateColumn($, typed) : null
       try {
         await openPane($)
       } catch (error) {
         return { text: `Could not open Altimate docs: ${String(error)}` }
       }
+      if (answer !== null) return { text: answer }
       // On an app the pane opening is the feedback.
       if (await appOnly($)) return {}
       const state = await read($, docsAtom)
@@ -850,7 +1129,7 @@ export function register(on: On, context: FeatureContext) {
         ? 'Opened the side pane with the descriptions to copy.'
         : copiedThisSession > 0
           ? `Nothing left to copy: Apply sent ${plural(copiedThisSession, 'downstream column')} to Claude this session. The pane shows each new description Claude writes, with the downstream columns that can take it.`
-          : 'No column description has been written yet; the pane shows each one Claude writes, with the downstream columns that can take it.'
+          : (note ?? 'Nothing to copy right now. The pane shows each description Claude writes with the downstream columns that can take it; /propagate model.column does it for any column.')
       return { text }
     } finally {
       await next(e).catch(() => undefined)
@@ -875,14 +1154,14 @@ export function register(on: On, context: FeatureContext) {
             {coverage.stale ? ' · from the manifest of before the last edit (the edit\'s check reads it again)' : ''}
           </Text>
         ) : null}
-        {groups.length === 0 ? <Text dimColor>No description to copy: when Claude writes a column description, the downstream columns that carry the same value are listed here.</Text> : null}
+        {groups.length === 0 ? <Text dimColor>{note ?? 'No description to copy: when Claude writes a column description, the downstream columns that carry the same value are listed here; /propagate model.column does it for any column.'}</Text> : null}
         {groups.map(group => (
           <Box key={`docs-${groupKey(group.manifest, group.model, group.column)}`} flexDirection="column">
             <Text>
               <Text bold>
                 {group.model}.{group.column}
               </Text>
-              <Text dimColor> · {group.description}</Text>
+              <Text dimColor> · {shownText.get(`${group.manifest}|${group.description}`) ?? group.description}</Text>
             </Text>
             {group.candidates.map(one => {
               const key = candidateKey(group, one)
@@ -932,6 +1211,8 @@ export async function sessionStart($: EngineInterface, e: Args<'session.start'>)
   saidOldReach = false
   saidOldCoverage = false
   applied.clear()
+  note = null
+  shownText.clear()
   copiedThisSession = 0
   conversation++
   latestEdit.clear()
