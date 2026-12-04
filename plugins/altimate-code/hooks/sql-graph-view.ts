@@ -193,7 +193,7 @@ export function tableLines(rows: readonly FlowRow[], selected: string | null, co
 }
 
 /** The source with comments, string contents and jinja capture blocks blanked, line breaks and length kept, so positions match the original. A quoted name keeps its letters, only its parentheses are hidden. */
-function blanked(sql: string): string {
+export function blanked(sql: string): string {
   const blank = (m: string) => m.replace(/[^\n]/g, ' ')
   return sql
     .replace(/\{%-?\s*(set\s+\w+(?:\s*\|[^%=]*)?|macro\s[^%]*|call\b[^%]*?)\s*-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)

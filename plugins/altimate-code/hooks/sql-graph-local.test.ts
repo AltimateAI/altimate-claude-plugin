@@ -1,0 +1,164 @@
+import { expect, test } from 'claude-code/testing'
+
+import { analyse, buildGraph, parseStatement, type Catalog, type ManifestNode } from './sql-graph-local'
+
+const table = (name: string, extra: Partial<ManifestNode> = {}): ManifestNode => ({ unique_id: `model.shop.${name}`, name, resource_type: 'model', package_name: 'shop', ...extra })
+const STG_ORDERS = table('stg_orders')
+const STG_PAYMENTS = table('stg_payments')
+const RAW = table('customers', { unique_id: 'source.shop.raw.customers', resource_type: 'source', source_name: 'raw' })
+const KNOWN: Record<string, ManifestNode> = { '"db"."main"."stg_orders"': STG_ORDERS, '"db"."main"."stg_payments"': STG_PAYMENTS, '"raw"."customers"': RAW }
+const COMPILED: Record<string, string> = {
+  'model.shop.stg_orders': 'with source as (select * from "db"."main"."seed_orders"), renamed as (select id as order_id, user_id as customer_id, order_date, status from source) select * from renamed',
+  'model.shop.stg_payments': 'select payment_id, order_id, payment_method, amount / 100 as amount from "db"."main"."seed_payments"',
+}
+const catalog: Catalog = {
+  find: parts => KNOWN[parts.map(part => `"${part}"`).join('.')] ?? null,
+  compiled: async node => COMPILED[node.unique_id ?? ''] ?? null,
+}
+
+// The jaffle_shop orders model, compiled.
+const ORDERS = `with orders as (
+
+    select * from "db"."main"."stg_orders"
+
+),
+
+payments as (
+
+    select * from "db"."main"."stg_payments"
+
+),
+
+order_payments as (
+
+    select
+        order_id,
+        sum(case when payment_method = 'credit_card' then amount else 0 end) as credit_card_amount,
+        sum(amount) as total_amount
+
+    from payments
+
+    group by order_id
+
+),
+
+final as (
+
+    select
+        orders.order_id,
+        orders.customer_id,
+        order_payments.credit_card_amount,
+        order_payments.total_amount as amount
+
+    from orders
+
+    left join order_payments
+        on orders.order_id = order_payments.order_id
+
+)
+
+select * from final`
+
+const names = (graph: { nodes: { id: string; name: string }[] }) => graph.nodes.map(node => node.id)
+const into = (graph: { edges: [string, string][] }, id: string) => graph.edges.filter(([, to]) => to === id).map(([from]) => from)
+
+test('the WITH clause is split into its blocks and the final select, whatever the layout', () => {
+  const parsed = parseStatement(ORDERS)!
+  expect(parsed.ctes.map(cte => cte.name)).toEqual(['orders', 'payments', 'order_payments', 'final'])
+  expect(parsed.final).toBe('select * from final')
+  expect(parseStatement('with a (x, y) as materialized (select 1, 2), "B c" as (select (1)) select * from a;')!.ctes.map(cte => cte.name)).toEqual(['a', 'B c'])
+  expect(parseStatement('select 1')).toEqual({ ctes: [], final: 'select 1' })
+  expect(parseStatement('with a as (select 1')).toBeNull()
+})
+
+test('a comment or a string never makes a block, a read or a column', () => {
+  const parsed = parseStatement("-- with x as (select 1)\nwith a as (select ', b as (' as s /* from nowhere */ from t) select * from a")!
+  expect(parsed.ctes.map(cte => cte.name)).toEqual(['a'])
+  expect(analyse(parsed.ctes[0]!.body).reads.map(read => read.parts)).toEqual([['t']])
+})
+
+test('the graph of the jaffle orders model: blocks, the tables each reads, the left join, the group by and the final select', async () => {
+  const graph = (await buildGraph(ORDERS, 'orders', 'model.shop.orders', catalog))!
+  expect(names(graph).filter(id => !id.includes(':join') && !id.includes(':group'))).toEqual(['cte:orders', 'rel:model.shop.stg_orders', 'cte:payments', 'rel:model.shop.stg_payments', 'cte:order_payments', 'cte:final', 'final'])
+  expect(into(graph, 'cte:orders')).toEqual(['rel:model.shop.stg_orders'])
+  expect(into(graph, 'cte:payments')).toEqual(['rel:model.shop.stg_payments'])
+  expect(into(graph, 'cte:order_payments')).toEqual(['cte:payments', 'cte:order_payments:group'])
+  // The left join is its own node between the CTE it reads and the CTE that joins it.
+  expect(graph.nodes.find(node => node.id === 'cte:final:join:0')).toMatchObject({ name: 'LEFT JOIN', sql: 'LEFT JOIN order_payments' })
+  expect(into(graph, 'cte:final:join:0')).toEqual(['cte:order_payments'])
+  expect(into(graph, 'cte:final')).toEqual(['cte:orders', 'cte:final:join:0'])
+  expect(graph.nodes.find(node => node.id === 'cte:order_payments:group')).toMatchObject({ name: 'GROUP BY', sql: 'group by order_id' })
+  expect(into(graph, 'final')).toEqual(['cte:final'])
+  expect(graph.nodes.find(node => node.id === 'final')).toMatchObject({ name: 'orders', type: 'model', nodeId: 'model.shop.orders', sql: 'select * from final' })
+})
+
+test('column counts come from the select lists, followed through a star into the model it reads; a star it cannot follow gives no count', async () => {
+  const graph = (await buildGraph(ORDERS, 'orders', undefined, catalog))!
+  const count = (id: string) => graph.nodes.find(node => node.id === id)!.columns.length
+  expect(count('cte:orders')).toBe(4)
+  expect(count('cte:payments')).toBe(4)
+  expect(count('cte:order_payments')).toBe(3)
+  expect(count('cte:final')).toBe(4)
+  expect(count('final')).toBe(4)
+  expect(graph.nodes.find(node => node.id === 'rel:model.shop.stg_orders')!.columns.map(column => column.name)).toEqual(['order_id', 'customer_id', 'order_date', 'status'])
+  // A column keeps what it was computed from.
+  expect(graph.nodes.find(node => node.id === 'cte:final')!.columns.map(column => [column.name, column.expression])).toEqual([
+    ['order_id', 'orders.order_id'],
+    ['customer_id', 'orders.customer_id'],
+    ['credit_card_amount', 'order_payments.credit_card_amount'],
+    ['amount', 'order_payments.total_amount'],
+  ])
+  const star = (await buildGraph('with s as (select * from "raw"."customers") select * from s', 'm', undefined, catalog))!
+  expect(star.nodes.find(node => node.id === 'cte:s')!.columns).toEqual([])
+  expect(star.nodes.find(node => node.id === 'final')!.columns).toEqual([])
+  // A table the manifest does not know stays as written, with no columns.
+  const loose = (await buildGraph('select * from other.thing', 'm', undefined, catalog))!
+  expect(loose.nodes.find(node => node.id === 'rel:other.thing')).toMatchObject({ name: 'other.thing', type: 'table', columns: [] })
+})
+
+test('a source is named as the source, and a CTE that shares a model\'s name is not that model', async () => {
+  const graph = (await buildGraph('with stg_orders as (select * from "raw"."customers") select * from stg_orders', 'stg_orders', undefined, catalog))!
+  expect(graph.nodes.find(node => node.id === 'rel:source.shop.raw.customers')).toMatchObject({ name: 'raw.customers', type: 'source' })
+  expect(into(graph, 'final')).toEqual(['cte:stg_orders'])
+})
+
+test('from inside extract, trim or is distinct from is not a table', () => {
+  const reads = analyse("select extract(year from created_at) as y, trim(both ' ' from name) as n, a is distinct from b as d from events e join users u on u.id = e.user_id").reads
+  expect(reads.map(read => [read.parts.join('.'), read.alias, read.join])).toEqual([
+    ['events', 'e', null],
+    ['users', 'u', 'JOIN'],
+  ])
+})
+
+test('join kinds are named and a subquery or a table function is not a table', () => {
+  const reads = analyse('select 1 from a left outer join b on 1 = 1 cross join c, generate_series(1, 3) join (select 1) d on 1 = 1').reads
+  expect(reads.map(read => [read.parts.join('.'), read.join])).toEqual([
+    ['a', null],
+    ['b', 'LEFT OUTER JOIN'],
+    ['c', 'CROSS JOIN'],
+  ])
+})
+
+test('select items are named by alias, by column, or by their text; a star with a modifier, a union or a duplicate name leaves the count out', async () => {
+  const items = analyse('select a, t.b, c as d, count(*) n, x + 1 from t').items!
+  expect(items.map(item => [item.name, item.expression])).toEqual([
+    ['a', null],
+    ['b', 't.b'],
+    ['d', 'c'],
+    ['n', 'count(*)'],
+    ['x + 1', null],
+  ])
+  const columns = async (sql: string) => (await buildGraph(sql, 'm', undefined, catalog))!.nodes.find(node => node.id === 'cte:s')!.columns.length
+  expect(await columns('with s as (select * exclude (x) from stg_orders) select 1')).toBe(0)
+  expect(await columns('with s as (select order_id from "db"."main"."stg_orders" union all select order_id from "db"."main"."stg_orders") select 1')).toBe(1)
+  expect(await columns('with s as (select a.order_id, b.order_id from "db"."main"."stg_orders" a join "db"."main"."stg_payments" b on true) select 1')).toBe(0)
+  expect(await columns('with s as (select * from "db"."main"."stg_orders" o join "db"."main"."stg_payments" p on true) select 1')).toBe(0)
+})
+
+test('a recursive block sees itself, and a block never reads one defined after it', async () => {
+  const graph = (await buildGraph('with recursive r as (select 1 as n union all select n + 1 from r where n < 3), later as (select * from r) select * from r', 'm', undefined, catalog))!
+  expect(into(graph, 'cte:r')).toEqual([])
+  expect(into(graph, 'cte:later')).toEqual(['cte:r'])
+  const early = (await buildGraph('with a as (select * from b), b as (select 1 as x) select * from a', 'm', undefined, catalog))!
+  expect(into(early, 'cte:a')).toEqual(['rel:b'])
+})

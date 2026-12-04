@@ -584,8 +584,6 @@ export interface SqlGraphState {
     graph: SqlGraphView | null
     loading: boolean
     message: string | null
-    /** Set when the call was refused for credits: the page that fixes it, or null when none is known. */
-    credits?: { url: string | null } | null
     selected: string | null
     /** Whether the selected node's SQL is open under the table. */
     showSql?: boolean
@@ -597,7 +595,7 @@ export interface SqlGraphState {
   } | null
 }
 
-/** What `dbt_sql_graph` returns: one node per CTE, relation or select, and the edges between them (input id, then consumer id). A node's `id` is unique; its `name` is only what is shown and can repeat. */
+/** The SQL graph the plugin builds from a model's compiled SQL: one node per CTE, relation or select, and the edges between them (input id, then consumer id). A node's `id` is unique; its `name` is only what is shown and can repeat. */
 export interface SqlGraphView {
   nodes: { id: string; name: string; type: string; nodeId?: string; sql: string; columns: { name: string; datatype?: string; expression?: string }[] }[]
   edges: [string, string][]

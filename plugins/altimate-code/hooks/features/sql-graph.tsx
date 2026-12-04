@@ -9,7 +9,8 @@ import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
 import type { SqlGraphState, SqlGraphView } from '../../types'
-import { creditsRefusal, later, openPage, runTool, within } from '../altimate-cli'
+import { later, within } from '../altimate-cli'
+import { localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
@@ -24,10 +25,7 @@ const PANE_TITLE = 'SQL graph'
 const COMMAND = 'sql-graph'
 // How long /sql-graph waits for the graph before it replies without it; the pane shows it when it lands.
 const COMMAND_WAIT_MS = 2_000
-// The compile, the warehouse metadata read and the backend call, with the dbt adapter's start: its own budget.
-const TOOL_BUDGET_MS = 150_000
 const PANE_SIZE = { columns: 100, rows: 30 }
-const CREDITS_WHAT = "the SQL graph can't be built"
 
 const stateAtom = atom({ plugin: 'altimate-code', key: 'sqlGraph' } as const, null, { shape: 'sql-graph-1' })
 
@@ -191,39 +189,29 @@ async function showing($: EngineInterface, request: number, change: Partial<NonN
   await merge($, prev => (prev.shown?.request === request ? { ...prev, shown: { ...prev.shown, ...change } } : prev))
 }
 
-/** Asks the tool for the model's graph and puts the answer, or why there is none, in the pane. */
+/** Builds the model's graph from its compiled SQL, on this machine, and puts it, or why there is none, in the pane. */
 async function load($: EngineInterface, model: string): Promise<'shown' | 'failed' | 'replaced'> {
   const request = ++latestRequest
   await merge($, prev => ({ ...prev, shown: { model, request, graph: null, loading: true, message: null, selected: null } }))
   let outcome: 'shown' | 'failed' = 'failed'
   try {
-    const until = (await $.clock.now()) + TOOL_BUDGET_MS
-    // The tool starts the dbt adapter, so it needs write permission: it goes through the CLI.
-    const result = await runTool($, 'dbt_sql_graph', { model }, { write: true, until })
-    const meta = result.metadata as { success?: boolean; error?: string; nodes?: SqlGraphView['nodes']; edges?: SqlGraphView['edges'] } | null
-    if (!result.ok || !meta?.success || !Array.isArray(meta.nodes) || !Array.isArray(meta.edges)) {
-      // The tool's own reason comes before the CLI's generic output.
-      const reason = typeof meta?.error === 'string' ? meta.error : ''
-      const credits = await creditsRefusal($, [reason, result.text], CREDITS_WHAT)
-      await showing($, request, credits ? { loading: false, message: credits.message, credits: { url: credits.url } } : { loading: false, message: plain(reason || result.text || `No SQL graph for ${model}.`), credits: null })
+    // The model's own file, when Claude read it: it says which project and which file, and each CTE's lines there, as written.
+    const last = (await read($, stateAtom))?.lastPath ?? null
+    const own = last && last.replace(/\\/g, '/').split('/').pop()!.toLowerCase() === `${model}.sql`.toLowerCase() ? last : null
+    const built = await localGraph($, model, own)
+    if (!('graph' in built)) {
+      await showing($, request, { loading: false, message: plain(built.message) })
     } else {
-      // A node the render reads must be well formed: others are dropped, not thrown on.
-      const nodes = meta.nodes.filter(
-        n => n && typeof n === 'object' && typeof n.id === 'string' && typeof n.name === 'string' && typeof n.type === 'string',
-      ).map(n => ({ ...n, sql: typeof n.sql === 'string' ? n.sql : '', columns: Array.isArray(n.columns) ? n.columns : [] }))
-      const edges = meta.edges.filter(e => Array.isArray(e) && e.length === 2 && e.every(x => typeof x === 'string'))
-      const graph = { nodes, edges }
-      // The model's own file, when Claude read it: each CTE's lines there, as written.
-      const file = (await read($, stateAtom))?.lastPath ?? null
-      const text = file && file.replace(/\\/g, '/').split('/').pop()!.toLowerCase() === `${model}.sql`.toLowerCase() ? await $.fs.read(file).catch(() => null) : null
+      const nodes = built.graph.nodes
+      const graph = built.graph
+      const text = own ? await $.fs.read(own).catch(() => null) : null
       const spans: Record<string, { start: number; end: number; text: string }> = {}
       if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name); if (span) spans[node.id] = span }
-      await showing($, request, { loading: false, credits: null, graph, file: text !== null ? file : null, spans, showSql: false, note: null })
+      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, showSql: false, note: null })
       outcome = 'shown'
     }
   } catch (error) {
-    const credits = await creditsRefusal($, [String(error)], CREDITS_WHAT).catch(() => null)
-    await showing($, request, credits ? { loading: false, message: credits.message, credits: { url: credits.url } } : { loading: false, message: plain(`No SQL graph for ${model}: ${String(error)}`), credits: null })
+    await showing($, request, { loading: false, message: plain(`No SQL graph for ${model}: ${String(error)}`) })
   }
   return (await read($, stateAtom))?.shown?.request === request ? outcome : 'replaced'
 }
@@ -282,7 +270,7 @@ export function register(on: On, context: FeatureContext) {
         <Box key="sql-graph" flexDirection="column">
           <Text key="title" bold>{`SQL graph · ${plain(shown.model)}`}</Text>
           <Text key="hint" dimColor>{plain(shown.message ?? `No SQL graph for ${shown.model}.`)}</Text>
-          {shown.credits ? creditsButtons($, { Box, Button }, shown) : null}
+          {retryButton($, { Box, Button }, shown)}
         </Box>
       )
     }
@@ -299,13 +287,11 @@ export function register(on: On, context: FeatureContext) {
   })
 }
 
-/** The two presses a credits refusal offers: the page that fixes it, and another try. */
-function creditsButtons($: EngineInterface, ui: { Box: any; Button: any }, shown: NonNullable<SqlGraphState['shown']>) {
+/** The press that asks again. */
+function retryButton($: EngineInterface, ui: { Box: any; Button: any }, shown: NonNullable<SqlGraphState['shown']>) {
   const { Box, Button } = ui
-  const url = shown.credits?.url ?? null
   return (
-    <Box key="sql-graph-credits" flexDirection="row" columnGap={1} flexWrap="wrap">
-      {url ? <Button key="sql-graph-credits-page" variant="secondary" label="Open credits page" onPress={() => later($, async () => void (await openPage($, url)))} /> : null}
+    <Box key="sql-graph-retry-row" flexDirection="row" columnGap={1} flexWrap="wrap">
       <Button key="sql-graph-retry" variant="secondary" label="Retry" onPress={() => later($, async () => void (await load($, shown.model)))} />
     </Box>
   )
@@ -405,15 +391,13 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
     return (
       <Box key="sql-graph" flexDirection="column">
         {paneHeader({ Box, Text }, { key: 'sql-graph-header', title: PANE_TITLE, subtitle: model })}
-        {shown.credits
-          ? notice({ Box, Text }, { key: 'sql-graph-error', tone: 'error', text: plain(shown.message ?? ''), action: creditsButtons($, { Box, Button }, shown) })
-          : notice({ Box, Text }, {
-              key: 'sql-graph-error',
-              tone: 'error',
-              text: `Couldn't read the SQL for ${model}`,
-              action: <Button key="sql-graph-retry" variant="secondary" label="Try again" onPress={() => later($, async () => void (await load($, shown.model)))} />,
-            })}
-        {shown.credits ? null : <Text dimColor>{plain(shown.message ?? `No SQL graph for ${shown.model}.`)}</Text>}
+        {notice({ Box, Text }, {
+          key: 'sql-graph-error',
+          tone: 'error',
+          text: `Couldn't read the SQL for ${model}`,
+          action: <Button key="sql-graph-retry" variant="secondary" label="Try again" onPress={() => later($, async () => void (await load($, shown.model)))} />,
+        })}
+        <Text dimColor>{plain(shown.message ?? `No SQL graph for ${shown.model}.`)}</Text>
       </Box>
     )
   }
