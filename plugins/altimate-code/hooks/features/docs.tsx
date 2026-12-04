@@ -328,7 +328,7 @@ let note: string | null = null
 const shownText = new Map<string, string>()
 const MAX_SHOWN = 200
 
-const DOC_REF = /\{\{\s*doc\(\s*(["'])([^"']+)\1\s*(?:,\s*(["'])([^"']*)\3\s*)?\)\s*\}\}/g
+const DOC_REF = /\{\{\s*doc\s*\(\s*(["'])([^"']+)\1\s*(?:,\s*(["'])([^"']*)\3\s*)?\)\s*\}\}/g
 const DOC_BLOCK = /\{%-?\s*docs\s+([\w.-]+)\s*-?%\}([\s\S]*?)\{%-?\s*enddocs\s*-?%\}/g
 
 type RawNode = { resource_type?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }> }
@@ -368,19 +368,23 @@ async function docFileBlocks($: EngineInterface, root: string, folders: string[]
  * else the project's .md files). `docs` names the blocks used; one that cannot be found stays as written.
  */
 export async function resolveDescription($: EngineInterface, project: { root: string; models: string[]; docs?: string[] }, manifest: LoadedManifest | null, description: string): Promise<{ text: string; docs: string[] }> {
-  if (!description.includes('doc(')) return { text: collapse(description), docs: [] }
+  if (!/doc\s*\(/.test(description)) return { text: collapse(description), docs: [] }
   const docs: string[] = []
   let files: Map<string, string> | null = null
   // doc("pkg", "name") names the block by its second argument.
-  const wanted = [...description.matchAll(DOC_REF)].map(match => match[4] ?? match[2]!)
-  const known = (name: string) => Object.values(manifest?.docs ?? {}).find(one => one.name === name)?.block_contents
+  const wanted = [...description.matchAll(DOC_REF)].map(match => (match[4] !== undefined ? `${match[2]}\u0000${match[4]}` : match[2]!))
+  const split = (key: string) => (key.includes('\u0000') ? (key.split('\u0000') as [string, string]) : ([null, key] as const))
+  const known = (key: string) => {
+    const [pkg, name] = split(key)
+    return Object.values(manifest?.docs ?? {}).find(one => one.name === name && (pkg === null || one.package_name === pkg))?.block_contents
+  }
   if (wanted.some(name => known(name) === undefined)) files = await docFileBlocks($, project.root, project.docs ?? project.models)
   let text = description
   for (const name of new Set(wanted)) {
-    const body = known(name) ?? files?.get(name)
+    const body = known(name) ?? files?.get(split(name)[1])
     if (body === undefined) continue
-    docs.push(name)
-    text = text.replace(DOC_REF, (whole, _q1, first, _q2, second) => ((second ?? first) === name ? body : whole))
+    docs.push(split(name)[1])
+    text = text.replace(DOC_REF, (whole, _q1, first, _q2, second) => ((second !== undefined ? `${first}\u0000${second}` : first) === name ? body : whole))
   }
   return { text: collapse(text), docs }
 }
