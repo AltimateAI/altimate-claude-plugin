@@ -741,11 +741,11 @@ export function register(on: On, context: FeatureContext) {
 
     if (!open) {
       const now = await $.clock.now()
-      // Identical consecutive runs (the same command and the same outcome) are one row with a count.
+      // Identical consecutive passing runs are one row with a count; a failed run always keeps its own row, as its failure detail is its own.
       const groups: { run: RunRecord; count: number }[] = []
       for (const run of runs) {
         const last = groups[groups.length - 1]
-        if (last && last.run.commandLine === run.commandLine && last.run.passed === run.passed && last.run.total === run.total && last.run.failed === run.failed) last.count++
+        if (last && last.run.failed === 0 && last.run.commandLine === run.commandLine && last.run.passed === run.passed && last.run.total === run.total && last.run.failed === run.failed) last.count++
         else groups.push({ run, count: 1 })
       }
       const top = runs[0]
