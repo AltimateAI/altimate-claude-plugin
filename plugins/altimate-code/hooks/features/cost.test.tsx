@@ -1578,7 +1578,7 @@ test('a failed planner answer is ignored too: it is no reason of its own', async
 
 test('/scan-cost over a planner answer gives no estimate', async ($, on) => {
   await start($, on, { answers: { orders: planned('snowflake', 20 * GIB, '20.0 GiB') } })
-  expect((await $.command.run({ command: 'scan-cost', args: 'orders' } as any)).text).toBe('No estimate: scans are estimated on BigQuery only.')
+  expect((await $.command.run({ command: 'scan-cost', args: 'orders' } as any)).text).toBe('Scan cost estimates work with BigQuery only; this project uses snowflake.')
   expect((await $.command.run({ command: 'scan-cost', args: '' } as any)).text).toBe('Run /scan-cost <model> to estimate the scan of a model.')
 })
 

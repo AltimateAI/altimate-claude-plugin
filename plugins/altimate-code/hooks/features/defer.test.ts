@@ -218,7 +218,7 @@ test('the override decides, and the status text shows target and defer', () => {
   expect(statusText(state)).toBe('dbt dev · defer prod')
   expect(effective(state).stateDir).toBe('/work/prod')
   expect(effective({ ...state, override: false }).stateDir).toBeNull()
-  expect(statusText({ ...state, override: false, target: 'prod' })).toBe('dbt prod')
+  expect(statusText({ ...state, override: false, target: 'prod' })).toBe('dbt prod (session)')
   expect(statusText({ ...state, projectDir: null })).toBeNull()
 })
 
@@ -298,7 +298,7 @@ test('/defer off stops the rewrite for the session, /defer on brings it back, /t
   expect((await run('target', 'prod')).text).toContain('--target prod')
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
   expect((await run('target', 'nope')).text).toContain('No target "nope"')
-  expect((await run('defer', 'status')).text).toContain('state: /work/prod-state (favor state)')
+  expect((await run('defer', 'status')).text).toContain('comparing with /work/prod-state, favoring it')
   expect(seen.bash).toEqual(['dbt run', 'dbt run --defer --state /work/prod-state --favor-state --target prod'])
 })
 
@@ -355,7 +355,7 @@ test('a new session clears the status line and the overrides of the one before',
   const seen = start($, on, DEFER)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'target', args: 'prod', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
-  expect(seen.statuses.at(-1)).toContain('dbt prod')
+  expect(seen.statuses.at(-1)).toContain('dbt prod (session)')
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   expect(String(seen.statuses.at(-1))).not.toContain('dbt prod')
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
@@ -521,4 +521,13 @@ test('on an app the replies are plain sentences; the terminal keeps its own', as
   expect(await reply('defer', 'off')).toBe('Deferral off for this session.')
   expect(await reply('target', '')).toBe('Deferral: off · target: dev')
   expect(await reply('target', 'reset')).toBe('dbt commands use the dev target again.')
+})
+
+test('the terminal status is short plain sentences, and says when a target is set for the session', async ($, on) => {
+  start($, on, NO_DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const reply = async (command: string, args: string) => ((await $.command.run({ command, args, ...composer })) as any).text
+  expect(await reply('defer', 'status')).toBe('Defer is off: no state to compare with. Target: dev. Other targets: prod.')
+  await reply('target', 'prod')
+  expect(await reply('defer', 'status')).toBe('Defer is off: no state to compare with. Target: prod (set for this session). Other targets: dev.')
 })

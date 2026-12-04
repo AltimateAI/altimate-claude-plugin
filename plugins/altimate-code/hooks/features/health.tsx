@@ -24,6 +24,9 @@ export type { HealthInsight }
 type HealthRun = { insights: HealthInsight[] } | { problem: string }
 
 const COMMAND = 'health'
+/** What the person does when the check's Python lacks the package. */
+const NEEDS_DATAPILOT = "The project health check needs the altimate-datapilot-cli package in this project's Python. Install it with pip, then run /health again."
+
 /** A check can take minutes: the dbt adapter starts, then DataPilot reads the manifest. */
 const CHECK_MS = 9 * 60_000
 /** How long the push gate waits for a check: inside the tool chain's phase deadline, past which a gate is given up on and the push runs. */
@@ -546,6 +549,8 @@ async function check($: EngineInterface): Promise<HealthRun> {
     return { insights: insights as HealthInsight[] }
   }
   if (/unknown tool/i.test(result.text)) return { problem: NEEDS_CLI }
+  const said = `${result.text ?? ''} ${typeof result.metadata?.error === 'string' ? result.metadata.error : ''}`
+  if (/datapilot/i.test(said) && /install|not found|no module|missing/i.test(said)) return { problem: NEEDS_DATAPILOT }
   return { problem: `Project health: ${(result.text || 'no answer').split('\n')[0]}` }
 }
 

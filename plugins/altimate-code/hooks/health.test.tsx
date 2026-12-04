@@ -499,7 +499,7 @@ test('a failed check is not read as a clean one: it is told, and the next change
   const { clock, calls, toasts } = await start($, on, {
     runs: [{ fail: "DataPilot isn't installed in python3. Install the `altimate-datapilot-cli` package" }, [OLD_STG], [OLD_STG, NEW_STG]],
   })
-  expect(toasts).toEqual(["◆ Project health: DataPilot isn't installed in python3. Install the `altimate-datapilot-cli` package"])
+  expect(toasts).toEqual(["◆ The project health check needs the altimate-datapilot-cli package in this project's Python. Install it with pip, then run /health again."])
 
   // The baseline failed: a change asks for it again, which now answers after the edit; the old issues of
   // the edited model cannot be told from the new, so the next check reports all of them.

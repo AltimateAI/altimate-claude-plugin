@@ -159,6 +159,9 @@ export function register(on: On, context: FeatureContext) {
       const last = (await read($, costAtom))?.lastEstimate
       return { text: last ? `Last estimate: ${last.target} would scan ${last.display}. Run /scan-cost <model> for another.` : 'Run /scan-cost <model> to estimate the scan of a model.' }
     }
+    // A warehouse already found not to be BigQuery is answered at once, without starting the adapter again.
+    const known = (await read($, costAtom))?.unsupportedAdapter
+    if (known) return { text: onlyBigQuery(known) }
     const began = await $.clock.now()
     // The wait is short (the user is looking at the screen); the estimate's own budget starts when the wait ends, at the latest.
     const look = newLook()
@@ -171,7 +174,7 @@ export function register(on: On, context: FeatureContext) {
       await rememberEstimate($, target, answer.bytes, answer.display)
       return { text: `${target} would scan ${answer.display}${verdict(answer.maxBytes)}` }
     }
-    return { text: answer.kind === 'unsupported' ? `No estimate: ${UNSUPPORTED_WHY}.` : `No estimate: ${answer.reason}` }
+    return { text: answer.kind === 'unsupported' ? onlyBigQuery(answer.adapter) : `No estimate: ${answer.reason}` }
   })
 }
 
@@ -668,6 +671,7 @@ function shellWords(text: string): string[] {
 type Answer = { kind: 'bytes'; bytes: number; maxBytes: number; display: string } | { kind: 'unsupported'; adapter: string } | { kind: 'none'; reason: string }
 
 /** Why a warehouse has no estimate. */
+const onlyBigQuery = (adapter: string) => `Scan cost estimates work with BigQuery only; this project uses ${adapter === 'this warehouse' ? 'another warehouse' : adapter}.`
 const UNSUPPORTED_WHY = 'scans are estimated on BigQuery only'
 
 /** Asks altimate-code for the scan of a model or SQL; never throws: a failure is `none` with why. */

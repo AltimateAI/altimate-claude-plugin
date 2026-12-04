@@ -295,7 +295,7 @@ export function statusText(state: DeferState | null): string | null {
   const target = state.target ?? state.defaultTarget
   const on = state.override ?? state.enabled
   const parts: string[] = []
-  if (target) parts.push(`dbt ${target}`)
+  if (target) parts.push(`dbt ${target}${state.target ? ' (session)' : ''}`)
   if (on && state.stateDir) parts.push(`defer ${state.stateDir.split(/[\\/]/).filter(Boolean).pop() ?? 'on'}`)
   return parts.length ? parts.join(' · ') : null
 }
@@ -370,18 +370,15 @@ function summary(state: DeferState | null): string {
 }
 
 function describe(state: DeferState | null): string {
-  if (!state?.projectDir) return 'defer: no dbt project found in this folder.'
+  if (!state?.projectDir) return 'No dbt project found in this folder.'
   const on = state.override ?? state.enabled
-  const lines = [
-    `defer: ${on && state.stateDir ? 'on' : 'off'}${state.override !== null ? ` (set with /defer ${state.override ? 'on' : 'off'} for this session)` : ''}`,
-    `project: ${state.projectDir}`,
-    `mode: ${state.mode}`,
-  ]
-  if (state.stateDir) lines.push(`state: ${state.stateDir}${state.favorState ? ' (favor state)' : ''}`)
-  if (state.reason) lines.push(`note: ${state.reason}`)
-  lines.push(`target: ${state.target ?? state.defaultTarget ?? 'profile default'}${state.target ? ' (session)' : ''}`)
-  if (state.targets.length) lines.push(`targets: ${state.targets.join(', ')}`)
-  return lines.join('\n')
+  const session = state.override !== null ? ' (set for this session)' : ''
+  const defer =
+    on && state.stateDir
+      ? `Defer is on${session}: comparing with ${state.stateDir}${state.favorState ? ', favoring it' : ''}.`
+      : `Defer is off${session}: ${(state.reason ?? 'no state to compare with').replace(/[.\s]+$/, '')}.`
+  const target = `Target: ${state.target ?? state.defaultTarget ?? 'profile default'}${state.target ? ' (set for this session)' : ''}.`
+  return [defer, target, state.targets.length ? `Other targets: ${state.targets.filter(one => one !== (state.target ?? state.defaultTarget)).join(', ')}.` : null].filter(Boolean).join(' ')
 }
 
 /** Adds this feature's own hooks. */
@@ -399,14 +396,14 @@ export function register(on: On, context: FeatureContext) {
       // A session that started while the setting was read has its own state.
       if (started === generation) await publish($, state)
       if (await appOnly($)) return { text: `Deferral ${word} for this session.` }
-      return { text: `Defer ${word} for this session.\n${describe(state)}` }
+      return { text: `Defer ${word} for this session. ${describe(state)}` }
     }
     if (word === 'reset') {
       state = await load($, null)
       // A session that started before this command's reads finished has its own state.
       if (started === generation) await publish($, state)
       if (await appOnly($)) return { text: `Deferral and target are back to the project's settings. ${summary(state)}` }
-      return { text: `Defer and target back to the project's settings.\n${describe(state)}` }
+      return { text: `Defer and target are back to the project's settings. ${describe(state)}` }
     }
     if (word === '' || word === 'status') {
       return { text: (await appOnly($)) ? summary(state) : describe(state) }
