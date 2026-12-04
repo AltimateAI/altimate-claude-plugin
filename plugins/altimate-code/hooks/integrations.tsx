@@ -80,6 +80,13 @@ async function saveDismissed($: EngineInterface, next: Record<string, string>) {
   await Promise.resolve().then(() => $.store.set(DISMISSED_KEY, next)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
 }
 
+/** The providers the band offers now: found on this machine, and not dismissed in the place and account they were found in. */
+async function foundOffers($: EngineInterface): Promise<Provider[]> {
+  const current = await read($, status)
+  const turnedDown = await read($, dismissed)
+  return (current?.providers ?? []).filter(one => (one.state === 'detected' || one.found) && turnedDown[one.id] !== offerKey(one))
+}
+
 /** Dismisses what the band offers now, for good: it comes back only for a provider found anew, or from the pane. */
 async function dismissOffers($: EngineInterface, offered: Provider[]) {
   await saveDismissed($, { ...(await read($, dismissed)), ...Object.fromEntries(offered.map(one => [one.id, offerKey(one)])) })
@@ -672,11 +679,19 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: COMMAND }, async ($, e) => {
     try {
-      // `/integrations restore` brings the offers back without opening the pane.
+      // `/integrations restore` brings the offers back without opening the pane, and says what is offered.
       if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
         await saveDismissed($, {})
         await update($, isBandHidden, () => false)
-        return { text: 'Integration offers are back: the band above the prompt shows again for any integration found on this machine.' }
+        const offered = await foundOffers($)
+        return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')}` }
+      }
+      // `/integrations dismiss` is the band's Dismiss from the keyboard.
+      if (/^\s*dismiss\s*$/i.test(String(e.args ?? ''))) {
+        const offered = await foundOffers($)
+        if (offered.length === 0) return { text: 'Nothing is offered to dismiss.' }
+        await dismissOffers($, offered)
+        return { text: `Dismissed the offer to connect ${offered.map(one => one.name).join(', ')}. /integrations restore brings it back.` }
       }
       await openPane($)
       void refresh($, 'detect')
@@ -730,7 +745,7 @@ export const register: Register = (on, options) => {
     const running = await read($, busy)
     const ready = found
     const signedOut = current.workspace.signedIn === false
-    const foundText = ready.map(one => `${one.name} (${(one.found?.source ?? one.source)?.label ?? 'local'})`).join(', ')
+    const foundText = ready.map(one => one.name).join(', ')
     const app = isApp(e)
     const variant = (kind: 'primary' | 'secondary') => (app ? { variant: kind } : {})
 
@@ -740,7 +755,7 @@ export const register: Register = (on, options) => {
           <Text color="claude" bold>
             ⚡ Altimate workspace{' '}
           </Text>
-          {foundText !== '' && !app && <Text>Found {foundText} on this machine: connect {found.length === 1 ? 'it' : 'them'} to your Altimate workspace? </Text>}
+          {foundText !== '' && !app && <Text>{foundText} {found.length === 1 ? 'is' : 'are'} set up on this machine: connect {found.length === 1 ? 'it' : 'them'} to your Altimate workspace? </Text>}
           {foundText !== '' && app && <Text>{foundOfferText(found)} </Text>}
           {remote.length > 0 && (
             <Text dimColor>{remote.map(one => one.name).join(', ')} available via Claude MCP. </Text>
@@ -771,7 +786,7 @@ export const register: Register = (on, options) => {
         ) : ready.length + stopped.length === 0 ? null : (
           <Box flexWrap="wrap" columnGap={1}>
             {ready.length > 0 && !signedOut && <Button key="connect-all" label="Connect" {...variant('primary')} onPress={() => connectFound($, ready, false)} />}
-            {ready.length > 0 && <Button key="keep-local" label={app ? 'Keep on this machine' : 'Keep local'} {...variant('secondary')} onPress={() => connectFound($, ready, true)} />}
+            {ready.length > 0 && <Button key="keep-local" label="Keep on this machine" {...variant('secondary')} onPress={() => connectFound($, ready, true)} />}
             {signedOut && <Button key="sign-in" label={app ? 'Sign in' : 'Sign in to sync'} {...variant('primary')} onPress={() => later($, () => signIn($))} />}
             <Button key="details" label="Review" {...variant('secondary')} onPress={() => later($, () => openPane($))} />
             <Button key="hide" label="Later" {...(app ? { plain: true as const } : {})} onPress={() => update($, isBandHidden, () => true)} />
@@ -925,7 +940,7 @@ function actionsFor($: EngineInterface, one: Provider, Button: any, signedOut: b
   if (one.state === 'detected' || one.found) {
     buttons.push(
       ...(signedOut ? [] : [<Button key={`${one.id}-use`} label="Connect" onPress={() => connectFound($, [one], false)} />]),
-      <Button key={`${one.id}-local`} label="Keep local" onPress={() => connectFound($, [one], true)} />,
+      <Button key={`${one.id}-local`} label="Keep on this machine" onPress={() => connectFound($, [one], true)} />,
       addCredentials(),
     )
   }
@@ -1030,7 +1045,7 @@ function formBlock($: EngineInterface, { ui, one, open, fields, inForm, draft, r
               onPress={() => submitForm($, false)}
             />
           )}
-          <Button key={`${one.id}-keep-local`} label="Keep local" onPress={() => submitForm($, true)} />
+          <Button key={`${one.id}-keep-local`} label="Keep on this machine" onPress={() => submitForm($, true)} />
           <Button key={`${one.id}-cancel`} label="Cancel" onPress={() => later($, () => cancelForm($, one.id))} />
         </Box>
       )}
