@@ -99,7 +99,9 @@ export function register(on: On, context: FeatureContext) {
   pollSeconds = settings.pollSeconds
   inContext = settings.inContext
 
-  on('command.run', { command: COMMAND }, async $ => {
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     try {
       await openCommentsPane($)
       // Running the command again is how a missing tool is looked for again, after an update.

@@ -682,7 +682,9 @@ async function wantsCheck($: EngineInterface, retry = false): Promise<boolean> {
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   options = context.options
-  on('command.run', { command: COMMAND }, async $ => {
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     featureUsed($, 'health', 'opened')
     await clearStart($)
     const state = await read($, healthAtom)

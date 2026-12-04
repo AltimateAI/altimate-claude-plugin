@@ -384,7 +384,9 @@ function describe(state: DeferState | null): string {
 
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
-  on('command.run', { command: 'defer' }, async ($, e) => {
+  on('command.run', { command: 'defer' }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     const word = e.args.trim().toLowerCase()
     const started = generation
     let state = await ensure($)
@@ -412,7 +414,9 @@ export function register(on: On, context: FeatureContext) {
     return { text: 'Usage: /defer [status|on|off|reset]' }
   })
 
-  on('command.run', { command: 'target' }, async ($, e) => {
+  on('command.run', { command: 'target' }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     const name = e.args.trim()
     const started = generation
     let state = await ensure($)

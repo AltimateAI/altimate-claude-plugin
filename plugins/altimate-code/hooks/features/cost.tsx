@@ -137,7 +137,9 @@ export function register(on: On, context: FeatureContext) {
   const configured = Number((context.options as Record<string, unknown> | undefined)?.maxScanBytes)
   limitBytes = Number.isFinite(configured) && configured >= 0 ? configured : DEFAULT_MAX_SCAN_BYTES
 
-  on('command.run', { command: 'allow-scan' }, async $ => {
+  on('command.run', { command: 'allow-scan' }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     // The allowance is set against the hold it was read from, in the same step: a hold replaced meanwhile is not allowed.
     const held = (await read($, costAtom))?.held
     let allowed = false
@@ -152,7 +154,9 @@ export function register(on: On, context: FeatureContext) {
     return { text: `Allowed: ${held.target} (≈ ${held.display}) runs once when Claude runs the same command again; after that it is held again.` }
   })
 
-  on('command.run', { command: 'scan-cost' }, async ($, e) => {
+  on('command.run', { command: 'scan-cost' }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     featureUsed($, 'scan_cost', 'opened')
     const target = e.args.trim()
     if (!target) {

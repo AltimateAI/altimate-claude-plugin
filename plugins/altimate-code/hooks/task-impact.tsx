@@ -846,7 +846,9 @@ export function taskTurnComplete($: EngineInterface, e: { agentId?: string }) {
 
 /** /lineage-report: builds the last finished task's report and opens it; with model.column, that column's. */
 export function registerTaskImpact(on: On) {
-  on('command.run', { command: REPORT_COMMAND }, async ($, e) => {
+  on('command.run', { command: REPORT_COMMAND }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     const asked = reportRequest(String(e.args ?? ''))
     if (asked.kind === 'usage') return { text: REPORT_USAGE }
     reportEvent($, 'command_run')

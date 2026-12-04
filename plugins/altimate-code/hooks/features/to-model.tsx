@@ -185,7 +185,9 @@ function summary(rows: RelationRow[]): string {
 
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
-  on('command.run', { command: COMMAND }, async ($, e) => {
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     const parsed = parseArgs(e.args)
     if ('error' in parsed) return { text: parsed.error }
     const got = await sqlOf($, parsed.path)

@@ -303,7 +303,9 @@ async function settle($: EngineInterface, current: () => boolean) {
 
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
-  on('command.run', { command: COMMAND }, async ($, e) => {
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     // Claimed before anything is awaited: two commands in a row cannot both start a run.
     if (active) {
       await openPane($).catch(() => {})

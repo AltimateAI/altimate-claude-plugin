@@ -702,7 +702,9 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('command.run', { command: COMMAND }, async ($, e) => {
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     try {
       // `/integrations restore` brings the offers back without opening the pane, and says what is offered.
       if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {

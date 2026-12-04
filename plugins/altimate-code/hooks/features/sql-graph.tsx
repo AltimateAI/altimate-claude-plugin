@@ -227,7 +227,9 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
 
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
-  on('command.run', { command: COMMAND }, async ($, e) => {
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     const asked = e.args.trim()
     const model = asked || (await read($, stateAtom))?.lastModel || ''
     if (!model) return { text: 'Read or edit a dbt model, or run /sql-graph <model>.' }

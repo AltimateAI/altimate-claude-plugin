@@ -555,7 +555,11 @@ export async function answer($: EngineInterface, args: string): Promise<string> 
 /** Registers the command. */
 export function registerFeedback(on: On, context: { options: PluginOptions }) {
   settings = context.options ?? {}
-  on('command.run', { command: COMMAND }, async ($, e) => ({ text: await answer($, e.args ?? '') }))
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
+    return { text: await answer($, e.args ?? '') }
+  })
 }
 
 /** After the session started: the command's place in the slash menu. A new session starts with no draft; an error a feature met while starting stays, as the last one. */

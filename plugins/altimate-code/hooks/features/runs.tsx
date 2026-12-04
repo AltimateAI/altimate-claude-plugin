@@ -608,7 +608,9 @@ async function record($: EngineInterface, e: BashCall, result?: ToolCallResult):
 
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
-  on('command.run', { command: COMMAND }, async $ => {
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     try {
       // A list that cannot be read is a pane that could not open: counted as failed too.
       await openTracked($, 'runs', async () => {

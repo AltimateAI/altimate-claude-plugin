@@ -1411,7 +1411,9 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     return out
   })
 
-  on('command.run', { command: COMMAND }, async ($, e) => {
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+    await next(e).catch(() => undefined)
     const model = e.args.trim()
     noteTerminal(e.presentation?.columns)
     const current = await read($, focusAtom)
