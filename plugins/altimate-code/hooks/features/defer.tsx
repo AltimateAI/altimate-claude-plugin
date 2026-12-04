@@ -422,10 +422,10 @@ async function publish($: EngineInterface, state: DeferState, announce = true) {
 }
 
 /** Tells the person once per session, when defer is on for the state they will work with. */
-async function announceOn($: EngineInterface, state: DeferState) {
+async function announceOn($: EngineInterface, state: DeferState, favor = !!state.favorState) {
   if (!announced && (state.override ?? state.enabled) && state.stateDir) {
     announced = true
-    await Promise.resolve($.ui.toast(DEFER_ON_NOTICE(envOf(state), targetOf(state).name ?? undefined, !!state.favorState), { timeoutMs: 10000 })).catch(() => {})
+    await Promise.resolve($.ui.toast(DEFER_ON_NOTICE(envOf(state), targetOf(state).name ?? undefined, favor), { timeoutMs: 10000 })).catch(() => {})
   }
 }
 
@@ -450,7 +450,7 @@ export async function deferShowArgs($: EngineInterface, root: string, args: stri
   const flags = deferFlags('show', options, { hasDefer: has(['--defer', '--no-defer']), hasState: has(['--state']), hasTarget: ownTarget, hasFavor: has(['--favor-state', '--no-favor-state']) })
   if (flags.length === 0 || has(['--project-dir'])) return { args, note: null }
   // Only a replay that really gets the defer flags is announced: one with its own --no-defer, --state or --project-dir reads elsewhere.
-  if (!ownTarget && flags.includes('--defer')) await announceOn($, state)
+  if (!ownTarget && flags.includes('--defer')) await announceOn($, state, flags.includes('--favor-state'))
   const parts: string[] = []
   if (flags.includes('--defer') && options.stateDir) parts.push(`defer to ${deferEnvName(state.stateEnv, options.stateDir)}`)
   if (flags.includes('--target') && options.target) parts.push(`target ${options.target}`)
@@ -611,7 +611,7 @@ export async function bashRewrite($: EngineInterface, e: BashCall): Promise<stri
   if (!(await runsHere($, e.command, root, state.projectDir))) return null
   const { command, added } = rewriteDefer(e.command, effective(state), state.projectDir)
   // A command with a target of its own (as the parser reads it, however it is spelled; a word it cannot read may be one) runs somewhere the notice would not name: the next one announces.
-  if (!parseDbtCommand(e.command).some(one => one.target !== null || one.dynamic) && !/\bDBT_TARGET=/.test(e.command) && added.some(part => part.includes('--defer'))) await announceOn($, state)
+  if (!parseDbtCommand(e.command).some(one => one.target !== null || one.dynamic) && !/\bDBT_TARGET=/.test(e.command) && added.some(part => part.includes('--defer'))) await announceOn($, state, added.some(part => part.includes('--favor-state')))
   if (command === e.command) return null
   // Kept for the call's after phase, which tells Claude what ran (a refused call lets go in bashDropped); at most a few are held.
   if (addedTo.size >= 20) addedTo.delete(addedTo.keys().next().value!)
