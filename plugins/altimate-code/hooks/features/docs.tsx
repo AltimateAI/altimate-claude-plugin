@@ -371,7 +371,8 @@ export async function resolveDescription($: EngineInterface, project: { root: st
   if (!description.includes('doc(')) return { text: collapse(description), docs: [] }
   const docs: string[] = []
   let files: Map<string, string> | null = null
-  const wanted = [...description.matchAll(DOC_REF)].map(match => match[2]!)
+  // doc("pkg", "name") names the block by its second argument.
+  const wanted = [...description.matchAll(DOC_REF)].map(match => match[4] ?? match[2]!)
   const known = (name: string) => Object.values(manifest?.docs ?? {}).find(one => one.name === name)?.block_contents
   if (wanted.some(name => known(name) === undefined)) files = await docFileBlocks($, project.root, project.docs ?? project.models)
   let text = description
@@ -379,7 +380,7 @@ export async function resolveDescription($: EngineInterface, project: { root: st
     const body = known(name) ?? files?.get(name)
     if (body === undefined) continue
     docs.push(name)
-    text = text.replace(new RegExp(`\\{\\{\\s*doc\\(\\s*(["'])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\1\\s*(?:,\\s*(["'])[^"']*\\2\\s*)?\\)\\s*\\}\\}`, 'g'), () => body)
+    text = text.replace(DOC_REF, (whole, _q1, first, _q2, second) => ((second ?? first) === name ? body : whole))
   }
   return { text: collapse(text), docs }
 }
@@ -968,10 +969,10 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
     <Box flexDirection="column">
       {header}
       {total === 0
-        ? emptyState({ Box, Text }, copiedThisSession > 0
-            ? { key: 'docs-empty', title: 'Nothing left to copy.', body: `${plural(copiedThisSession, 'downstream column')} went to Claude. When Claude writes another column description, matching downstream columns show up here.` }
-            : note
-              ? { key: 'docs-empty', title: 'Nothing to copy.', body: note }
+        ? emptyState({ Box, Text }, note
+            ? { key: 'docs-empty', title: 'Nothing to copy.', body: note }
+            : copiedThisSession > 0
+              ? { key: 'docs-empty', title: 'Nothing left to copy.', body: `${plural(copiedThisSession, 'downstream column')} went to Claude. When Claude writes another column description, matching downstream columns show up here.` }
               : { key: 'docs-empty', title: 'Nothing to copy yet.', body: 'When Claude writes a column description, matching downstream columns show up here, or run /propagate model.column for any column.' })
         : null}
       {groups.map(group =>
@@ -1088,6 +1089,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const column2 = written?.column ?? known?.name ?? column
   const raw = yamlText != null ? (written?.description ?? '') : collapse(known?.description ?? '')
   if (!raw) {
+    note = `${ownName}.${column2} has no description to copy.`
     await dropGroup(ownName, column2, project.manifest)
     return `${ownName}.${column2} has no description to copy.`
   }
@@ -1154,9 +1156,9 @@ export function register(on: On, context: FeatureContext) {
       const state = await read($, docsAtom)
       const text = state?.groups.length
         ? 'Opened the side pane with the descriptions to copy.'
-        : copiedThisSession > 0
+        : (note ?? (copiedThisSession > 0
           ? `Nothing left to copy: Apply sent ${plural(copiedThisSession, 'downstream column')} to Claude this session. The pane shows each new description Claude writes, with the downstream columns that can take it.`
-          : (note ?? 'Nothing to copy right now. The pane shows each description Claude writes with the downstream columns that can take it; /propagate model.column does it for any column.')
+          : 'Nothing to copy right now. The pane shows each description Claude writes with the downstream columns that can take it; /propagate model.column does it for any column.'))
       return { text }
     } finally {
       await next(e).catch(() => undefined)
