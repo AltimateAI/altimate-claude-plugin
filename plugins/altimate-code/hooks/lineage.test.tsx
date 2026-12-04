@@ -3275,3 +3275,31 @@ test('an unset surface is the terminal layout, an app surface is not', () => {
   expect([undefined, null, 'terminal'].map(surface => isApp({ surface }))).toEqual([false, false, false])
   expect(['desktop', 'vscode', 'mobile'].map(surface => isApp({ surface }))).toEqual([true, true, true])
 })
+
+test('u and d are offered, and unfold a side, only in the views that fold; the whole graph and folders draw everything and show no hint', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const seen: string[] = []
+  // Opens as its ends (the graph is wider than the pane); v goes on to the whole graph, folders, the list.
+  for (let i = 0; i < 5; i++) {
+    const title = await ui.find({ type: 'Text', text: /^(GRAPH|SOURCES AND SELECTED|FOLDERS) · / })
+    const up = await ui.find({ key: 'lineage-up' })
+    const down = await ui.find({ key: 'lineage-down' })
+    seen.push(`${title?.text.split(' · ')[0] ?? 'List'}:${up ? 'u' : '-'}${down ? 'd' : '-'}`)
+    if (i < 4) await ui.press({ key: 'lineage-view' })
+    await clock.settle()
+  }
+  expect(seen).toEqual(['SOURCES AND SELECTED:ud', 'GRAPH:--', 'SOURCES AND SELECTED:ud', 'FOLDERS:--', 'List:ud'])
+  // In the list, d folds a side open and u and d both toggle: a second press folds it back.
+  expect(await ui.find({ type: 'Text', text: /2 more models/ })).toBeDefined()
+  await ui.press({ key: 'lineage-down' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /2 more models/ })).toBeUndefined()
+  await ui.press({ key: 'lineage-down' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /2 more models/ })).toBeDefined()
+  await ui.unmount()
+})
