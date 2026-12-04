@@ -218,6 +218,8 @@ const DOWNSTREAM_AFTER = `models:
 `
 
 type Options = {
+  /** The first impact trace fails, as one that runs out of its round does. */
+  reachFailsOnce?: boolean
   refuse?: boolean
   downstream?: string
   reach?: Record<string, unknown>
@@ -261,6 +263,7 @@ async function start($: any, on: any, options: Options = {}) {
   // The read before the edit of a file that is not there yet fails.
   let missingRead = options.newFile === true
   let clearing = false
+  let reachTries = 0
   let downstreamReads = 0
   on('command.register', () => ({ value: { command: 'propagate' } }))
   if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
@@ -300,6 +303,7 @@ async function start($: any, on: any, options: Options = {}) {
         missingRead = false
         throw new Error('ENOENT')
       }
+      if (options.reachFailsOnce && schemaReads >= 3) return { value: AFTER }
       const step = schemaReads++ % 3
       if (clearing) return { value: step === 0 ? AFTER : BEFORE }
       return { value: step === 0 || (step === 2 && options.stale) ? BEFORE : AFTER }
@@ -351,6 +355,7 @@ async function start($: any, on: any, options: Options = {}) {
       const body = options.coverage === null ? { status: 'error', output: 'Unknown tool: dbt_docs_coverage', metadata: {} } : { status: 'ok', output: 'coverage', metadata: checked ?? options.coverage }
       return { value: { exitCode: options.coverage === null ? 1 : 0, stdout: JSON.stringify(body), stderr: '' } }
     }
+    if (options.reachFailsOnce && reachTries++ === 0) throw new Error('out of time')
     return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: options.reach ?? REACH }), stderr: '' } }
   })
   on('tool.call', () => ({ result: { ok: true } }))
@@ -951,4 +956,14 @@ test('a downstream column the lineage is not sure of (a select * it cannot expan
   expect(submitted[0]).toContain('"orders.status" ("model.shop.orders")')
   expect(submitted[0]).toContain('copy only if the column carries the value unchanged')
   await pane.unmount()
+})
+
+test('a trace that missed the edit round goes on in the background and offers the description when it lands', async ($, on) => {
+  const { clock } = await start($, on, { reachFailsOnce: true })
+  const result: any = await $.tool.call(EDIT)
+  expect(result.context ?? []).toEqual([])
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' } as any)
+  expect(await band.find({ type: 'Text', text: /2 downstream columns can take this description/ })).toBeDefined()
+  await band.unmount()
 })

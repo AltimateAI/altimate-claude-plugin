@@ -23,6 +23,8 @@ const PANE_TITLE = 'Altimate docs'
 const COMMAND = 'propagate'
 // What an edit waits for the column reach of the descriptions it wrote; the edit goes ahead after.
 export const ROUND_MS = 3_500
+// How long a trace that missed the edit's round may keep going in the background.
+const LATE_MS = 60_000
 // The most descriptions one edit traces.
 const MAX_COLUMNS = 3
 // The most pending descriptions the pane keeps.
@@ -451,37 +453,43 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     return ['◆ docs · no target/manifest.json: run `dbt compile` so the downstream columns of a description can be found']
   }
 
-  const until = (await $.clock.now()) + ROUND_MS
-  const traced = await Promise.all(
-    changed.map(async one => {
-      const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: await modelRef($, project, one.model), column: one.column, change_type: 'modify' }, { until, cliOnly: true }).catch(() => null)
-      return { one, result }
-    }),
-  )
-  // The answers can be late: only a description that is still the file's is offered.
-  const now = columnDescriptions((await $.fs.read(file.path).catch(() => null)) ?? '')
+  const trace = (list: typeof changed, until: number) =>
+    Promise.all(
+      list.map(async one => {
+        const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: await modelRef($, project, one.model), column: one.column, change_type: 'modify' }, { until, cliOnly: true }).catch(() => null)
+        return { one, result }
+      }),
+    )
+  const traced = await trace(changed, (await $.clock.now()) + ROUND_MS)
 
-  const groups: DocsGroup[] = []
-  const lines: string[] = []
-  for (const { one, result } of traced) {
-    if (now.get(`${one.model}.${one.column}`) !== one.description) continue
-    if (result && (!result.ok || !result.metadata)) {
-      lines.push(`◆ docs · could not find the downstream columns of ${JSON.stringify(`${one.model}.${one.column}`)}: altimate-code did not give an answer to copy from`)
-      continue
+  // The groups and context lines the answers make; a description that is no longer the file's is left out.
+  const build = async (answers: typeof traced) => {
+    // The answers can be late: only a description that is still the file's is offered.
+    const now = columnDescriptions((await $.fs.read(file.path).catch(() => null)) ?? '')
+    const groups: DocsGroup[] = []
+    const lines: string[] = []
+    for (const { one, result } of answers) {
+      if (now.get(`${one.model}.${one.column}`) !== one.description) continue
+      if (result && (!result.ok || !result.metadata)) {
+        lines.push(`◆ docs · could not find the downstream columns of ${JSON.stringify(`${one.model}.${one.column}`)}: altimate-code did not give an answer to copy from`)
+        continue
+      }
+      if (!result?.metadata) continue
+      const found = candidatesFrom(result.metadata)
+      const { unrated } = found
+      const candidates = found.candidates.slice(0, MAX_CANDIDATES)
+      if (found.candidates.length > candidates.length) lines.push(`◆ docs · ${plural(found.candidates.length - candidates.length, 'more downstream column')} of ${JSON.stringify(`${one.model}.${one.column}`)} ${found.candidates.length - candidates.length === 1 ? 'is' : 'are'} not offered`)
+      if (unrated && !saidOldReach) {
+        saidOldReach = true
+        lines.push('◆ docs · this altimate-code does not rate how each downstream column comes from the traced one, so no description can be offered to copy: npm i -g @altimateai/altimate-code')
+      }
+      if (!candidates.length) continue
+      groups.push({ model: one.model, column: one.column, description: one.description, manifest: project.manifest, file: tidy(file.path), candidates })
     }
-    if (!result?.metadata) continue
-    const found = candidatesFrom(result.metadata)
-    const { unrated } = found
-    const candidates = found.candidates.slice(0, MAX_CANDIDATES)
-    if (found.candidates.length > candidates.length) lines.push(`◆ docs · ${plural(found.candidates.length - candidates.length, 'more downstream column')} of ${JSON.stringify(`${one.model}.${one.column}`)} ${found.candidates.length - candidates.length === 1 ? 'is' : 'are'} not offered`)
-    if (unrated && !saidOldReach) {
-      saidOldReach = true
-      lines.push('◆ docs · this altimate-code does not rate how each downstream column comes from the traced one, so no description can be offered to copy: npm i -g @altimateai/altimate-code')
-    }
-    if (!candidates.length) continue
-    groups.push({ model: one.model, column: one.column, description: one.description, manifest: project.manifest, file: tidy(file.path), candidates })
+    return { groups, lines }
   }
-  if (groups.length) {
+  const publish = async (groups: DocsGroup[]) => {
+    if (!groups.length) return
     await update($, docsAtom, prev => {
       const state = prev ?? empty()
       const replaced = new Set(groups.map(g => groupKey(g.manifest, g.model, g.column)))
@@ -493,7 +501,18 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       return { ...state, groups: all, skipped: skipped.filter(key => all.some(g => key.startsWith(groupPrefix(g)))) }
     })
     await showStatus($)
-    for (const group of groups) lines.push(propagationLine(group))
+  }
+  const { groups, lines } = await build(traced)
+  await publish(groups)
+  for (const group of groups) lines.push(propagationLine(group))
+  // A trace that did not answer inside the edit's round (a cold start takes a few seconds) goes on in the background:
+  // the offer appears in the band and the pane when it lands.
+  const late = traced.filter(one => one.result === null).map(one => one.one)
+  if (late.length) {
+    later($, async () => {
+      const done = await build(await trace(late, (await $.clock.now()) + LATE_MS))
+      await publish(done.groups)
+    })
   }
   if (all.length > changed.length) lines.push(`◆ docs · ${plural(all.length - changed.length, 'more description')} written; only the first ${MAX_COLUMNS} were traced for downstream columns`)
   return lines
