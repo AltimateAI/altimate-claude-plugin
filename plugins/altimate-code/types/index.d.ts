@@ -575,8 +575,24 @@ export interface HealthState {
 export interface SqlGraphState {
   /** The model Claude last read or edited, which /sql-graph shows when it is given no name. */
   lastModel: string | null
+  /** The file Claude last read or edited for that model, so the pane can show a CTE's own lines. */
+  lastPath?: string | null
   /** The model the pane shows, with its graph once the tool answered; `request` is the ask that owns it, so an older ask's answer is dropped. */
-  shown: { model: string; request: number; graph: SqlGraphView | null; loading: boolean; message: string | null; selected: string | null } | null
+  shown: {
+    model: string
+    request: number
+    graph: SqlGraphView | null
+    loading: boolean
+    message: string | null
+    selected: string | null
+    /** Whether the selected node's SQL is open under the table. */
+    showSql?: boolean
+    /** The model's file and each CTE's lines in it (by node id), when the file was found. */
+    file?: string | null
+    spans?: Record<string, { start: number; end: number; text: string }>
+    /** One line of feedback for the last copy or ask. */
+    note?: string | null
+  } | null
 }
 
 /** What `dbt_sql_graph` returns: one node per CTE, relation or select, and the edges between them (input id, then consumer id). A node's `id` is unique; its `name` is only what is shown and can repeat. */
@@ -664,6 +680,10 @@ export interface CteProfileState {
   status: 'listing' | 'running' | 'stopping' | 'done' | 'stopped' | 'failed'
   rows: CteRow[]
   message?: string
+  /** The row the terminal pane has chosen (its clause, name and line), whether its SQL is open, and one line about the last copy or ask. */
+  selected?: string
+  showSql?: boolean
+  note?: string | null
 }
 
 declare module 'claude-code' {

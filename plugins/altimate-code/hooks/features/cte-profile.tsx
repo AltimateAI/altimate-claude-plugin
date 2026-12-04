@@ -14,6 +14,7 @@ import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain
 import { later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { setStatusPart } from '../status-line'
+import { cteSpan, fit, shortPath } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader } from '../desktop-kit'
@@ -326,59 +327,129 @@ export function register(on: On, context: FeatureContext) {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Button, Text } = ui
     // Per render: the desktop's text is proportional, so its table is drawn on the monospaced cell.
     const onDesktop = isApp(e)
     const state = await read($, stateAtom)
     if (onDesktop) return desktopPane($, { Box, Button, Text }, state)
     if (!state) return <Text dimColor>Run /profile-ctes &lt;model&gt; to time a model's CTEs.</Text>
-    const running = state.status === 'running' || state.status === 'listing'
-    const timed = state.rows.filter(row => row.status === 'done').length
-    const failed = state.rows.filter(row => row.status === 'failed').length
-    const settled = timed + failed
-    const colour = { hot: 'error', warm: 'warning', cool: 'success' } as const
-    const failures = failed > 0 ? `, ${failed} failed` : ''
-    return (
-      <Box flexDirection="column" gap={1}>
-        <Box flexDirection="column">
-          <Text bold>{state.model}</Text>
-          <Text dimColor>
-            {state.status === 'listing' && 'Listing the CTEs…'}
-            {state.status === 'running' && 'Timing the CTEs one by one…'}
-            {state.status === 'stopping' && 'Stopping after the running query…'}
-            {state.status === 'stopped' && `Stopped: ${timed} of ${state.rows.length} timed${failures}.`}
-            {(state.status === 'done' || state.status === 'failed') && state.rows.length > 0 && `${timed} of ${state.rows.length} CTEs timed${failures}, slowest first.`}
-          </Text>
-        </Box>
-        {state.message && <Text color="suggestion">{state.message}</Text>}
-        {timed > 0 && <Text dimColor>slow: at least half of the slowest step · medium: a fifth or more · quick: the rest</Text>}
-        {<Box flexDirection="column">
-          {slowestFirst(state.rows).map(row => (
-            <Text key={`${row.clause}-${row.name}-${row.line}`} color={row.tier ? colour[row.tier] : row.status === 'failed' ? 'error' : undefined} dimColor={row.status === 'pending'}>
-              {row.status === 'running' && '… '}
-              {row.status === 'failed' && '✗ '}
-              {row.name} · line {row.line}
-              {row.marginalMs !== undefined && ` · ${ownPart(row)} (${TIER_WORD[row.tier ?? 'cool']}) · ${ms(row.queryMs)} in total · ${row.rows}\u00a0rows`}
-              {row.status === 'done' && row.marginalMs === undefined && ` · ${ms(row.queryMs)} in total (own part unknown) · ${row.rows}\u00a0rows`}
-              {row.status === 'failed' && ` · ${row.error}`}
-            </Text>
-          ))}
-        </Box>}
-        <Box>
-          {running && <Button key="cte-stop" label="Stop" onPress={() => later($, () => requestStop($))} />}
-          {!running && state.status !== 'stopping' && timed > 0 && (
-            <Button key="cte-send" label="Ask Claude to speed this up" onPress={() =>
-                later($, async () => {
-                  await $.prompt.submit({ text: `${summaryOf(state)}\n\nWhich CTE is worth optimizing first, and how?` })
-                  // Claude has it now: the next tool result does not carry it again.
-                  pendingContext = null
-                })
-              } />
-          )}
-        </Box>
-      </Box>
-    )
+    return terminalPane($, { Box, Button, Text, Code: 'Code' in ui ? (ui as any).Code : null }, state, Number((e as any).props?.bodyColumns) || 80)
   })
+
+  // The arrow keys move the focus ring over the rows: the row it lands on is the selected one.
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const element = (e as { element?: string; key?: string }).element ?? (e as { key?: string }).key
+    const id = typeof element === 'string' && element.startsWith(ROW) ? element.slice(ROW.length) : null
+    if (id !== null) await setState($, prev => (prev.selected === id || !prev.rows.some(row => rowId(row) === id) ? prev : { ...prev, selected: id, note: null }))
+    return next(e)
+  })
+}
+
+const ROW = 'cte-row-'
+const rowId = (row: CteRow) => `${row.clause}-${row.name}-${row.line}`
+
+/** The model's file for the lines of a CTE: the path the run was given, else the one Claude last read when it has that model's name. */
+function fileOf(state: CteProfileState): string | null {
+  const base = (path: string) => path.replace(/\\/g, '/').split('/').pop()!.replace(/\.sql$/i, '').toLowerCase()
+  if (/\.sql$/i.test(state.model)) return state.model
+  return lastModelPath && base(lastModelPath) === state.model.toLowerCase() ? lastModelPath : null
+}
+
+/** The terminal pane: a header, the CTEs as an aligned table slowest first with a bar for each one's own time, the chosen CTE's detail, and the keys that work. */
+async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any; Code: any }, state: CteProfileState, columns: number) {
+  const { Box, Button, Text, Code } = ui
+  const running = state.status === 'running' || state.status === 'listing'
+  const timed = state.rows.filter(row => row.status === 'done').length
+  const failed = state.rows.filter(row => row.status === 'failed').length
+  const failures = failed > 0 ? `, ${failed} failed` : ''
+  const colour = { hot: 'error', warm: 'warning', cool: 'success' } as const
+  const ordered = slowestFirst(state.rows)
+  const chosen = ordered.find(row => rowId(row) === state.selected) ?? ordered[0]
+  const top = Math.max(0, ...ordered.map(row => row.marginalMs ?? 0))
+  const nameW = Math.min(24, Math.max(3, ...ordered.map(row => row.name.length)))
+  const share = (row: CteRow) => {
+    const total = ordered.reduce((sum, one) => sum + (one.marginalMs ?? 0), 0)
+    return row.marginalMs !== undefined && total > 0 ? `${Math.round((row.marginalMs / total) * 100)}%` : ''
+  }
+  const own = (row: CteRow) => (row.status === 'failed' ? 'failed' : row.marginalMs !== undefined ? (row.underReads ? '≈0 ms' : `+${ms(row.marginalMs)}`) : row.status === 'running' ? 'timing…' : row.status === 'done' ? 'unknown' : '')
+  const line = (marker: string, name: string, at: string, time: string, bar: string, tier: string, pct: string, total: string, rows: string) =>
+    `${marker} ${fit(name, nameW, true)}  ${at.padStart(4)}  ${time.padStart(11)}  ${bar.padEnd(8)}  ${tier.padEnd(6)}  ${pct.padStart(4)}  ${total.padStart(10)}  ${rows.padStart(8)}`.trimEnd()
+  const bar = (row: CteRow) => (row.marginalMs !== undefined && top > 0 ? '█'.repeat(Math.max(row.marginalMs > 0 ? 1 : 0, Math.round((row.marginalMs / top) * 8))) : '')
+  const file = fileOf(state)
+  const source = chosen && state.showSql && file ? await $.fs.read(file).catch(() => null) : null
+  const span = chosen && source !== null ? cteSpan(String(source), chosen.name) : null
+  const select = (id: string) => later($, () => setState($, prev => ({ ...prev, selected: id, showSql: true, note: null })))
+  const copy = (press: any) =>
+    later($, async () => {
+      const fresh = file ? await $.fs.read(file).catch(() => null) : null
+      const lines = fresh !== null ? cteSpan(String(fresh), chosen!.name) : null
+      const text = lines?.text ?? chosen!.name
+      const result = await $.ui.copy({ text, surface: press?.surface })
+      await setState($, prev => ({ ...prev, note: result.isCopied ? `Copied ${chosen!.name}${lines ? ` (lines ${lines.start}-${lines.end})` : ''} to the clipboard.` : `Could not copy: ${result.reason}.` }))
+    })
+  const ask = () =>
+    later($, async () => {
+      await $.prompt.submit({ text: `${summaryOf(state)}\n\n${chosen ? `Start with the CTE ${oneLine(chosen.name, 80)} (line ${chosen.line}). ` : ''}Which CTE is worth optimizing first, and how?` })
+      // Claude has it now: the next tool result does not carry it again.
+      pendingContext = null
+      await setState($, prev => ({ ...prev, note: 'Asked Claude.' }))
+    })
+  const status =
+    state.status === 'listing' ? 'Listing the CTEs…'
+    : state.status === 'running' ? 'Timing the CTEs one by one…'
+    : state.status === 'stopping' ? 'Stopping after the running query…'
+    : state.status === 'stopped' ? `Stopped: ${timed} of ${state.rows.length} timed${failures}.`
+    : state.rows.length > 0 ? `${timed} of ${state.rows.length} CTEs timed${failures}, slowest first.`
+    : ''
+  const tierWord = chosen?.tier ? TIER_WORD[chosen.tier] : ''
+  return (
+    <Box flexDirection="column">
+      <Text bold>{`${file ? shortPath(file).split('/').pop() : state.model} · ${state.rows.length} ${state.rows.length === 1 ? 'CTE' : 'CTEs'}`}</Text>
+      <Text dimColor>{status}</Text>
+      {state.message && <Text color="suggestion">{state.message}</Text>}
+      {timed > 0 && <Text dimColor>slow: at least half of the slowest step · medium: a fifth or more · quick: the rest</Text>}
+      {ordered.length > 0 && <Text dimColor>{line(' ', 'cte', 'line', 'own time', '', 'heat', 'share', 'total', 'rows')}</Text>}
+      {ordered.map(row => {
+        const selected = row === chosen
+        const tint = row.status === 'failed' ? 'error' : row.tier ? colour[row.tier] : undefined
+        const text = row.status === 'failed'
+          ? `${line(selected ? '▸' : ' ', row.name, String(row.line), '✗ failed', '', '', '', '', '')}  ${fit(row.error ?? '', Math.max(10, columns - 62))}`
+          : line(selected ? '▸' : row.status === 'running' ? '…' : ' ', row.name, String(row.line), own(row), bar(row), row.tier ? TIER_WORD[row.tier] : '', share(row), row.status === 'done' ? ms(row.queryMs) : '', row.status === 'done' && row.rows !== undefined ? row.rows.toLocaleString('en-US') : '')
+        return (
+          <Button key={`${ROW}${rowId(row)}`} plain autoFocus={selected ? true : undefined} dimColor={row.status === 'pending'} onPress={() => select(rowId(row))}>
+            <Text color={tint} inverse={selected} bold={selected}>{text}</Text>
+          </Button>
+        )
+      })}
+      {chosen && (
+        <Box key="detail" flexDirection="column" marginTop={1}>
+          <Text bold>{`${chosen.name} · line ${chosen.line}${tierWord ? ` · ${tierWord}` : ''}`}</Text>
+          {chosen.status === 'failed' && <Text color="error">{chosen.error}</Text>}
+          {chosen.marginalMs !== undefined && <Text>{chosen.underReads ? 'Its own part is about 0 ms: the CTEs it reads cost less inside this query.' : `Its own part is ${ms(chosen.marginalMs)} of ${ms(chosen.queryMs)} in total.`}</Text>}
+          {chosen.status === 'done' && chosen.marginalMs === undefined && <Text>{`${ms(chosen.queryMs)} in total, own part unknown (a CTE before it failed).`}</Text>}
+          {chosen.reads?.length ? <Text dimColor>{`Reads ${chosen.reads.map(at => state.rows[at]?.name).filter(Boolean).join(', ')}.`}</Text> : null}
+        </Box>
+      )}
+      {chosen && state.showSql && (
+        <Box key="sql" flexDirection="column" marginTop={1}>
+          <Text bold>{span && file ? `${chosen.name} · CTE · lines ${span.start}-${span.end} of ${shortPath(file)}` : `${chosen.name} · CTE`}</Text>
+          {span && Code ? <Code key="sql-code" source={span.text} language="sql" startLine={span.start} wrap="truncate-end" /> : <Text dimColor>{file ? `No CTE named ${chosen.name} in ${shortPath(file)}.` : 'The model file has not been read in this session, so its lines are not shown.'}</Text>}
+        </Box>
+      )}
+      {state.note && <Text color="success">{state.note}</Text>}
+      <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
+        {ordered.length > 0 && <Text dimColor>↑↓ select · enter show SQL ·</Text>}
+        {chosen && file && <Button key="cte-copy" plain hotkey="c" label="copy" onPress={copy} />}
+        {chosen && file && <Text dimColor>·</Text>}
+        {running && <Button key="cte-stop" plain hotkey="s" label="stop" onPress={() => later($, () => requestStop($))} />}
+        {running && <Text dimColor>·</Text>}
+        {!running && state.status !== 'stopping' && timed > 0 && <Button key="cte-send" plain hotkey="a" label="Ask Claude to speed this up" onPress={ask} />}
+        {!running && state.status !== 'stopping' && timed > 0 && <Text dimColor>·</Text>}
+        <Text dimColor>esc close</Text>
+      </Box>
+    </Box>
+  )
 }
 
 /** The pane on an app: the state in the header, the timings as a table with the heat as a coloured word. */

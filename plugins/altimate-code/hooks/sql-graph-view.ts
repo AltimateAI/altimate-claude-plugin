@@ -1,0 +1,220 @@
+// What the terminal's /sql-graph and /profile-ctes panes draw, as plain data: the graph with its join and
+// group-by steps folded into the CTE they belong to, the flow as box-drawing lanes, the aligned table, a
+// CTE's lines in the model's own file, and where each column comes from. Pure functions: the panes only lay
+// them out.
+import type { SqlGraphView } from '../types'
+
+type Node = SqlGraphView['nodes'][number]
+
+const KNOWN = ['cte', 'model', 'source', 'seed', 'snapshot']
+const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer)\s+)*(?:join|group\s+by|order\s+by|where|having|qualify|union|limit|window)\b/i
+
+/** Control characters out, as one line. */
+const flat = (text: string) => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()
+
+/** `text` cut to `max` characters with an ellipsis; padded to it when `pad`. */
+export function fit(text: string, max: number, pad = false): string {
+  const one = flat(text)
+  const cut = one.length > max ? `${one.slice(0, Math.max(0, max - 1))}…` : one
+  return pad ? cut.padEnd(max) : cut
+}
+
+/** Whether a node is a clause of a CTE (a join, a group by, a filter) rather than a relation or a CTE. */
+const isClause = (node: Node) => !KNOWN.includes(node.type.toLowerCase()) && CLAUSE.test(node.name.trim())
+
+/** A clause as a short note: `group by order_id`, `left join orders`. */
+export function clauseNote(node: Node): string {
+  const kind = node.name.trim().match(CLAUSE)![0].toLowerCase().replace(/\s+/g, ' ')
+  const body = flat(node.sql || node.name).replace(CLAUSE, '').trim()
+  if (/join$/.test(kind)) {
+    const target = /^([\w."`]+)/.exec(body)?.[1]
+    return target ? `${kind} ${target.replace(/["`]/g, '')}` : kind
+  }
+  // `payments.order_id, payments.status` reads `order_id, status`: the table is the CTE's own.
+  const cleaned = body.replace(/\b[\w"`]+\./g, '').replace(/\s*,\s*/g, ', ')
+  return cleaned ? fit(`${kind} ${cleaned}`, 36) : kind
+}
+
+export type Flow = {
+  /** The nodes a person sees, in the order the flow reads: a node after everything that feeds it. */
+  nodes: Node[]
+  edges: [string, string][]
+  /** The joins and group-bys folded into a CTE, by that CTE's id. */
+  notes: Map<string, string[]>
+}
+
+/** The graph with each clause node folded into the CTE it feeds: its inputs now feed that CTE and it adds a note. */
+export function foldGraph(graph: SqlGraphView, order: (graph: SqlGraphView) => Node[]): Flow {
+  const byId = new Map(graph.nodes.map(node => [node.id, node]))
+  const outOf = (id: string) => graph.edges.find(([from]) => from === id)?.[1]
+  // A clause hosts into what it feeds, through other clauses, never into itself.
+  const host = (id: string, seen = new Set<string>()): string | null => {
+    const node = byId.get(id)
+    if (!node || !isClause(node)) return id
+    const to = outOf(id)
+    if (!to || seen.has(id)) return null
+    return host(to, new Set([...seen, id]))
+  }
+  const folded = new Set(graph.nodes.filter(node => isClause(node) && host(node.id) !== null && host(node.id) !== node.id).map(node => node.id))
+  const notes = new Map<string, string[]>()
+  for (const node of graph.nodes) {
+    if (!folded.has(node.id)) continue
+    const at = host(node.id)!
+    notes.set(at, [...(notes.get(at) ?? []), clauseNote(node)])
+  }
+  const seen = new Set<string>()
+  const edges: [string, string][] = []
+  for (const [from, to] of graph.edges) {
+    if (folded.has(from)) continue
+    const target = folded.has(to) ? host(to)! : to
+    const key = `${from}\u0000${target}`
+    if (from === target || seen.has(key)) continue
+    seen.add(key)
+    edges.push([from, target])
+  }
+  const nodes = graph.nodes.filter(node => !folded.has(node.id))
+  return { nodes: order({ nodes, edges }), edges, notes }
+}
+
+/** The lanes that draw the flow, one string per node, all the same width: `●` the node, `│` a line passing, `─┘` an input joining, `─┐` an output splitting off. */
+export function laneRows(nodes: readonly Node[], edges: readonly [string, string][]): Map<string, string> {
+  const position = new Map(nodes.map((node, i) => [node.id, i]))
+  const lanes: (string | null)[] = []
+  const rows = new Map<string, string[]>()
+  let width = 1
+  for (const node of nodes) {
+    const arriving = lanes.flatMap((to, i) => (to === node.id ? [i] : []))
+    const outs = [...new Set(edges.filter(([from]) => from === node.id).map(([, to]) => to))].sort((a, b) => (position.get(a) ?? 0) - (position.get(b) ?? 0))
+    let col = arriving[0]
+    if (col === undefined) {
+      col = lanes.indexOf(null)
+      if (col < 0) col = lanes.length
+    }
+    while (lanes.length <= col) lanes.push(null)
+    const forks: number[] = []
+    for (let k = 1; k < outs.length; k++) {
+      let j = lanes.findIndex((to, i) => to === null && i !== col && !arriving.includes(i) && !forks.includes(i))
+      if (j < 0) {
+        lanes.push(null)
+        j = lanes.length - 1
+      }
+      forks.push(j)
+    }
+    const last = Math.max(col, ...arriving, ...forks)
+    const cells: string[] = []
+    for (let i = 0; i < Math.max(lanes.length, last + 1); i++) {
+      const across = i > col && i < last
+      const glyph = i === col ? '●' : arriving.includes(i) ? '┘' : forks.includes(i) ? '┐' : lanes[i] !== null && lanes[i] !== undefined ? (across ? '┼' : '│') : across ? '─' : ' '
+      cells.push(glyph + (i >= col && i < last ? '─' : ' '))
+    }
+    rows.set(node.id, cells)
+    width = Math.max(width, cells.length)
+    for (const i of arriving.slice(1)) lanes[i] = null
+    lanes[col] = outs[0] ?? null
+    forks.forEach((j, k) => (lanes[j] = outs[k + 1] ?? null))
+    while (lanes.length && lanes[lanes.length - 1] === null) lanes.pop()
+  }
+  return new Map([...rows].map(([id, cells]) => [id, cells.join('').padEnd(width * 2).trimEnd().padEnd(width * 2)]))
+}
+
+export type FlowRow = { id: string; lane: string; name: string; kind: string; columns: string; reads: string }
+
+/** The nodes as table rows: name, kind, column count, and what each reads with its folded joins and group-bys. */
+export function flowRows(graph: SqlGraphView, flow: Flow, plain: (text: string) => string): FlowRow[] {
+  const lanes = laneRows(flow.nodes, flow.edges)
+  const nameOf = new Map(flow.nodes.map(node => [node.id, plain(node.name)]))
+  const feeds = new Set(flow.edges.map(([from]) => from))
+  return flow.nodes.map(node => {
+    const type = node.type.toLowerCase()
+    const reads = flow.edges.filter(([, to]) => to === node.id).map(([from]) => nameOf.get(from) ?? from)
+    const final = type !== 'cte' && !feeds.has(node.id) && reads.length > 0
+    const kind = final ? 'final select' : type === 'cte' ? 'CTE' : plain(type).replace(/[_\s]+/g, ' ').toLowerCase()
+    const notes = (flow.notes.get(node.id) ?? []).map(plain)
+    return {
+      id: node.id,
+      lane: lanes.get(node.id) ?? '',
+      name: nameOf.get(node.id) ?? node.id,
+      kind,
+      columns: node.columns.length > 0 ? String(node.columns.length) : '',
+      reads: [...(reads.length ? [reads.join(', ')] : []), ...notes].join(' · '),
+    }
+  })
+}
+
+/** The header's summary: `2 refs · 4 CTEs · final select`. */
+export function flowSummary(flow: Flow): string {
+  const feeds = new Set(flow.edges.map(([from]) => from))
+  const refs = flow.nodes.filter(node => node.type.toLowerCase() !== 'cte' && flow.edges.every(([, to]) => to !== node.id)).length
+  const ctes = flow.nodes.filter(node => node.type.toLowerCase() === 'cte').length
+  const finals = flow.nodes.filter(node => node.type.toLowerCase() !== 'cte' && !feeds.has(node.id) && flow.edges.some(([, to]) => to === node.id)).length
+  return [`${refs} ${refs === 1 ? 'ref' : 'refs'}`, `${ctes} ${ctes === 1 ? 'CTE' : 'CTEs'}`, finals > 1 ? `${finals} final selects` : 'final select'].join(' · ')
+}
+
+/** The table as lines of one width each: a marker, the lane, then name, kind, columns and reads aligned. */
+export function tableLines(rows: readonly FlowRow[], selected: string | null, columns: number): { header: string; lines: { id: string; text: string }[] } {
+  const lane = Math.max(0, ...rows.map(row => row.lane.length))
+  const nameW = Math.min(26, Math.max(4, ...rows.map(row => row.name.length)))
+  const kindW = Math.max(4, ...rows.map(row => row.kind.length))
+  const colW = 4
+  const readsW = Math.max(8, columns - 2 - lane - 1 - nameW - 2 - kindW - 2 - colW - 2)
+  const line = (marker: string, laneText: string, name: string, kind: string, count: string, reads: string) =>
+    `${marker} ${laneText.padEnd(lane)} ${fit(name, nameW, true)}  ${fit(kind, kindW, true)}  ${count.padStart(colW)}  ${fit(reads, readsW)}`.trimEnd()
+  return {
+    header: line(' ', '', 'name', 'kind', 'cols', 'reads').replace(/^( +)/, m => m),
+    lines: rows.map(row => ({ id: row.id, text: line(row.id === selected ? '▸' : ' ', row.lane, row.name, row.kind, row.columns, row.reads) })),
+  }
+}
+
+/** The source with comments and string contents blanked, line breaks and length kept, so positions match the original. */
+function blanked(sql: string): string {
+  return sql.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, m => m.replace(/[^\n]/g, ' '))
+}
+
+const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+export type Span = { start: number; end: number; text: string }
+
+/** A CTE's own lines in the model file: its first and last line numbers and the text as written, outdented. */
+export function cteSpan(source: string, name: string): Span | null {
+  const bare = blanked(source)
+  const head = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)${escape(name)}\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'i').exec(bare)
+  if (!head) return null
+  const start = head.index + head[1]!.length
+  let depth = 0
+  let end = -1
+  for (let i = head.index + head[0].length - 1; i < bare.length; i++) {
+    if (bare[i] === '(') depth++
+    else if (bare[i] === ')' && --depth === 0) {
+      end = i
+      break
+    }
+  }
+  if (end < 0) return null
+  const lineOf = (at: number) => source.slice(0, at).split('\n').length
+  const indent = /^[ \t]*/.exec(source.slice(source.lastIndexOf('\n', start - 1) + 1, start))?.[0].length ?? 0
+  const text = source
+    .slice(start, end + 1)
+    .split('\n')
+    .map((row, i) => (i === 0 ? row : row.replace(new RegExp(`^[ \\t]{0,${indent}}`), '')))
+    .join('\n')
+  return { start: lineOf(start), end: lineOf(end), text }
+}
+
+/** Where a node's columns come from, one short line each: `name ← expression`, else `name ← input`, else its type. */
+export function columnSources(node: Node, inputs: readonly string[], limit: number, width: number): string[] {
+  const nameW = Math.min(24, Math.max(4, ...node.columns.map(column => column.name.length)))
+  const lines = node.columns.slice(0, limit).map(column => {
+    const expression = column.expression ? flat(column.expression) : ''
+    const same = expression && expression.toLowerCase() === column.name.toLowerCase()
+    const origin = expression && !same ? expression : inputs.length === 1 ? inputs[0]! : column.datatype ? column.datatype : inputs.length ? inputs.join(', ') : ''
+    return `${fit(column.name, nameW, true)}  ${origin ? `← ${fit(origin, Math.max(8, width - nameW - 5))}` : ''}`.trimEnd()
+  })
+  const more = node.columns.length - limit
+  return more > 0 ? [...lines, `… ${more} more ${more === 1 ? 'column' : 'columns'}`] : lines
+}
+
+/** The relative path to show for a model file: from `models/` (or `snapshots/`, `analyses/`) when it is inside one, else its name. */
+export function shortPath(file: string): string {
+  const path = file.replace(/\\/g, '/')
+  return /(?:^|\/)((?:models|snapshots|analyses)\/.+)$/.exec(path)?.[1] ?? path.slice(path.lastIndexOf('/') + 1)
+}

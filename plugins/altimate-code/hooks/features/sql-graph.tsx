@@ -13,6 +13,7 @@ import { later, runTool, within } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
+import { columnSources, cteSpan, flowRows, flowSummary, foldGraph, shortPath, tableLines } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader, section } from '../desktop-kit'
@@ -209,7 +210,13 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
         n => n && typeof n === 'object' && typeof n.id === 'string' && typeof n.name === 'string' && typeof n.type === 'string',
       ).map(n => ({ ...n, sql: typeof n.sql === 'string' ? n.sql : '', columns: Array.isArray(n.columns) ? n.columns : [] }))
       const edges = meta.edges.filter(e => Array.isArray(e) && e.length === 2 && e.every(x => typeof x === 'string'))
-      await showing($, request, { loading: false, graph: { nodes, edges } })
+      const graph = { nodes, edges }
+      // The model's own file, when Claude read it: each CTE's lines there, as written.
+      const file = (await read($, stateAtom))?.lastPath ?? null
+      const text = file && file.replace(/\\/g, '/').split('/').pop()!.toLowerCase() === `${model}.sql`.toLowerCase() ? await $.fs.read(file).catch(() => null) : null
+      const spans: Record<string, { start: number; end: number; text: string }> = {}
+      if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name); if (span) spans[node.id] = span }
+      await showing($, request, { loading: false, graph, file: text !== null ? file : null, spans, showSql: false, note: null })
       outcome = 'shown'
     }
   } catch (error) {
@@ -270,39 +277,87 @@ export function register(on: On, context: FeatureContext) {
         </Box>
       )
     }
-    const graph = shown.graph
-    const nodes = orderNodes(graph)
-    const chosen = nodes.find(node => node.id === shown.selected)
-    const nameOf = new Map(nodes.map(node => [node.id, nodeLabel(graph, node)]))
-    const select = (id: string) => later($, () => showing($, shown.request, { selected: id }))
-    return (
-      <Box key="sql-graph" flexDirection="column">
-        <Text key="title" bold>
-          {`SQL graph · ${plain(shown.model)} · ${nodes.length} nodes`}
-        </Text>
-        {nodes.map(node => {
-          const from = inputsOf(graph, node.id).map(id => nameOf.get(id) ?? id)
-          const text = [
-            plain(nodeLabel(graph, node)),
-            kindWord(plain(node.type)),
-            node.columns.length > 0 ? `${node.columns.length} ${node.columns.length === 1 ? 'column' : 'columns'}` : null,
-            from.length ? `reads ${from.map(plain).join(', ')}` : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')
-          return <Button key={`node-${node.id}`} label={`${node.id === shown.selected ? '▸' : ' '} ${text}`} onPress={() => select(node.id)} />
-        })}
-        {chosen ? (
-          <Box key="sql" flexDirection="column" marginTop={1}>
-            <Text key="node" bold>{plain(nodeLabel(graph, chosen))}</Text>
-            <Text key="text">{chosen.sql ? sqlText(chosen.sql) : '(no SQL)'}</Text>
-          </Box>
-        ) : (
-          <Text key="hint" dimColor>Press a row to see its SQL.</Text>
-        )}
-      </Box>
-    )
+    return terminalPane($, { Box, Button, Text, Code }, shown, Number((e as any).props?.bodyColumns) || 80)
   })
+
+  // The arrow keys move the focus ring over the rows: the row it lands on is the selected one.
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const element = (e as { element?: string; key?: string }).element ?? (e as { key?: string }).key
+    const id = typeof element === 'string' && element.startsWith('node-') ? element.slice('node-'.length) : null
+    const shown = id === null ? null : (await read($, stateAtom))?.shown
+    if (id !== null && shown && shown.selected !== id && shown.graph?.nodes.some(node => node.id === id)) await showing($, shown.request, { selected: id, note: null })
+    return next(e)
+  })
+}
+
+/** The model's file name for the header, else the model. */
+const fileName = (shown: NonNullable<SqlGraphState['shown']>) => (shown.file ? shortPath(shown.file).split('/').pop()! : `${plain(shown.model)}.sql`)
+
+/** The terminal pane: the flow and its table, the chosen node's columns, and its SQL once opened; the keys that work sit in the footer. */
+function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any; Code: any }, shown: NonNullable<SqlGraphState['shown']>, columns: number) {
+  const { Box, Button, Text, Code } = ui
+  const graph = shown.graph!
+  const flow = foldGraph(graph, orderNodes)
+  const rows = flowRows(graph, flow, plain)
+  const chosen = flow.nodes.find(node => node.id === shown.selected) ?? flow.nodes.find(node => node.type.toLowerCase() === 'cte') ?? flow.nodes[0]
+  const table = tableLines(rows, chosen?.id ?? null, columns)
+  const nameOf = new Map(flow.nodes.map(node => [node.id, plain(node.name)]))
+  const kind = chosen ? rows.find(row => row.id === chosen.id)?.kind ?? '' : ''
+  const span = chosen ? shown.spans?.[chosen.id] : undefined
+  const sql = chosen ? (span ? span.text : chosen.sql ? sqlText(chosen.sql) : '') : ''
+  const lines = sql.split('\n')
+  const SHOWN_LINES = 40
+  const body = lines.length > SHOWN_LINES ? `${lines.slice(0, SHOWN_LINES).join('\n')}\n… ${lines.length - SHOWN_LINES} more lines` : sql
+  const what = kind === 'CTE' ? 'this CTE' : 'this node'
+  const select = (id: string) => later($, () => showing($, shown.request, { selected: id, showSql: true, note: null }))
+  const copy = (press: any) =>
+    later($, async () => {
+      const result = await $.ui.copy({ text: sql || chosen!.name, surface: press?.surface })
+      await showing($, shown.request, { note: result.isCopied ? `Copied ${plain(chosen!.name)} (${lines.length} ${lines.length === 1 ? 'line' : 'lines'}) to the clipboard.` : `Could not copy: ${result.reason}.` })
+    })
+  const ask = () =>
+    later($, async () => {
+      const where = span && shown.file ? ` (lines ${span.start}-${span.end} of ${shortPath(shown.file)})` : ''
+      await $.prompt.submit({ text: `In the dbt model ${plain(shown.model)}, look at ${kind === 'CTE' ? 'the CTE' : 'the node'} \`${plain(chosen!.name)}\`${where}:\n\n\`\`\`sql\n${sql || '(no SQL)'}\n\`\`\`\n\nWhat does it do, and can it be simpler or faster?` })
+      await showing($, shown.request, { note: `Asked Claude about ${plain(chosen!.name)}.` })
+    })
+  const inputs = chosen ? flow.edges.filter(([, to]) => to === chosen.id).map(([from]) => nameOf.get(from) ?? from) : []
+  const sources = chosen ? columnSources(chosen, inputs, 8, columns - 4) : []
+  const lineRange = span ? ` · lines ${span.start}-${span.end} of ${shown.file ? shortPath(shown.file) : ''}` : sql ? ' · formatted SQL' : ''
+  return (
+    <Box key="sql-graph" flexDirection="column">
+      <Text key="title" bold>{`${fileName(shown)} · ${flowSummary(flow)}`}</Text>
+      <Text key="head" dimColor>{table.header}</Text>
+      {table.lines.map(row => {
+        const selected = row.id === chosen?.id
+        return (
+          <Button key={`node-${row.id}`} plain autoFocus={selected ? true : undefined} onPress={() => select(row.id)}>
+            <Text inverse={selected} bold={selected}>{row.text}</Text>
+          </Button>
+        )
+      })}
+      {chosen ? (
+        <Box key="detail" flexDirection="column" marginTop={1}>
+          <Text key="what" bold>{`${plain(chosen.name)} · ${kind}${chosen.columns.length ? ` · ${chosen.columns.length} ${chosen.columns.length === 1 ? 'column' : 'columns'}` : ''}`}</Text>
+          {sources.map((line, i) => <Text key={`col-${i}`} dimColor={line.startsWith('…')}>{line}</Text>)}
+        </Box>
+      ) : null}
+      {chosen && shown.showSql ? (
+        <Box key="sql" flexDirection="column" marginTop={1}>
+          <Text key="sql-head" bold>{`${plain(chosen.name)} · ${kind}${lineRange}`}</Text>
+          {body && Code ? <Code key="sql-code" source={body} language="sql" startLine={span ? span.start : 1} wrap="truncate-end" /> : <Text key="sql-text">{body || '(no SQL)'}</Text>}
+        </Box>
+      ) : null}
+      {shown.note ? <Text key="note" color="success">{shown.note}</Text> : null}
+      <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
+        <Text dimColor>↑↓ select · enter show SQL ·</Text>
+        {chosen ? <Button key="copy" plain hotkey="c" label="copy" onPress={copy} /> : null}
+        {chosen ? <Text dimColor>·</Text> : null}
+        {chosen ? <Button key="ask" plain hotkey="a" label={`ask Claude about ${what}`} onPress={ask} /> : null}
+        <Text dimColor>{chosen ? '· esc close' : 'esc close'}</Text>
+      </Box>
+    </Box>
+  )
 }
 
 /** The pane on an app: the model's nodes as a table, the chosen one's SQL as code. */
@@ -429,7 +484,7 @@ export async function editAfter($: EngineInterface, e: FileCall, result: ToolCal
 /** The model Claude last read or edited is the one /sql-graph shows without a name. */
 export async function readOrEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: { path: string }): Promise<ContextLines> {
   const model = await modelOf($, file.path)
-  if (model) await merge($, prev => (prev.lastModel === model ? prev : { ...prev, lastModel: model }))
+  if (model) await merge($, prev => (prev.lastModel === model && prev.lastPath === file.path ? prev : { ...prev, lastModel: model, lastPath: file.path }))
 }
 
 /** Whether `editAfter` needs the file's text from before the edit (one extra read per edit). */

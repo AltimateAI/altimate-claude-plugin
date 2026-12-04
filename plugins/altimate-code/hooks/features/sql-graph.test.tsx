@@ -51,6 +51,11 @@ async function start($: any, on: any, options: Options = {}) {
     reads.push(e.path)
     return { value: e.path === `${ROOT}/dbt_project.yml` ? (options.yml ?? "name: 'shop'\n") : (options.sql ?? 'select 1') }
   })
+  const copied: string[] = []
+  const asked: string[] = []
+  on('ui.copy', (_: unknown, e: { text: string }) => (copied.push(e.text), { value: { isCopied: true } }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => (asked.push(e.text), { text: e.text } as any))
+  on('ui.focus', () => ({ value: {} }))
   on('tool.list', () => ({ value: [] }))
   on('mcp.connect', () => ({ value: { isConnected: false, reason: 'not_connected', message: 'off' } }))
   on('process.run', async (_: unknown, e: { argv: readonly string[] }) => {
@@ -77,9 +82,10 @@ async function start($: any, on: any, options: Options = {}) {
   on('tool.call', () => ({ result: { ok: true } }))
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await clock.settle()
-  return { clock, cli, reads }
+  return { clock, cli, reads, copied, asked }
 }
 
+const nodeKeys = (buttons: readonly any[]) => buttons.map(row => row.key).filter(key => String(key).startsWith('node-'))
 const composer = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } }
 
 test('orderNodes puts each node after what feeds it, whatever order the backend listed them in', () => {
@@ -178,10 +184,16 @@ test('/sql-graph <model> asks the tool once, with write permission, and the pane
   expect(JSON.parse(cli[0]![cli[0]!.indexOf('--args') + 1]!)).toEqual({ model: 'fct_orders' })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /SQL graph · fct_orders · 3 nodes/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'fct_orders.sql · 1 ref · 1 CTE · final select' })).toBeDefined()
   // The backend lists fct_orders first; the pane draws each node after what feeds it.
-  expect((await ui.findAll({ type: 'Button' })).map(row => row.key)).toEqual(['node-orders', 'node-paid', 'node-fct_orders'])
-  expect(await ui.find({ type: 'Text', text: 'Press a row to see its SQL.' })).toBeDefined()
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(['node-orders', 'node-paid', 'node-fct_orders'])
+  // The first CTE is chosen: its row is marked, its columns are listed, and the keys that work are in the footer.
+  expect(await ui.find({ type: 'Text', text: /^▸ .*paid\s+CTE\s+2\s+orders$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'paid · CTE · 2 columns' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '↑↓ select · enter show SQL ·' })).toBeDefined()
+  expect(await ui.find({ key: 'copy' })).toBeDefined()
+  expect(await ui.find({ key: 'ask' })).toBeDefined()
+  expect(await ui.find({ type: 'Code' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -192,8 +204,12 @@ test('pressing a row shows that node\'s SQL', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'node-paid' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: 'from orders' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: "where status = 'paid'" })).toBeDefined()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(code.props.language).toBe('sql')
+  expect(code.props.wrap).toBe('truncate-end')
+  expect(code.props.source).toContain('from orders')
+  expect(code.props.source).toContain("where status = 'paid'")
+  expect(await ui.find({ type: 'Text', text: 'paid · CTE · formatted SQL' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -218,7 +234,7 @@ test('two nodes with one name stay two rows, each with its own inputs and SQL', 
   expect(inputsOf(answer as any, 'LEFT_JOIN_9')).toEqual(['analytics.customers_1', 'raw.customers_2'])
   await ui.press({ key: 'node-raw.customers_2' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: 'raw.customers' })).toBeDefined()
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe('raw.customers')
   await ui.unmount()
 })
 
@@ -253,13 +269,11 @@ test('a graph whose names, types and SQL carry escape and control characters is 
   await ui.press({ key: 'node-b' })
   await clock.settle()
   const bad = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/
-  const rows = await ui.findAll({ type: 'Button' })
-  expect(rows).toHaveLength(2)
-  for (const row of rows) expect(String((row as any).props.label)).not.toMatch(bad)
-  expect(String((rows[1] as any).props.label)).toContain('reads src')
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toHaveLength(2)
   const texts = await ui.findAll({ type: 'Text' })
   for (const text of texts) expect(String((text as any).text ?? '')).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/)
-  expect(await ui.find({ type: 'Text', text: /select.*1/s })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /out.*CTE.*src/ })).toBeDefined()
+  expect(String(((await ui.find({ type: 'Code' })) as any).props.source)).toMatch(/select\s+1\s*\nfrom\s+a/)
   await ui.unmount()
 })
 
@@ -274,9 +288,9 @@ test('the SQL of a selected node is cut at a limit and says how much was left ou
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'node-big' })
   await clock.settle()
-  const shown = await ui.find({ type: 'Text', text: /… 5000 more characters not shown$/ })
-  expect(shown).toBeDefined()
-  expect(JSON.stringify(shown)).not.toContain('TAILMARK')
+  const shown: any = await ui.find({ type: 'Code' })
+  expect(shown.props.source).toMatch(/… 5000 more characters not shown$/)
+  expect(shown.props.source).not.toContain('TAILMARK')
   await ui.unmount()
 })
 
@@ -335,7 +349,7 @@ test('an older ask for the same model that answers after a newer one does not re
   release()
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /SQL graph · fct_orders · 3 nodes/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'fct_orders.sql · 1 ref · 1 CTE · final select' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -391,7 +405,7 @@ test('a malformed node or edge from the backend is dropped, and a node without c
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.findAll({ type: 'Button' })).map(row => row.key)).toEqual(['node-a'])
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(['node-a'])
   await ui.press({ key: 'node-a' })
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: '(no SQL)' })).toBeDefined()
@@ -482,23 +496,63 @@ test('on an app an older /sql-graph answering after a newer one replies that it 
   expect((await older).text).toBe('The SQL graph for fct_orders was replaced by a newer /sql-graph.')
 })
 
-test('terminal: the list reads as name, plain kind, columns and what it reads; operators have no column count', async ($, on) => {
+test('terminal: the list is an aligned table with no brackets; a join or group by is a note on its CTE, not a row', async ($, on) => {
   const { clock } = await start($, on, {
     answer: {
       nodes: [
         { id: 'payments', name: 'payments', type: 'source', sql: '', columns: [{ name: 'a' }] },
+        { id: 'GROUP BY in order_payments', name: 'GROUP BY', type: 'group', sql: 'GROUP BY\n  payments.order_id', columns: [] },
         { id: 'order_payments', name: 'order_payments', type: 'cte', sql: 'select 1', columns: [1, 2, 3, 4, 5, 6].map(n => ({ name: `c${n}` })) },
-        { id: 'LEFT_JOIN_1', name: 'LEFT_JOIN_1', type: 'LEFT_JOIN', sql: '', columns: [] },
       ],
-      edges: [['payments', 'order_payments'], ['order_payments', 'LEFT_JOIN_1']],
+      edges: [['payments', 'GROUP BY in order_payments'], ['GROUP BY in order_payments', 'order_payments']],
     },
   })
   await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const labels = (await ui.findAll({ type: 'Button' })).map((row: any) => String(row.props.label).trim())
-  expect(labels).toContain('order_payments · CTE · 6 columns · reads payments')
-  expect(labels).toContain('LEFT_JOIN_1 · left join · reads order_payments')
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(['node-payments', 'node-order_payments'])
+  expect(await ui.find({ type: 'Text', text: /^▸ .*order_payments\s+CTE\s+6\s+payments · group by order_id$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\s+name\s+kind\s+cols\s+reads$/ })).toBeDefined()
+  for (const text of await ui.findAll({ type: 'Text' })) expect(String((text as any).text ?? '')).not.toMatch(/^[ ▸]*[[]/)
+  await ui.unmount()
+})
+
+test('terminal: the selection follows the focus ring, and copy and ask act on the chosen node', async ($, on) => {
+  const { clock, copied, asked } = await start($, on)
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await $.ui.focus({ requestId: 'altimate-sql-graph', key: 'node-fct_orders' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^▸ .*fct_orders\s+final select/ })).toBeDefined()
+  await ui.press({ key: 'node-paid' })
+  await clock.settle()
+  await ui.press({ key: 'copy' })
+  await clock.settle()
+  expect(copied).toEqual(["select order_id, amount\nfrom orders\nwhere status = 'paid'"])
+  expect(await ui.find({ type: 'Text', text: /^Copied paid \(3 lines\)/ })).toBeDefined()
+  await ui.press({ key: 'ask' })
+  await clock.settle()
+  expect(asked[0]).toContain('`paid`')
+  expect(asked[0]).toContain("where status = 'paid'")
+  await ui.unmount()
+})
+
+test('terminal: with the model file read, a CTE shows its own lines with real line numbers and the header names them', async ($, on) => {
+  const sql = ['with', '  orders as (', '    select * from {{ ref("stg") }}', '  ),', '  paid as (', '    select order_id, amount', "    from orders where status = 'paid'", '  )', 'select * from paid'].join('\n')
+  const { clock } = await start($, on, { sql })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'node-paid' })
+  await clock.settle()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(code.props.startLine).toBe(5)
+  expect(code.props.source).toBe("paid as (\n  select order_id, amount\n  from orders where status = 'paid'\n)")
+  expect(await ui.find({ type: 'Text', text: 'paid · CTE · lines 5-8 of models/fct_orders.sql' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'fct_orders.sql · 1 ref · 1 CTE · final select' })).toBeDefined()
   await ui.unmount()
 })
 
