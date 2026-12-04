@@ -5,15 +5,21 @@ import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
 import { MISSING_BINARY, later, runTool } from '../altimate-cli'
+import { parseDbtCommand } from '../dbt-command'
+import { dbtVerdict } from '../dbt-mods-core'
+import { desktopTable } from '../desktop-table'
+import { isApp, paneHeader } from '../desktop-kit'
+import { openReport } from '../task-impact'
 import { openTracked } from '../usage'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { ToModelState } from '../../types'
-import { projectLayout } from '../lineage-graph'
+import { projectLayout, selectItems } from '../lineage-graph'
 import type { BandUi, FeatureContext } from './index'
 
 const COMMAND = 'to-model'
 const PANE = 'altimate-to-model'
-const PANE_TITLE = 'Raw SQL to dbt model'
+// The tab's label: short, so a narrow tab never cuts it.
+const PANE_TITLE = 'SQL → model'
 const TOOL = 'dbt_map_relations'
 const UPGRADE = `/${COMMAND} needs a newer altimate-code (npm i -g @altimateai/altimate-code): its ${TOOL} tool is missing.`
 const USAGE = 'Usage: /to-model <model_name> [path/to/query.sql], or select the SQL first and run /to-model <model_name>.'
@@ -44,11 +50,33 @@ export function parseArgs(args: string): { name: string; path: string | null } |
 
 const ORDER: Record<MatchKind, number> = { none: 0, partial: 1, case_insensitive: 2, exact: 3 }
 
-/** Unmatched and partial rows first: those are the ones a person has to decide on. */
-export function sortRows(rows: RelationRow[]): RelationRow[] {
+/** What a person reads for one table: mapped as it stands, to check, or without a match. */
+export type Judged = { kind: 'exact' | 'check' | 'none'; why: string; dropped: boolean }
+
+const KIND_RANK = { none: 0, check: 1, exact: 2 } as const
+const selfRef = (row: RelationRow, name: string) => row.replaceWith.includes(`ref('${name}')`) || row.replaceWith.includes(`ref("${name}")`)
+
+/**
+ * The status of a row, with the reason in plain words. A table the SQL names with fewer parts than the relation
+ * (the database left out) or a schema the model's ref() drops is still the same table: it is mapped. Only a table
+ * with no match, several equal matches, or the model itself needs the person.
+ */
+export function judge(row: RelationRow, name: string): Judged {
+  if (row.match === 'none') return { kind: 'none', why: 'no model or source has this name: add it as a source', dropped: false }
+  const best = row.candidates.filter(c => c.match === row.match)
+  if (best.length > 1) return { kind: 'check', why: `${best.length} relations match equally: ${best.map(c => oneLine(c.replaceWith)).join(' or ')}`, dropped: false }
+  if (selfRef(row, name)) return { kind: 'check', why: 'this is the model being written: it cannot read itself', dropped: false }
+  const qualified = row.raw.split('.').length > 1
+  const dropped = qualified && /\bref\(/.test(row.replaceWith)
+  const why = dropped ? 'same table, schema name dropped' : row.match === 'case_insensitive' ? 'same table, written in other capitals' : qualified ? 'same table, as a declared source' : 'same table'
+  return { kind: 'exact', why, dropped }
+}
+
+/** Tables to check and without a match first: those are the ones a person has to decide on. */
+export function sortRows(rows: RelationRow[], name = ''): RelationRow[] {
   return rows
-    .map((row, i) => ({ row, i }))
-    .sort((a, b) => ORDER[a.row.match] - ORDER[b.row.match] || a.i - b.i)
+    .map((row, i) => ({ row, i, rank: KIND_RANK[judge(row, name).kind] }))
+    .sort((a, b) => a.rank - b.rank || ORDER[a.row.match] - ORDER[b.row.match] || a.i - b.i)
     .map(one => one.row)
 }
 
@@ -176,11 +204,18 @@ async function projectNear($: EngineInterface, file: string, root: string | null
   return {}
 }
 
-/** A summary line for the reply to the command. */
-function summary(rows: RelationRow[]): string {
-  const count = (kind: MatchKind) => rows.filter(row => row.match === kind).length
-  const open = count('none') + count('partial')
-  return `${rows.length} table${rows.length === 1 ? '' : 's'}: ${rows.length - count('none')} matched, ${count('none')} unmatched${count('partial') ? `, ${count('partial')} partial` : ''}${open ? '' : '; all resolved'}`
+/** A summary line: each table is counted once, as mapped, to check, or without a match. */
+export function summary(rows: RelationRow[], name = ''): string {
+  const judged = rows.map(row => judge(row, name))
+  const mapped = judged.filter(one => one.kind === 'exact')
+  const check = judged.filter(one => one.kind === 'check').length
+  const none = judged.filter(one => one.kind === 'none').length
+  const dropped = mapped.filter(one => one.dropped).length
+  const note = dropped === 0 ? '' : dropped === mapped.length ? ' (schema name dropped)' : ` (${dropped} with the schema name dropped)`
+  const parts = [`${rows.length} table${rows.length === 1 ? '' : 's'}`, `${mapped.length} mapped${note}`]
+  if (check) parts.push(`${check} to check`)
+  if (none) parts.push(`${none} with no match`)
+  return parts.join(' · ')
 }
 
 /** Adds this feature's own hooks. */
@@ -220,7 +255,7 @@ export function register(on: On, context: FeatureContext) {
         const full = isAbsolute(used) || !root ? used : `${root.replace(/[\\/]$/, '')}/${used}`
         modelsDir = (await projectNear($, full, root)).modelsDir
       }
-      const view: ToModelState = { name: parsed.name, source: got.source, dialect, rows: sortRows(rows), sql: got.sql, modelsDir }
+      const view: ToModelState = { name: parsed.name, source: got.source, dialect, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept: got.source !== 'selection' }
       await update($, stateAtom, () => view)
       try {
         await openTracked($, 'to_model', () => $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true }))
@@ -228,7 +263,7 @@ export function register(on: On, context: FeatureContext) {
         // No surface to draw on: the prompt below still carries the whole mapping.
       }
       submit = buildPrompt(view)
-      return { text: `${summary(view.rows)}. Asked Claude to write ${modelsDir ?? 'models'}/<layer>/${parsed.name}.sql.` }
+      return { text: `${summary(view.rows, view.name)}. Asked Claude to write ${modelsDir ?? 'models'}/<layer>/${parsed.name}.sql.` }
     } finally {
       await next(e).catch(() => undefined)
       // The host refuses a submit made inside a command's own hook, so it goes out right after this one returns.
@@ -237,37 +272,114 @@ export function register(on: On, context: FeatureContext) {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
     const view = await read($, stateAtom)
     if (!view) {
       return (
         <Box flexDirection="column">
-          <Text bold>to-model</Text>
+          <Text bold>SQL → model</Text>
           <Text dimColor>Run /to-model {'<model_name>'} [path] to map a query’s tables to ref() and source().</Text>
         </Box>
       )
     }
-    const open = view.rows.filter(row => row.match === 'none' || row.match === 'partial')
-    return (
+    const app = isApp(e)
+    const rows = view.rows.map(row => ({ row, verdict: judge(row, view.name) }))
+    const needsOk = rows.some(one => one.verdict.kind !== 'exact')
+    const send = (text: string) => later($, async () => void (await $.prompt.submit({ text })))
+    const button = (key: string, label: string, onPress: () => void, primary = false) => (
+      <Button key={key} label={label} {...(app ? { variant: primary ? 'primary' : 'secondary' } : {})} onPress={onPress} />
+    )
+    const buttons = (list: unknown[]) => (
+      <Box {...(app ? { flexDirection: 'row', columnGap: 1, flexWrap: 'wrap', marginTop: 1 } : {})}>{list as any}</Box>
+    )
+    const title = `SQL → model: ${view.name}`
+    const phase = view.phase ?? 'mapping'
+
+    if (phase === 'done' && view.file) {
+      const created = view.created
+      const facts = [
+        'compiles',
+        created?.columns ? `${created.columns} column${created.columns === 1 ? '' : 's'}` : null,
+        created?.reads.length ? `reads ${created.reads.join(', ')}` : null,
+      ].filter(Boolean)
+      const where = shownPath(view)
+      const list = [
+        button('to-model-open', 'Open file', () => later($, async () => void (await openReport($, await fullPath($, view.file!)))), true),
+        button('to-model-build', 'Run dbt build', () => send(`Run dbt build --select ${view.name} and tell me the result.`)),
+        button('to-model-schema', 'Add to schema.yml', () => send(`Add ${view.name} to the schema.yml next to ${where}, with a description for the model and for each of its columns. Add a test only where the SQL makes it obviously true.`)),
+      ]
+      return (
+        <Box flexDirection="column" {...(app ? { rowGap: 0 } : {})}>
+          {app ? paneHeader({ Box, Text }, { key: 'to-model-head', title }) : <Text bold>{title}</Text>}
+          <Text color="green">
+            ✓ Created {where} · {facts.join(' · ')}
+          </Text>
+          {view.sourceKept && view.source !== 'selection' ? <Text dimColor>{view.source} is still at the project root.</Text> : null}
+          {buttons(list)}
+        </Box>
+      )
+    }
+
+    if (phase === 'failed' && view.file) {
+      return (
+        <Box flexDirection="column">
+          {app ? paneHeader({ Box, Text }, { key: 'to-model-head', title }) : <Text bold>{title}</Text>}
+          <Text color="red">✗ {shownPath(view)} does not compile: {view.error ?? 'dbt gave an error'}</Text>
+          {buttons([button('to-model-explain', 'Explain', () => send(`dbt could not compile ${view.name}${view.error ? `: ${view.error}` : ''}. Explain the cause and fix the model.`), true)])}
+        </Box>
+      )
+    }
+
+    const head = `${summary(view.rows, view.name)}${view.dialect ? ` · ${view.dialect}` : ''}`
+    const table = app ? (
+      desktopTable($.ui.resolve(e), {
+        key: 'to-model-map',
+        headers: ['', 'table in your SQL', 'becomes', 'why'],
+        rows: rows.map(({ row, verdict }) => [STATUS[verdict.kind], row.raw, verdict.kind === 'none' ? '—' : oneLine(row.replaceWith), verdict.why]),
+        max: [10, 36, 40, 56],
+      })
+    ) : (
       <Box flexDirection="column">
-        <Text bold>
-          {view.name} · {view.source}
-        </Text>
-        <Text dimColor>
-          {summary(view.rows)}
-          {view.dialect ? ` · ${view.dialect}` : ''}
-        </Text>
-        {open.length > 0 && <Text color="yellow">Needs a decision</Text>}
-        {view.rows.map((row, index) => (
-          <Text key={`${index}-${row.raw}`} color={row.match === 'none' ? 'red' : row.match === 'partial' ? 'yellow' : undefined}>
-            {row.match === 'none' ? '✗' : row.match === 'partial' ? '~' : '✓'} {row.raw}
-            {row.match === 'none' ? ' → no model or source' : ` → ${row.replaceWith}`}
-            {row.candidates.length > 1 ? ` (+${row.candidates.length - 1} more)` : ''}
+        <Text dimColor>table in your SQL → becomes · why</Text>
+        {rows.map(({ row, verdict }, index) => (
+          <Text key={`${index}-${row.raw}`} color={verdict.kind === 'none' ? 'red' : verdict.kind === 'check' ? 'yellow' : undefined}>
+            {STATUS[verdict.kind]} {row.raw} → {verdict.kind === 'none' ? 'no match' : oneLine(row.replaceWith)} · {verdict.why}
           </Text>
         ))}
       </Box>
     )
+    const decide = needsOk && !view.decided
+    return (
+      <Box flexDirection="column">
+        {app ? paneHeader({ Box, Text }, { key: 'to-model-head', title, subtitle: head }) : <Box flexDirection="column"><Text bold>{title}</Text><Text dimColor>{head}</Text></Box>}
+        {decide ? <Text color="yellow">Needs your OK</Text> : null}
+        {table}
+        {decide
+          ? buttons([
+              button('to-model-use', 'Use these', () => (void update($, stateAtom, prev => (prev ? { ...prev, decided: true } : prev)), send(DECISION)), true),
+              button('to-model-tell', 'Tell Claude', () => later($, async () => void (await $.prompt.fill({ text: 'About the table mapping: ', mode: 'replace' })))),
+            ])
+          : view.decided ? <Text dimColor>Your OK went to Claude.</Text> : null}
+      </Box>
+    )
   })
+}
+
+const STATUS = { exact: '✓ exact', check: '? check', none: '✗ no match' } as const
+const DECISION = 'Go ahead with the table mapping as listed: use each ref() and source() as proposed. For a table with no match, add it as a source first and use source() for it.'
+
+/** The model file as the pane names it: relative to the project when it can be. */
+function shownPath(view: ToModelState): string {
+  const file = (view.file ?? '').replace(/\\/g, '/')
+  const at = file.lastIndexOf(`/${view.modelsDir ?? 'models'}/`)
+  const inside = at >= 0 ? file.slice(at + 1) : file.slice(file.lastIndexOf('/models/') + 1)
+  return inside || file
+}
+
+async function fullPath($: EngineInterface, file: string): Promise<string> {
+  if (isAbsolute(file)) return file
+  const root = await $.session.root().catch(() => null)
+  return root ? `${root.replace(/[\\/]$/, '')}/${file}` : file
 }
 
 /** After the session started: registers the command and clears any earlier mapping. */
@@ -308,10 +420,51 @@ export async function bashGate($: EngineInterface, e: BashCall): Promise<{ deny:
   return null
 }
 
-export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCallResult): Promise<ContextLines> {}
+/** A dbt compile, build or run that names the model, after Claude wrote its file: the pane moves to Created, or to Failed. */
+export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCallResult): Promise<ContextLines> {
+  const view = await read($, stateAtom)
+  if (!view?.file || view.phase === 'done') return
+  const runs = parseDbtCommand(e.command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
+  if (runs.length === 0) return
+  // Only a command that asks for this model (or the whole project) says anything about it.
+  const names = (one: (typeof runs)[number]) => one.select.some(sel => sel.split(/[\s,]+/).some(part => part.replace(/^\+\d*|\+\d*$/g, '').replace(/^.*[\\/]/, '').replace(/\.sql$/, '') === view.name))
+  if (!runs.every(one => one.dynamic || one.select.length === 0 || names(one)) || runs.some(one => one.dynamic)) return
+  const raw = (result as { result?: { stdout?: unknown; stderr?: unknown } }).result
+  const output = typeof raw?.stdout === 'string' ? `${raw.stdout}\n${typeof raw.stderr === 'string' ? raw.stderr : ''}` : String((result as { text?: unknown }).text ?? '')
+  const verdict = dbtVerdict(output, parseDbtCommand(e.command).map(one => one.subcommand ?? ''))
+  const failed = verdict.failed || (!(verdict.mapped && verdict.passed) && !!result.isError)
+  if (failed) {
+    await update($, stateAtom, prev => (prev ? { ...prev, phase: 'failed', error: errorLine(output) } : prev))
+    return
+  }
+  const text = await $.fs.read(await fullPath($, view.file)).catch(() => '')
+  const reads = [...new Set([...text.matchAll(/\bref\(\s*(?:'([^']+)'|"([^"]+)")\s*(?:,\s*(?:'([^']+)'|"([^"]+)")\s*)?\)/g)].map(m => (m[3] ?? m[4] ?? m[1] ?? m[2])!))]
+  const sources = [...text.matchAll(/\bsource\(\s*(?:'([^']+)'|"([^"]+)")\s*,\s*(?:'([^']+)'|"([^"]+)")\s*\)/g)].map(m => `${m[1] ?? m[2]}.${m[3] ?? m[4]}`)
+  const columns = selectItems(text).size
+  const root = await $.session.root().catch(() => null)
+  const kept = view.sourceKept && view.source !== 'selection' ? await $.fs.exists(isAbsolute(view.source) || !root ? view.source : `${root.replace(/[\\/]$/, '')}/${view.source}`).catch(() => false) : false
+  await update($, stateAtom, prev => (prev ? { ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]] }, sourceKept: kept } : prev))
+}
+
+/** dbt's first error, as one short line. */
+function errorLine(output: string): string {
+  const lines = output.replace(/\x1b\[[0-9;]*m/g, '').split('\n').map(line => line.trim()).filter(Boolean)
+  const at = lines.findIndex(line => /(Compilation|Database|Runtime|Parsing) Error/i.test(line))
+  const text = at >= 0 ? [lines[at]!.replace(/^\d\d:\d\d:\d\d\s+/, ''), lines[at + 1]].filter(Boolean).join(': ') : (lines.find(line => /error/i.test(line)) ?? lines[0] ?? 'dbt gave an error')
+  return text.length > 200 ? `${text.slice(0, 199)}…` : text
+}
 
 /** `file.before` holds the text from before the edit only when `editReadsBefore` is true. */
-export async function editAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: EditedFile): Promise<ContextLines> {}
+export async function editAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: EditedFile): Promise<ContextLines> {
+  const view = await read($, stateAtom)
+  if (!view || view.phase === 'done') return
+  const path = file.path.replace(/\\/g, '/')
+  if (!path.endsWith(`/${view.name}.sql`) && path !== `${view.name}.sql`) return
+  // A model goes in the project's models folder: a same-named file elsewhere (a scratch copy) is not it.
+  const folder = (view.modelsDir ?? 'models').replace(/^\.\/?$/, '')
+  if (folder && !`/${path}`.includes(`/${folder}/`)) return
+  await update($, stateAtom, prev => (prev ? { ...prev, file: file.path, phase: 'mapping', error: undefined } : prev))
+}
 
 export async function readOrEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: { path: string }): Promise<ContextLines> {}
 

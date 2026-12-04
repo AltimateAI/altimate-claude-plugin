@@ -214,13 +214,15 @@ async function start($: any, on: any, options: Options = {}) {
   })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await clock.settle()
-  const turn = async (id: string, work: () => Promise<void>) => {
+  // `grace: false` stops before the band's grace period runs out, when the transcript line says it instead of the band.
+  const turn = async (id: string, work: () => Promise<void>, grace = true) => {
     await $.turn.start({ text: 'change it', turnId: id })
     await clock.settle()
     await work()
     await clock.settle()
     await $.turn.complete({ answer: 'Done.', durationMs: 5, isAborted: false, reason: 'answer', turnId: id } as any)
     await clock.settle()
+    if (grace) await clock.advance(2_100)
   }
   RUNS = runs
   return { clock, files, runs, tools, writes, logs, toasts, copies, dialogs, mcpAsked, turn, reads }
@@ -765,7 +767,7 @@ test('a renamed column is never shown as reaching 0 columns in 0 models: the old
   const line = logs.find(one => one.startsWith('◆ Lineage after this task'))!
   expect(line).not.toMatch(/reaches 0 columns in 0 models/)
   expect(line).toContain('amount  reaches 2 columns in 2 models')
-  expect(line).toContain('total  not in the manifest from before the task (new in it?): its reach is unknown, not zero')
+  expect(line).toContain('total  new column · not used downstream yet')
 })
 
 test('a column the queried manifest does not know is not shown as 0, even when the engine answers with an empty reach for it', async ($, on) => {
@@ -831,7 +833,7 @@ test('a package repo with a manifest small enough to read: each project\'s chang
     await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/fresh.sql`, content: 'select 1 as order_id\n' })
   })
   const models = new Set(tools.filter(one => one.direction === 'downstream' && one.column).map(one => `${one.model}:${one.column}`))
-  expect(models).toEqual(new Set(['model.shop.fct_orders.v1:revenue', 'model.shop_tests.fct_orders:checked', 'model.shop.fresh:order_id']))
+  expect(models).toEqual(new Set(['model.shop.fct_orders.v1:revenue', 'model.shop_tests.fct_orders:checked']))  // fresh.sql is a new model: it is not asked of the engine
   tools.length = 0
   await $.command.run({ command: 'lineage-report', args: 'fct_orders.revenue' } as any)
   expect(tools.filter(one => one.direction).map(one => one.model)).toEqual(['model.shop.fct_orders.v1', 'model.shop.fct_orders.v1'])
@@ -1064,7 +1066,7 @@ test('a column the SQL from before the task did not name but the manifest has (a
   expect(line).not.toMatch(/not in the manifest from before the task/)
 })
 
-test('a model the task created, which the manifest from before it lacks, has its columns called new with an unknown reach, not an altimate-code to update', async ($, on) => {
+test('a model the task created, which the manifest from before it lacks, is one line with its column count: no per-column "new" lines, no altimate-code to update', async ($, on) => {
   const NEW_MODEL = `${ROOT}/models/marts/region_revenue.sql`
   const { turn, logs } = await start($, on, {
     answer: args => (args.model === 'region_revenue' ? { status: 'ok', output: 'Model "region_revenue" not found in manifest. Available models: fct_orders, int_orders', metadata: { success: false, truncated: false } } : undefined),
@@ -1072,10 +1074,7 @@ test('a model the task created, which the manifest from before it lacks, has its
   await turn('t1', async () => {
     await $.tool.call({ tool: 'Write', file_path: NEW_MODEL, content: 'select\n  region,\n  sum(revenue) as revenue\nfrom {{ ref("fct_orders") }}\ngroup by 1\n' })
   })
-  const line = logs.find(one => one.startsWith('◆ Lineage after this task'))!
-  expect(line).toContain('region_revenue')
-  expect(line).toContain('region  not in the manifest from before the task (new in it?): its reach is unknown, not zero')
-  expect(line).not.toContain('update altimate-code')
+  expect(logs.filter(one => one.startsWith('◆'))).toEqual(['◆ New model region_revenue · 2 columns · nothing downstream yet'])
 })
 
 test('a value change names the columns the manifest has that reach downstream; one that reaches nothing is left out, never shown as 0', async ($, on) => {
@@ -1275,19 +1274,15 @@ test('a task that changes a package model and an integration_tests model copies 
   expect(copies.has(frozen!)).toBe(true)
 })
 
-test('a task that changes four output columns traces three and says one more changed', async ($, on) => {
-  const NEW_MODEL = `${ROOT}/models/marts/monthly_region_revenue.sql`
-  const { turn, logs } = await start($, on, {
-    answer: args => (args.model === 'monthly_region_revenue' ? { status: 'ok', output: 'Model "monthly_region_revenue" not found in manifest.', metadata: { success: false, truncated: false } } : undefined),
-  })
+test('a task that changes four output columns of an existing model traces three and says one more changed', async ($, on) => {
+  const { turn, logs } = await start($, on)
   await turn('t1', async () => {
-    await $.tool.call({ tool: 'Write', file_path: NEW_MODEL, content: 'select\n  region,\n  order_month,\n  count(*) as orders,\n  sum(amount) as revenue\nfrom {{ ref("fct_orders") }}\ngroup by 1, 2\n' })
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'order_id,\n  sum(amount) as revenue', new_string: 'order_id,\n  region,\n  order_month,\n  count(*) as orders,\n  1 as k,\n  sum(amount) as revenue' })
   })
   const line = logs.find(one => one.startsWith('◆ Lineage after this task'))!
-  expect(line.match(/new in it\?/g)?.length).toBe(3)
-  expect(line).toContain('+ 1 more changed column, not traced here (/lineage-report monthly_region_revenue.<column> traces one)')
+  expect(line).toContain('+ 1 more changed column, not traced here (/lineage-report fct_orders.<column> traces one)')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: '  + 1 more changed column, not traced here (/lineage-report monthly_region_revenue.<column> traces one)' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '  + 1 more changed column, not traced here (/lineage-report fct_orders.<column> traces one)' })).toBeDefined()
   await band.unmount()
 })
 
@@ -1381,5 +1376,58 @@ test('desktop: two simultaneous presses of Run dbt compile run the command once'
   await presses
   await clock.settle()
   expect(runs.filter(argv => argv.includes('compile') && argv.includes('dbt')).length).toBe(1)
+  await band.unmount()
+})
+
+test('the summary is said once: the band when it was drawn, the transcript line only when no band was drawn for it', async ($, on) => {
+  const { turn, logs, clock } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  }, false)
+  // The band draws the finished summary within the grace period: the transcript says nothing.
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: '◆ Lineage after this task · 1 model changed' })).toBeDefined()
+  await clock.advance(2_100)
+  expect(logs.filter(one => one.startsWith('◆ Lineage after this task'))).toEqual([])
+  await band.unmount()
+})
+
+test('no band drawn within the grace period: the transcript line says it, once', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  expect(logs.filter(one => one.startsWith('◆ Lineage after this task'))).toHaveLength(1)
+})
+
+test('a model the task created is one line in the band, with its column count and nothing about the manifest', async ($, on) => {
+  const { turn, logs, tools, clock } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/order_totals.sql`, content: 'select\n  order_id,\n  amount,\n  status,\n  method,\n  1 as n\nfrom {{ ref("int_orders") }}\n' })
+  }, false)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const texts = (await band.findAll({ type: 'Text' })).map((one: { text?: string }) => one.text ?? '')
+  expect(texts).toContain('◆ New model order_totals · 5 columns · nothing downstream yet')
+  expect(texts.join(' ')).not.toMatch(/manifest|unknown|not zero|more changed column|Lineage after this task|new column/)
+  expect(await band.find({ key: 'lineage-open' })).toBeDefined()
+  expect(await band.find({ key: 'lineage-summary-dismiss' })).toBeDefined()
+  // Nothing before it to trace, so no question is put to the engine for its columns.
+  expect(directional(tools)).toEqual([])
+  await clock.advance(2_100)
+  expect(logs.filter(one => one.startsWith('◆'))).toEqual([])
+  await band.unmount()
+})
+
+test('a task that creates one model and changes another says the changed one as before and the new one on its own line', async ($, on) => {
+  const { turn } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/order_totals.sql`, content: 'select order_id, amount from {{ ref("int_orders") }}\n' })
+  }, false)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const texts = (await band.findAll({ type: 'Text' })).map((one: { text?: string }) => one.text ?? '')
+  expect(texts[0]).toBe('◆ Lineage after this task · 1 model changed')
+  expect(texts).toContain('◆ New model order_totals · 2 columns · nothing downstream yet')
+  expect(texts.some(one => one.startsWith('fct_orders'))).toBe(true)
   await band.unmount()
 })

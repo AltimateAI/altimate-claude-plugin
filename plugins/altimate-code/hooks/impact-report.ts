@@ -51,6 +51,10 @@ export type ModelChange = {
   more?: number
   /** The file's fingerprint as the task ended, to tell whether it changed since. */
   ended?: string
+  /** The model did not exist before the task: its file was created in it. */
+  created?: boolean
+  /** A created model's output columns, all of them. */
+  columnCount?: number
 }
 
 export type ConsumerTier = 'carries' | 'may_carry'
@@ -320,7 +324,7 @@ const unseenOf = (answer: ColumnAnswer) => (Array.isArray(answer.may_carry) ? an
 const PARTLY_READ = new Set(['unresolved', 'read_in_part', 'read_columns_unknown', 'unclear_sql', 'capped'])
 
 /** The band's words for a column the SQL from before the task did not name and its manifest lacks: likely added in the task. */
-const ADDED_NOTE = 'not in the manifest from before the task (new in it?): its reach is unknown, not zero'
+const ADDED_NOTE = 'new column · not used downstream yet'
 
 /** The band's view of a finished task. */
 export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report: string | null): TaskSummaryView {
@@ -350,7 +354,7 @@ export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report:
         return { trace: one, column: { name: one.column!, reach, failed: one.failed, ...(note && { note }), ...(one.value && { value: true }) } }
       })
     const columns = all.filter(one => !hidden.has(one.trace)).map(one => one.column)
-    return { name: change.model, ...(change.id ? { id: change.id } : {}), modelLevel, columns, ...(change.more ? { more: change.more } : {}), ...(hidden.size ? { moreValues: hidden.size } : {}) }
+    return { name: change.model, ...(change.id ? { id: change.id } : {}), ...(change.created ? { created: true, columnCount: change.columnCount ?? 0 } : {}), modelLevel, columns, ...(change.more ? { more: change.more } : {}), ...(hidden.size ? { moreValues: hidden.size } : {}) }
   })
   for (const id of unresolved) unseen.delete(id)
   return { state: 'ready', models, unresolved: unresolved.size, ...(unseen.size ? { unseen: unseen.size } : {}), truncated, report, openFailed: false }
@@ -359,8 +363,12 @@ export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report:
 /** The band's lines, as text: what the summary says, for the log and for tests. */
 export function summaryLines(view: TaskSummaryView): string[] {
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-  const lines = [`◆ Lineage after this task · ${plural(view.models.length, 'model')} changed`]
-  for (const model of view.models) {
+  // A model the task created has one line of its own and no per-column lines: there was nothing before it to compare with.
+  const fresh = view.models.filter(one => one.created)
+  const changed = view.models.filter(one => !one.created)
+  const lines: string[] = []
+  if (changed.length > 0 || fresh.length === 0) lines.push(`◆ Lineage after this task · ${plural(changed.length, 'model')} changed`)
+  for (const model of changed) {
     lines.push(`${model.name}${model.modelLevel !== null ? ` · ${plural(model.modelLevel, 'downstream model')}` : ''}`)
     // No output column changed: while the names it rewrote are traced, nothing that reads as the answer.
     if (model.columns.length === 0 && view.state === 'tracing') lines.push('  tracing…')
@@ -384,6 +392,7 @@ export function summaryLines(view: TaskSummaryView): string[] {
     if (model.more) lines.push(`  + ${plural(model.more, 'more changed column')}, not traced here (/lineage-report ${model.id ?? model.name}.<column> traces one)`)
     if (model.moreValues) lines.push(`  + ${plural(model.moreValues, 'more column')} whose values may change, in the report`)
   }
+  for (const model of fresh) lines.push(`◆ New model ${model.name} · ${plural(model.columnCount ?? 0, 'column')} · nothing downstream yet`)
   // The tick only when nothing was left out: a changed column past the three traced may reach models the traced ones do not.
   const said = false
   if (view.unresolved > 0 || view.truncated || (view.unseen ?? 0) > 0) {

@@ -205,7 +205,8 @@ async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[
     const key = `${one.root}\0${snapshot ?? ''}`
     if (!projects.has(key)) projects.set(key, projectIds($, one.root, snapshot))
     const id = changeId(await projects.get(key)!, relative(one.root, file), modelName(file))
-    changes.push({ model: modelName(file), ...(id ?? {}), file: relative(one.root, file), root: one.root, columns, ...(all.length > columns.length ? { more: all.length - columns.length } : {}), ...(values.length ? { values } : {}), ended: fingerprint(current) })
+    const created = one.original === ''
+    changes.push({ model: modelName(file), ...(id ?? {}), ...(created ? { created: true, columnCount: all.length } : {}), file: relative(one.root, file), root: one.root, columns, ...(all.length > columns.length ? { more: all.length - columns.length } : {}), ...(values.length ? { values } : {}), ended: fingerprint(current) })
   }
   if (changes.length > MAX_MODELS) await traceLog($, `lineage-summary · ${changes.length} models changed; tracing the first ${MAX_MODELS}`)
   return changes.slice(0, MAX_MODELS)
@@ -287,6 +288,8 @@ const unknownOf = (answer: ColumnAnswer | null) => {
 async function traceDown($: EngineInterface, done: Finished): Promise<ColumnTrace[]> {
   const jobs: (() => Promise<ColumnTrace | null>)[] = []
   for (const change of done.changes) {
+    // A model the task created has nothing before it to compare with and no consumer yet: the band says so without a trace.
+    if (change.created) continue
     if (change.columns.length === 0) {
       jobs.push(async () => {
         const meta = await ask($, done, change, null, 'downstream')
@@ -392,7 +395,7 @@ async function finishTask($: EngineInterface, t: Task) {
   if (changes.length === 0) return
   const tracing: TaskSummaryView = {
     state: 'tracing',
-    models: changes.map(one => ({ name: one.model, modelLevel: null, columns: one.columns.map(col => ({ name: col.name, reach: null, failed: false })), ...(one.more ? { more: one.more } : {}) })),
+    models: changes.map(one => ({ name: one.model, ...(one.created ? { created: true, columnCount: one.columnCount ?? 0 } : {}), modelLevel: null, columns: one.columns.map(col => ({ name: col.name, reach: null, failed: false })), ...(one.more ? { more: one.more } : {}) })),
     unresolved: 0,
     truncated: false,
     report: null,
@@ -416,9 +419,19 @@ async function finishTask($: EngineInterface, t: Task) {
   // The band too, with which conversation it belongs to, so it can come back when the conversation does.
   await saveTask($, root, { ...saved, view, ...(await conversationMark($)) })
   reportEvent($, 'summary_shown')
-  // One line: a log line draws a newline as a replacement glyph.
-  $.ui.log(summaryLines(view).map(line => line.trim()).join(' · '))
+  // The band says it; a transcript line only when no band was drawn for it a moment later (a surface with no room for one).
+  bandDrawn = false
+  $.clock.after(BAND_GRACE_MS, () => {
+    if (bandDrawn || seq !== finishSeq) return
+    // One line: a log line draws a newline as a replacement glyph.
+    $.ui.log(summaryLines(view).map(line => line.trim()).join(' · '))
+  })
 }
+
+/** How long the band has to be drawn after its summary is ready, before the transcript says it instead. */
+const BAND_GRACE_MS = 2_000
+/** The band drew the finished summary. */
+let bandDrawn = false
 
 /** Compiles each project the task changed a model in, then traces the task's columns again from the fresh manifests. */
 async function compileTaskProjects($: EngineInterface) {
@@ -767,6 +780,7 @@ export async function taskBand($: EngineInterface, ui: Ui, surface?: string): Pr
   const plan = await read($, planAtom)
   if (!view && !plan) return null
   const { Box, Button, Link, Text } = ui
+  if (view?.state === 'ready') bandDrawn = true
   const onApp = isApp({ surface })
   const lines = view ? summaryLines(view) : onApp ? appPlanLines(plan!) : planLines(plan!)
   const shown = lines.length > MAX_BAND_LINES ? [...lines.slice(0, MAX_BAND_LINES - 1), `… ${lines.length - MAX_BAND_LINES + 1} more lines in the report`] : lines
