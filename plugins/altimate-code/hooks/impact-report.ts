@@ -385,8 +385,7 @@ export function summaryLines(view: TaskSummaryView): string[] {
     if (model.moreValues) lines.push(`  + ${plural(model.moreValues, 'more column')} whose values may change, in the report`)
   }
   // The tick only when nothing was left out: a changed column past the three traced may reach models the traced ones do not.
-  // A column already says it was not traced (and why): the footer does not say the same fact again.
-  const said = view.models.some(one => one.columns.some(col => col.note?.startsWith('not traced')))
+  const said = false
   if (view.unresolved > 0 || view.truncated || (view.unseen ?? 0) > 0) {
     const why = [
       view.unresolved && !said ? `${plural(view.unresolved, 'model')} not read` : '',
@@ -411,7 +410,7 @@ export function planLines(view: PlanImpactView): string[] {
     else {
       const parts = [`${plural(model.modelLevel ?? 0, 'downstream model')}`]
       if (model.tests !== null) parts.push(plural(model.tests, 'test'))
-      if (model.exposures !== null) parts.push(model.exposures > 0 ? plural(model.exposures, 'dashboard') : model.declared === 0 ? 'no dashboards declared' : 'no dashboards downstream')
+      if (model.exposures !== null) parts.push(model.exposures > 0 ? plural(model.exposures, 'exposure') : model.declared === 0 ? 'no exposures declared' : 'no exposures downstream')
       lines.push(`${model.name} · ${parts.join(' · ')}`)
     }
   }

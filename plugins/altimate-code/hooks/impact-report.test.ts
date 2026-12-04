@@ -253,8 +253,8 @@ describe('a plan', () => {
   test('names its models at the model level and says nothing has changed yet', () => {
     expect(planLines({ state: 'ready', models: [model, { ...model, name: 'stg_a', modelLevel: 1, tests: 1, exposures: 2, declared: 4 }, { ...model, name: 'stg_b', modelLevel: null, tests: null, exposures: null, failed: true }], more: 2 })).toEqual([
       '◆ Before this plan · it names 5 dbt models, nothing has changed yet',
-      'mrt_usage · 39 downstream models · 307 tests · no dashboards declared',
-      'stg_a · 1 downstream model · 1 test · 2 dashboards',
+      'mrt_usage · 39 downstream models · 307 tests · no exposures declared',
+      'stg_a · 1 downstream model · 1 test · 2 exposures',
       'stg_b · could not be read',
       '… and 2 more',
     ])
@@ -271,7 +271,7 @@ describe('a plan on an app', () => {
   test('says no dashboards are declared when the project declares none, and keeps the terminal\'s distinction', () => {
     expect(appPlanLines({ state: 'ready', models: [model], more: 0 })[1]).toBe('mrt_usage · 3 downstream models · 1 test · no dashboards declared')
     expect(appPlanLines({ state: 'ready', models: [{ ...model, declared: 4 }], more: 0 })[1]).toBe('mrt_usage · 3 downstream models · 1 test · no dashboards')
-    expect(planLines({ state: 'ready', models: [model], more: 0 })[1]).toContain('no dashboards declared')
+    expect(planLines({ state: 'ready', models: [model], more: 0 })[1]).toContain('no exposures declared')
   })
 })
 
@@ -624,7 +624,7 @@ test('a reach left unknown by a model read only in part keeps the footer a lower
   ] as any
   const lines = summaryLines(summaryOf([change], traces, null))
   expect(lines).toContain('  amount  not traced: 1 downstream model could not be read')
-  expect(lines.some(line => line.startsWith('⚠ Partly traced'))).toBe(false)
+  expect(lines).toContain('⚠ Partly traced: 1 model not read')
   expect(lines).not.toContain('✓ Every downstream model was read')
 })
 
@@ -642,6 +642,7 @@ test('a reach of 0 beside readers that select * is not traced, and the footer ne
     '◆ Lineage after this task · 1 model changed',
     'stg_payments · 2 downstream models',
     '  amount  not traced: 2 downstream models may read it without naming it (select *)',
+    '⚠ Partly traced: 2 models may read it without naming it',
   ])
 })
 

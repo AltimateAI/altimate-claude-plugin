@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { nothingToReport } from '../inert-features'
-import { cteCount, inputsOf, orderNodes } from './sql-graph'
+import { cteCount, inputsOf, nodeLabel, orderNodes } from './sql-graph'
 
 const ROOT = '/repo'
 const FILE = `${ROOT}/models/fct_orders.sql`
@@ -500,4 +500,17 @@ test('terminal: the list reads as name, plain kind, columns and what it reads; o
   expect(labels).toContain('order_payments · CTE · 6 columns · reads payments')
   expect(labels).toContain('LEFT_JOIN_1 · left join · reads order_payments')
   await ui.unmount()
+})
+
+test('a node label never loops on a clause that feeds itself, and a model that is named like a clause keeps its name', () => {
+  const graph: any = {
+    nodes: [
+      { id: 'a', name: 'WHERE x', type: 'where' },
+      { id: 'b', name: 'window', type: 'model' },
+      { id: 'c', name: 'orders', type: 'cte' },
+    ],
+    edges: [['a', 'a'], ['b', 'c']],
+  }
+  expect(nodeLabel(graph, graph.nodes[0])).toBe('where in WHERE x')
+  expect(nodeLabel(graph, graph.nodes[1])).toBe('window')
 })

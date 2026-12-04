@@ -441,7 +441,7 @@ test('a plan going up for approval: the models it names, at the model level, wit
   expect(logs.filter(one => one.includes('Before this plan'))).toEqual([])
   expect(toasts).toContain('◆ Plan touches 2 dbt models: fct_orders (6 downstream), stg_payments (6 downstream)')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no dashboards declared' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no exposures declared' })).toBeDefined()
   expect(mcpAsked).toEqual([])
   // No report for a plan: nothing has changed.
   expect(await band.find({ key: 'lineage-report-open' })).toBeUndefined()

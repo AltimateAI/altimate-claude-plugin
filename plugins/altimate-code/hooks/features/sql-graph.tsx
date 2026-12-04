@@ -160,14 +160,15 @@ export function kindWord(type: string): string {
 const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer)\s+)*(?:join|group\s+by|order\s+by|where|having|qualify|union|limit|window)\b/i
 
 /** A node as the pane names it: a clause such as `GROUP BY x` by what it feeds, a final select that shares a CTE's name as "name (final select)". */
-export function nodeLabel(graph: SqlGraphView, node: SqlGraphView['nodes'][number]): string {
-  if (node.type.toLowerCase() !== 'cte' && CLAUSE.test(node.name.trim())) {
+export function nodeLabel(graph: SqlGraphView, node: SqlGraphView['nodes'][number], seen: ReadonlySet<string> = new Set()): string {
+  const type = node.type.toLowerCase()
+  if (!['cte', 'model', 'source', 'seed', 'snapshot'].includes(type) && CLAUSE.test(node.name.trim()) && !seen.has(node.id)) {
     const kind = node.name.trim().match(CLAUSE)![0].toLowerCase().replace(/\s+/g, ' ')
     const target = graph.edges.find(([from]) => from === node.id)?.[1]
     const into = graph.nodes.find(one => one.id === target)
-    return `${kind} in ${into ? nodeLabel(graph, into) : 'the final select'}`
+    return `${kind} in ${into ? nodeLabel(graph, into, new Set([...seen, node.id])) : 'the final select'}`
   }
-  const twin = node.type.toLowerCase() !== 'cte' && graph.nodes.some(one => one.id !== node.id && one.type.toLowerCase() === 'cte' && one.name === node.name)
+  const twin = type !== 'cte' && graph.nodes.some(one => one.id !== node.id && one.type.toLowerCase() === 'cte' && one.name === node.name)
   return twin ? `${node.name} (final select)` : node.name
 }
 
