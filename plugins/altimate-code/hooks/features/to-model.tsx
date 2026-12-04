@@ -448,7 +448,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // A command that leaves models out can fail the model, but its success proves nothing about it.
   if (!failed && excluded) return
   // A failure of a whole-project command is this model's only when the output names it.
-  if (failed && !runs.some(one => names(one)) && !output.includes(view.name)) return
+  if (failed && !runs.some(one => names(one)) && !failsModel(output, view.name)) return
   if (failed) {
     await update($, stateAtom, prev => (prev ? { ...prev, phase: 'failed', error: errorLine(output) } : prev))
     return
@@ -460,6 +460,12 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const root = await $.session.root().catch(() => null)
   const kept = view.sourceKept && view.source !== 'selection' ? await $.fs.exists(isAbsolute(view.source) || !root ? view.source : `${root.replace(/[\\/]$/, '')}/${view.source}`).catch(() => false) : false
   await update($, stateAtom, prev => (prev ? { ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]] }, sourceKept: kept } : prev))
+}
+
+/** Whether a failing line of dbt's output (an ERROR, a FAIL, an "Error in model") names the model; a progress line that only mentions it does not. */
+function failsModel(output: string, name: string): boolean {
+  const word = new RegExp(`(^|[^A-Za-z0-9_])${name}([^A-Za-z0-9_]|$)`)
+  return output.replace(/\x1b\[[0-9;]*m/g, '').split('\n').some(line => /\bError in \w+|\bERROR\b|\bFAIL\b/.test(line) && word.test(line))
 }
 
 /** dbt's first error, as one short line. */

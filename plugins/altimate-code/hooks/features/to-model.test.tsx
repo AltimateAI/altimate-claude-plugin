@@ -665,7 +665,7 @@ test('a whole-project build that fails in another model leaves Created as it is;
   await written($, clock)
   await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
   await clock.settle()
-  Object.assign(state.out, { stdout: FAILED.replace(/order_totals/g, 'customers'), isError: true })
+  Object.assign(state.out, { stdout: `09:00:00  Running with dbt=1.8.0\n09:00:01  1 of 2 OK created sql view model main.order_totals .......... [OK]\n09:00:02  2 of 2 ERROR creating sql view model main.customers ......... [ERROR]\n`, isError: true })
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
