@@ -439,6 +439,9 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     const groups = prev.groups.filter(g => !(g.file === tidy(file.path) && written.get(`${g.model}.${g.column}`) !== g.description) && !replaced.has(groupKey(g.manifest, g.model, g.column)))
     return groups.length === prev.groups.length ? prev : { ...prev, groups, skipped: prev.skipped.filter(key => groups.some(g => key.startsWith(groupPrefix(g)))) }
   })
+  // The coverage shown comes from the manifest, which a description just written to the schema is not in yet:
+  // the schema is read again, so a column it now describes is counted.
+  await update($, docsAtom, prev => (prev?.coverage ? { ...prev, coverage: withWrittenDescriptions(prev.coverage, written) } : prev))
   await showStatus($)
   if (!changed.length) return []
   if (!(await $.fs.exists(project.manifest).catch(() => false))) {
@@ -488,6 +491,14 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   }
   if (all.length > changed.length) lines.push(`◆ docs · ${plural(all.length - changed.length, 'more description')} written; only the first ${MAX_COLUMNS} were traced for downstream columns`)
   return lines
+}
+
+/** The coverage with each column the schema now describes counted as documented. */
+function withWrittenDescriptions(view: DocsCoverageView, written: Map<string, string>): DocsCoverageView {
+  const done = view.missing.filter(column => (written.get(`${view.model}.${column}`) ?? '').trim() !== '')
+  if (done.length === 0) return view
+  const documented = view.documented + done.length
+  return { ...view, documented, missing: view.missing.filter(column => !done.includes(column)), percent: view.total > 0 ? Math.round((documented / view.total) * 100) : view.percent }
 }
 
 /** The model's documentation coverage as `manifest` has it; a line for Claude when the tool is missing; null when it could not be read. */
