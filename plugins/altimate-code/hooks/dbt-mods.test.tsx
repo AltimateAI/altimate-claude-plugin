@@ -1906,6 +1906,51 @@ test('/dbt-show with SQL runs it inline and keeps it in the history', async ($, 
   expect((store.get('dbt-results-history') as any[]).map(one => one.title)).toEqual(['select * from nope'])
 })
 
+test('/dbt-show runs a model or SQL only; a model name followed by prose runs nothing and leaves no band', async ($, on) => {
+  const { clock, runs, setBash } = await start($, on)
+  // One model name: --select.
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  expect(runs.find(argv => argv[1] === 'show')?.slice(0, 3)).toEqual([DBT, 'show', '--select'])
+  // SQL, after comments, a with, or a paren: --inline.
+  const before = runs.filter(argv => argv[1] === 'show').length
+  await $.command.run({ command: 'dbt-show', args: '-- peek\nselect 1 as one' })
+  await $.command.run({ command: 'dbt-show', args: 'with a as (select 1) select * from a' })
+  await $.command.run({ command: 'dbt-show', args: '(select 1)' })
+  await clock.settle()
+  expect(runs.filter(argv => argv[1] === 'show').slice(before).map(argv => argv[2])).toEqual(['--inline', '--inline', '--inline'])
+  // The exact line from a spec: not SQL, so dbt is not run and no failure band is raised.
+  const count = runs.length
+  const reply: any = await $.command.run({ command: 'dbt-show', args: 'customers opens a 50-row table pane' })
+  await clock.settle()
+  expect(reply.text).toBe('Use /dbt-show <model> or /dbt-show select …')
+  expect(runs.length).toBe(count)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'dbt-explain' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a passing run of some of the failed models takes them off the band; the band goes when none are left', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  const failed = ['orders', 'customers'].map(name => `06:45:43  Runtime Error in model ${name} (models/${name}.sql)\n  Catalog Error: Table with name stg_${name} does not exist!`).join('\n')
+  setBash({ stdout: `${failed}\n06:45:43  Done. PASS=1 WARN=0 ERROR=2 SKIP=0 NO-OP=0 TOTAL=3`, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /orders, customers/ })).toBeDefined()
+  setBash({ stdout: `${HEADER}\nDone. PASS=1 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=1` })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -s orders' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /customers/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /orders, customers/ })).toBeUndefined()
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -s customers' })
+  await clock.settle()
+  // Only the failed test the run's artifact names is left: a model run does not prove a test passes.
+  expect(await band.find({ type: 'Text', text: /customers/ })).toBeUndefined()
+  expect(await band.find({ type: 'Text', text: /not_null_orders_amount/ })).toBeDefined()
+  await band.unmount()
+})
+
 // ─── 15 · An environment doctor at session start ─────────────────────────────────────────────────
 
 test('session start checks dbt, Python, the adapter and a stale manifest; Run dbt parse fixes it, and Claude is told once', async ($, on) => {

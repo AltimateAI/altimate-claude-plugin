@@ -66,6 +66,7 @@ import {
   textTable,
   versionInfo,
   debugInfo,
+  showArgument,
 } from './dbt-mods-core'
 
 const RESULTS_PANE = 'altimate-results'
@@ -1050,7 +1051,16 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
     if (!proven || verb.split('+').includes('retry')) return null
     const current = await read($, failureAtom)
     const sameContext = !!current && JSON.stringify(current.options ?? []) === JSON.stringify(options)
-    if (current && sameContext && current.root === root && (verb === current.verb || verb === 'build') && (select === null || select === current.select)) await update($, failureAtom, () => null)
+    if (current && sameContext && current.root === root && (verb === current.verb || verb === 'build')) {
+      if (select === null || select === current.select) await update($, failureAtom, () => null)
+      else {
+        // A pass that names some of the failed models answers for those only: the band keeps the rest, and goes when none are left.
+        const named = new Set(select.split(/[\s|]+/).map(one => one.replace(/^[+@]+|\+\d*$/g, '')).filter(Boolean))
+        const left = current.failures.filter(one => one.kind === 'project' || one.kind === 'test' || !named.has(one.name))
+        if (left.length === 0) await update($, failureAtom, () => null)
+        else if (left.length < current.failures.length) await update($, failureAtom, view => (view ? { ...view, failures: left } : view))
+      }
+    }
     return null
   }
   // run_results.json is the run's own record, when this run wrote it (a parse error writes none): it must be
@@ -2435,6 +2445,8 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       const root = await sessionProject($)
       if (!root) return { text: 'No dbt project here: start Claude Code in a dbt project (a folder with dbt_project.yml).' }
       const args = e.args.trim()
+      // Prose, or a model name followed by words, is not SQL: dbt is not run and no pane opens for it.
+      if (args && showArgument(args) === 'neither') return { text: 'Use /dbt-show <model> or /dbt-show select …' }
       noteTerminal(e.presentation?.columns)
       const request = paneRequest(RESULTS_SIZES)
       // A /clear while the project or the size was being read ended the conversation that asked: open nothing in the new one.
@@ -2448,7 +2460,8 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       // On an app the pane opening is the feedback; the terminal keeps its line.
       const quiet = await appOnly($)
       if (!args) return quiet ? {} : { text: 'Query results are open. Run /dbt-show <model> or /dbt-show select … to query.' }
-      const isSql = /\s/.test(args) || /^(select|with)\b/i.test(args)
+      const kind = showArgument(args)
+      const isSql = kind === 'sql'
       later($, () => runShow($, root, isSql ? null : args, isSql ? args : null, SHOW_LIMIT, asked))
       return quiet ? {} : { text: `Opened the Query results pane: dbt show is running for ${isSql ? 'your query' : args} and the rows appear there.` }
     } finally {
