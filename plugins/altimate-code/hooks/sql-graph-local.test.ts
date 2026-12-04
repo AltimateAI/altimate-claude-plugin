@@ -210,3 +210,10 @@ test('a comma list is read after a derived table and a join condition with a sub
   expect(list('select 1 from a join d on exists (select 1 from e where e.x = a.x), c')).toEqual(['a', 'd', 'e', 'c'])
   expect(list('select * from (with x as (select 1) select * from x) a cross join (select * from x) b')).toEqual(['x'])
 })
+
+test('a derived table before a comma, a subquery beside another, and is distinct from in a select list are each read as written', () => {
+  const list = (sql: string) => analyse(sql).reads.map(read => read.parts.join('.'))
+  expect(list('select * from (select * from a) x, b')).toEqual(['a', 'b'])
+  expect(list('select 1 from c where exists(select x from a) and exists(select y, z from b where true)')).toEqual(['c', 'a', 'b'])
+  expect(analyse('select a is distinct from b as differs, c from t').items!.map(item => item.name)).toEqual(['differs', 'c'])
+})

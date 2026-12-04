@@ -49,11 +49,12 @@ function clauseEndOfParen(depth: Int32Array, index: number): number {
 
 /** Where the FROM clause that starts at `from`, at nesting `level`, ends: its next clause keyword, or the end of its parenthesis. */
 function clauseEnd(bare: string, depth: Int32Array, from: number, level: number): number {
+  let close = bare.length
+  for (let i = from; i < bare.length; i++) if (depth[i] < level) { close = i; break }
   const stop = /\b(?:where|group|order|having|limit|offset|fetch|union|intersect|except|window|qualify)\b/gi
   stop.lastIndex = from
-  for (let m = stop.exec(bare); m; m = stop.exec(bare)) if (depth[m.index] === level) return m.index
-  for (let i = from; i < bare.length; i++) if (depth[i] < level) return i
-  return bare.length
+  for (let m = stop.exec(bare); m && m.index < close; m = stop.exec(bare)) if (depth[m.index] === level) return m.index
+  return close
 }
 
 /** The SQL with its comments blanked and everything else as written, so a select item never carries a comment. */
@@ -161,6 +162,18 @@ export function analyse(source: string): Analysis {
     const names = new Set((parseStatement(sql.slice(m.index!))?.ctes ?? []).map(cte => cte.name.toLowerCase()))
     if (names.size > 0) nested.push({ names, start: m.index!, end: clauseEndOfParen(depth, m.index!) })
   }
+  // `from a, (select ...) s, b c`: every comma of the FROM clause, at its own level, starts another relation of the same block.
+  const commas = (start: number, level: number) => {
+    const end = clauseEnd(bare, depth, start, level)
+    for (let i = start; i < end; i++) {
+      if (bare[i] !== ',' || depth[i] !== level) continue
+      const next = LIST.exec(bare.slice(i))
+      if (!next) continue
+      const part = (group: number) => names.slice(i + next.indices![group]![0], i + next.indices![group]![1])
+      reads.push({ parts: partsOf(part(1)), alias: next[2] ? unquote(part(2)) : null, join: null, depth: level, at: i })
+      i += next[0].length - 1
+    }
+  }
   for (const m of bare.matchAll(READ_AT)) {
     const index = m.index!
     const before = /([A-Za-z_]\w*)\s*$/.exec(bare.slice(0, index))?.[1]?.toLowerCase()
@@ -168,19 +181,15 @@ export function analyse(source: string): Analysis {
     const mods = flat((m[1] ?? '').replace(/\b(?:natural|semi|anti|asof)\b\s*/gi, '')).toUpperCase()
     const text = (group: number) => names.slice(m.indices![group]![0], m.indices![group]![1])
     reads.push({ parts: partsOf(text(4)), alias: m[5] ? unquote(text(5)) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]!, at: index })
-    // `from a, (select ...) s, b c`: every comma of the FROM clause, at its own level, starts another relation of the same block.
-    if (m[3]) {
-      const start = index + m[0].length
-      const end = clauseEnd(bare, depth, start, depth[index]!)
-      for (let i = start; i < end; i++) {
-        if (bare[i] !== ',' || depth[i] !== depth[index]) continue
-        const next = LIST.exec(bare.slice(i))
-        if (!next) continue
-        const part = (group: number) => names.slice(i + next.indices![group]![0], i + next.indices![group]![1])
-        reads.push({ parts: partsOf(part(1)), alias: next[2] ? unquote(part(2)) : null, join: null, depth: depth[index]!, at: i })
-        i += next[0].length - 1
-      }
-    }
+    if (m[3]) commas(index + m[0].length, depth[index]!)
+  }
+  // A derived table first: `from (select ...) s, b`.
+  for (const m of bare.matchAll(/\bfrom\s*(?=\()/gi)) {
+    if (EXPRESSION_FROM.has(enclosingFunction(bare, m.index!))) continue
+    // The derived table's own parenthesis first, then the relations that follow it.
+    let close = m.index! + m[0].length + 1
+    while (close < bare.length && depth[close]! > depth[m.index!]!) close++
+    commas(close, depth[m.index!]!)
   }
   reads.sort((x, y) => x.at - y.at)
   const set = topLevel(bare, depth, /\b(?:union|intersect|except)\b/i)
@@ -197,7 +206,7 @@ export function analyse(source: string): Analysis {
   let items: Item[] | null = null
   if (select) {
     const start = select.index + select.length
-    const stop = topLevel(bare, depth, /\bfrom\b|\b(?:union|intersect|except|where|having|qualify|window|limit|order\s+by|group\s+by)\b/i, start)
+    const stop = topLevel(bare, depth, /(?<!\bdistinct\s+)\bfrom\b|\b(?:union|intersect|except|where|having|qualify|window|limit|order\s+by|group\s+by)\b/i, start)
     const end = stop ? stop.index : bare.length
     const pieces: string[] = []
     let from = start
