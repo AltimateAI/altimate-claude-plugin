@@ -320,7 +320,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const body = lines.length > SHOWN_LINES ? `${lines.slice(0, SHOWN_LINES).join('\n')}\n… ${lines.length - SHOWN_LINES} more lines` : sql
   const wrappedSql = wrapSql(body, span ? span.start : 1, columns)
   const SHOWN_ROWS = 120
-  const sqlRows = wrappedSql.rows.length > SHOWN_ROWS ? [...wrappedSql.rows.slice(0, SHOWN_ROWS), { no: '', text: `… ${wrappedSql.rows.length - SHOWN_ROWS} more rows not shown` }] : wrappedSql.rows
+  const sqlRows = wrappedSql.rows.length > SHOWN_ROWS ? [...wrappedSql.rows.slice(0, SHOWN_ROWS), { no: '', text: `… ${wrappedSql.rows.length - SHOWN_ROWS} more ${wrappedSql.rows.length - SHOWN_ROWS === 1 ? 'row' : 'rows'} not shown` }] : wrappedSql.rows
   const what = kind === 'CTE' ? 'this CTE' : 'this node'
   const select = (id: string) => later($, () => showing($, shown.request, { selected: id, note: null }))
   const copy = (press: any) =>

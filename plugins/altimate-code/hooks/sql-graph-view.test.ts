@@ -224,3 +224,10 @@ test('wrapSql keeps quote state across a hard break, keeps literal spaces, and c
   expect(wide.rows.length).toBeGreaterThan(1)
   expect(wide.rows[1].no).toBe(' ')
 })
+
+test('wrapSql counts a wide emoji as two cells and breaks after an opening parenthesis, not inside the word that follows', () => {
+  const emoji = wrapSql('⌚'.repeat(10), 1, 13)
+  expect(emoji.rows.length).toBeGreaterThan(1)
+  const paren = wrapSql('coalesce(abcdefghij)', 1, 21).rows.map(row => row.text.trim())
+  expect(paren).toEqual(['coalesce(', 'abcdefghij)'])
+})
