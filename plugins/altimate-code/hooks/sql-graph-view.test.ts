@@ -158,3 +158,11 @@ test('cteSpan: a set assignment is no capture block, and $$ inside a string or c
   expect(cteSpan(source, 'orders')?.text).toBe("orders as (select split_part(k, '$$', 1) as a)")
   expect(cteSpan(source, 'paid')?.text).toBe("paid as (select split_part(k, '$$', 1) as b from orders)")
 })
+
+test('cteSpan: jinja control tags around a CTE and escaped quotes inside a tag do not hide it', () => {
+  const wrapped = "with\n{% if var('use_orders', true) %}\norders as (select * from {{ ref('stg_orders') }}),\n{% endif %}\npaid as (select 1)\nselect 1"
+  expect(cteSpan(wrapped, 'orders')?.text).toBe("orders as (select * from {{ ref('stg_orders') }})")
+  expect(cteSpan(wrapped, 'paid')?.text).toBe('paid as (select 1)')
+  const tagged = "{% set label = 'customer\\'s orders' %}\nwith orders as (select * from {{ ref('stg_orders') }}) select 1"
+  expect(cteSpan(tagged, 'orders')?.start).toBe(2)
+})
