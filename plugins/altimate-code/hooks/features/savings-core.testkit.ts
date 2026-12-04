@@ -149,6 +149,34 @@ export const DATABRICKS_FACTS = {
       "host_cluster_billed_hours": 60,
       "jobs_rate_per_dbu": null
     }
+  ],
+  "submit_runs": [
+    {
+      "orchestrator": "ADF",
+      "workspace_id": "1001",
+      "run_name": "pl_synth_orders",
+      "host_cluster_id": "cl-synth-shared",
+      "host_cluster_name": "synth_shared",
+      "submit_runs": 40,
+      "run_hours": 20,
+      "host_cluster_cost": 800,
+      "host_cluster_dbus": 1200,
+      "host_cluster_billed_hours": 200,
+      "jobs_rate_per_dbu": 0.15
+    },
+    {
+      "orchestrator": "API_SUBMIT",
+      "workspace_id": "1002",
+      "run_name": "nightly_synth_export",
+      "host_cluster_id": "cl-synth-shared2",
+      "host_cluster_name": "synth_shared2",
+      "submit_runs": 10,
+      "run_hours": 10,
+      "host_cluster_cost": 300,
+      "host_cluster_dbus": 400,
+      "host_cluster_billed_hours": 60,
+      "jobs_rate_per_dbu": null
+    }
   ]
 } as const
 
@@ -283,6 +311,32 @@ export const DATABRICKS_REPORT = {
       "workspace_id": "1001"
     },
     {
+      "check_id": "submit_run_on_all_purpose_compute",
+      "daily_max": 7.97,
+      "daily_min": 5.31,
+      "evidence": {
+        "all_purpose_rate_per_dbu": 0.6666666666666666,
+        "estimated_dbus": 120,
+        "host_cluster_id": "cl-synth-shared",
+        "host_cluster_name": "synth_shared",
+        "jobs_rate_estimated": false,
+        "jobs_rate_per_dbu": 0.15,
+        "kind": "submit_run_on_all_purpose",
+        "orchestrator": "ADF",
+        "run_hours": 20,
+        "submit_runs": 40,
+        "wasted_cost": 61.99999999999999
+      },
+      "monthly_max": 239.1,
+      "monthly_min": 159.29999999999998,
+      "resource_id": "ADF:pl_synth_orders",
+      "resource_name": "pl_synth_orders",
+      "resource_type": "workload",
+      "severity": "medium",
+      "title": "Repeated Submitted Runs on All-Purpose Compute",
+      "workspace_id": "1001"
+    },
+    {
       "check_id": "jobs_on_all_purpose_compute",
       "daily_max": 7.71,
       "daily_min": 5.14,
@@ -413,13 +467,39 @@ export const DATABRICKS_REPORT = {
       "severity": "high",
       "title": "Over-Sized Warehouse",
       "workspace_id": "1002"
+    },
+    {
+      "check_id": "submit_run_on_all_purpose_compute",
+      "daily_max": 2.57,
+      "daily_min": 1.71,
+      "evidence": {
+        "all_purpose_rate_per_dbu": 0.75,
+        "estimated_dbus": 66.66666666666667,
+        "host_cluster_id": "cl-synth-shared2",
+        "host_cluster_name": "synth_shared2",
+        "jobs_rate_estimated": true,
+        "jobs_rate_per_dbu": 0.44999999999999996,
+        "kind": "submit_run_on_all_purpose",
+        "orchestrator": "API_SUBMIT",
+        "run_hours": 10,
+        "submit_runs": 10,
+        "wasted_cost": 20.000000000000004
+      },
+      "monthly_max": 77.1,
+      "monthly_min": 51.3,
+      "resource_id": "API_SUBMIT:nightly_synth_export",
+      "resource_name": "nightly_synth_export",
+      "resource_type": "workload",
+      "severity": "medium",
+      "title": "Repeated Submitted Runs on All-Purpose Compute",
+      "workspace_id": "1002"
     }
   ],
   "lookback_days": 7,
   "total": {
-    "monthly_max": 14560.37142857143,
-    "monthly_min": 8417.665714285713,
-    "resources": 8
+    "monthly_max": 14876.571428571431,
+    "monthly_min": 8628.265714285712,
+    "resources": 10
   },
   "what_if": [
     {

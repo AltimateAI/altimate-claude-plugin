@@ -877,11 +877,10 @@ function checkedText(view: SavingsView): string {
   if (view.platform === 'snowflake') return `${count(view.checked.warehouses)} warehouse${view.checked.warehouses === 1 ? '' : 's'}`
   const across = view.checked.workspaces > 1 ? ` in ${view.checked.workspaces} workspaces` : ''
   const many = (value: number, one: string) => `${value} ${one}${value === 1 ? '' : 's'}`
+  const parts = [many(view.checked.warehouses, 'SQL warehouse'), many(view.checked.clusters, 'all-purpose cluster'), many(view.checked.jobs, 'job')]
   // A view kept from before the submitted-run check has no count for it.
-  const submitted = view.checked.submitted ?? 0
-  const jobs = many(view.checked.jobs, 'job')
-  const last = submitted > 0 ? `${jobs} and ${many(submitted, 'submitted workload')}` : `and ${jobs}`
-  return `${many(view.checked.warehouses, 'SQL warehouse')}, ${many(view.checked.clusters, 'all-purpose cluster')}${submitted > 0 ? ', ' : ' '}${last}${across}`
+  if (view.checked.submitted) parts.push(many(view.checked.submitted, 'submitted workload'))
+  return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}${across}`
 }
 
 /** How many findings an answer has that carry no dollar figure. */

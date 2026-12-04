@@ -13,12 +13,20 @@ export const HOSTED_CHECK_COUNT: Record<SavingsPlatform, number> = { databricks:
 export const LOCAL_CHECK_COUNT = 4
 
 /**
+ * Repeated submitted runs are read by a query of their own, so the run can skip them alone, but they are part of
+ * the job check, as Auto Tune's job migration takes them: the hosted catalog has no check of their own, and they
+ * are not one of the four.
+ */
+const PART_OF_JOB_CHECK = 'Repeated Submitted Runs on All-Purpose Compute'
+
+/**
  * How many of the local checks did not run, each once: an entry is "Check name (reason)". The run lists a check
  * once (one query reads every workspace); each name is still taken once, in case one is listed for two reasons.
  * Databricks only: a Snowflake entry can cover several checks, or be about warehouses.
  */
 export function skippedChecks(view: Pick<SavingsView, 'skipped'>): number {
-  return Math.min(LOCAL_CHECK_COUNT, new Set(view.skipped.map(one => one.replace(/ \(.*$/s, ''))).size)
+  const names = view.skipped.map(one => one.replace(/ \(.*$/s, '')).filter(name => name !== PART_OF_JOB_CHECK)
+  return Math.min(LOCAL_CHECK_COUNT, new Set(names).size)
 }
 
 /** No local check ran, so nothing was checked: a verdict must not read as "nothing found". */

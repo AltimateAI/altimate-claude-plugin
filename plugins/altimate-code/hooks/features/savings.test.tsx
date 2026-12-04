@@ -1273,13 +1273,13 @@ test('each orchestrator gets its own fix, and one the check does not know still 
   expect(evidenceLines({ ...SUBMITTED.evidence, orchestrator: 'SOMETHING_NEW', submit_runs: 1 })[0]).toMatch(/^1 one-time run submitted by SOMETHING_NEW, /)
 })
 
-test('a view kept from before the submitted-run check reads its counts as before', async ($, on) => {
-  const answer = JSON.parse(JSON.stringify(ANSWER))
-  answer.metadata.clusters_checked = 3
-  answer.metadata.jobs_checked = 12
-  const { clock } = await start($, on, { answer })
-  await savings($)
+test('a view kept from before the submitted-run check loads and reads its counts as before', async ($, on) => {
+  const kept = keptAnswer()
+  // Stored by an earlier version: its counts have no `submitted`.
+  const { submitted: _, ...checked } = { ...kept.view.checked, clusters: 3, jobs: 12 }
+  const { clock, runs } = await start($, on, { now: NOW + 86_400_000, store: { [KEPT_KEY]: { ...kept, view: { ...kept.view, checked } } } })
   await clock.settle()
+  expect(runs).toEqual([])
   const ui = await mountFull($)
   expect(await ui.find({ type: 'Text', text: /^5 SQL warehouses, 3 all-purpose clusters and 12 jobs · / })).toBeDefined()
   await ui.unmount()
@@ -3186,6 +3186,22 @@ test('a check listed for two reasons counts once in the verdict', () => {
   expect(skippedChecks({ skipped: ['Idle Cluster Detection (refused)', 'Idle Cluster Detection (time limit)'] })).toBe(1)
 })
 
+test('skipped submitted runs are part of the job check, not a fifth check', async ($, on) => {
+  const jobs = 'Job Running on All-Purpose Compute (refused)'
+  const submitted = 'Repeated Submitted Runs on All-Purpose Compute (refused)'
+  expect(skippedChecks({ skipped: [jobs, submitted] })).toBe(1)
+  // Three checks and the submitted runs skipped: one check still ran, so this is no "none could run".
+  const answer = JSON.parse(JSON.stringify(ANSWER))
+  answer.metadata.skipped = ['Serverless SQL Warehouse', 'Idle Cluster Detection', 'Job Running on All-Purpose Compute', 'Repeated Submitted Runs on All-Purpose Compute'].map(check => ({ check, reason: 'INSUFFICIENT_PERMISSIONS' }))
+  answer.metadata.report = { lookback_days: 7, findings: [], total: { monthly_min: 0, monthly_max: 0, resources: 0 }, what_if: [] }
+  const { clock } = await start($, on, { answer })
+  await savings($)
+  await clock.settle()
+  const ui = await mountFull($)
+  expect(await ui.find({ type: 'Text', text: /^No savings found by the 1 of 4 checks that ran\.$/ })).toBeDefined()
+  await ui.unmount()
+})
+
 for (const [name, options] of [
   ['prints no version', { version: '' }],
   ['does not answer', { versionRejects: 'timed out after 15000 ms' }],
@@ -4670,7 +4686,7 @@ const drawnOf = async (ui: any) => [
 
 test('every finding kind core returns is drawn from its own fields: no "?", "undefined" or "NaN" on the slim pane, Show all, a fix draft, a what-if, the report page, the notice, the status line or the band', async ($, on) => {
   // Core's answers hold every kind each platform has; Underutilized Cluster carries no dollar estimate.
-  expect(kindsOf(DATABRICKS_REPORT)).toEqual(['idle_cluster', 'job_on_all_purpose', 'over_sized', 'serverless'])
+  expect(kindsOf(DATABRICKS_REPORT)).toEqual(['idle_cluster', 'job_on_all_purpose', 'over_sized', 'serverless', 'submit_run_on_all_purpose'])
   expect(kindsOf(SNOWFLAKE_REPORT)).toEqual(['downsize_warehouse', 'frequent_restart', 'high_idle_time', 'underutilized_cluster'])
   expect(SNOWFLAKE_REPORT.findings.find(one => one.check_id === 'underutilized_cluster')).toMatchObject({ monthly_min: 0, monthly_max: 0 })
 
