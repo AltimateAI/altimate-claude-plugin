@@ -726,6 +726,8 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
       if (via !== 'tools' && prev.origin !== id && isGone(graph!.nodes[prev.origin])) return null
       // A graph read through altimate-code is cut around the model and cannot vouch for the anchor's other neighbours: the cycle starts again from this model.
       if (via === 'tools') return graph!.nodes[prev.model] ? { ...prev, anchor: prev.model, siblings: [graph!.nodes[prev.model]!] } : null
+      // The anchor the cycle runs through is a placeholder once its file is deleted, though its children still ref it: the walk ends.
+      if (isGone(graph!.nodes[prev.anchor])) return null
       const siblings = walkTargets(graph!, prev.anchor, prev.dir).filter(sibling => !isGone(sibling))
       return siblings.some(sibling => sibling.id === prev.model) ? { ...prev, siblings } : null
     })

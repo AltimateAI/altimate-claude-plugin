@@ -3488,6 +3488,19 @@ test('a refresh after the SQL file of the model a walk landed on is deleted ends
   await ui.unmount()
 })
 
+test('a refresh after the SQL file of the anchor a walk cycles through is deleted ends the walk, though its children still ref it', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
+  await press('lineage-up')
+  await press('lineage-down')
+  await press('lineage-down')
+  expect(await ui.find({ key: 'lineage-back' })).toBeDefined()
+  delete sqlFiles['models/stg_orders.sql']
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('a seed or a source is not warned about as missing from the manifest', () => {
   const note = { note: 'Model not found in manifest' }
   expect([colNote(note, { type: 'seed' }), colNote(note, { type: 'source' })]).toEqual([null, null])
