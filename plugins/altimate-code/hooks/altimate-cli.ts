@@ -267,7 +267,7 @@ export async function runTool($: EngineInterface, name: string, args: Record<str
 /** A call the server refused because the workspace has no credits left: what to tell the person, and the page that fixes it when one is known. */
 export type CreditsRefusal = { message: string; url: string | null }
 
-const CREDITS_REFUSED = /failed with status 402\b|subscription limit/i
+const CREDITS_REFUSED = /\bstatus(?: code)?:? 402\b|\bHTTP[ /\d.]* 402\b|\b402 (?:Client Error: )?Payment Required|subscription limit/i
 const CREDITS_PAGE = /https:\/\/[A-Za-z0-9.-]+\/settings\/credits\b/
 const RENEWS_ON = /renew\w*(?: automatically)? on (\d{1,2} [A-Za-z]{3,9}\.? \d{4})/i
 const INSTANCE_NAME = /^[A-Za-z0-9][A-Za-z0-9-]*$/

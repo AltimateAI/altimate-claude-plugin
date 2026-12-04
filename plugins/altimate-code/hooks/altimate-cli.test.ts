@@ -125,5 +125,6 @@ test('creditsRefusal reads a 402 or a subscription-limit detail from any of the 
   expect(JSON.stringify(said)).not.toMatch(/API POST|402|sql_lineage/)
   const detail = 'Your current subscription limit of 0 is reached. Your subscription of 0 will renew automatically on 12 Dec. 2026. See [SaaS UI](https://acme.app.myaltimate.com/settings/credits).'
   expect(await creditsRefusal(none, [detail], 'x')).toEqual({ message: 'Your Altimate workspace has no credits left, so x. Credits renew 12 Dec. 2026.', url: 'https://acme.app.myaltimate.com/settings/credits' })
+  for (const form of ['HTTP 402 Payment Required', '402 Client Error: Payment Required', 'request failed with status code 402', 'HTTP/1.1 402 Payment Required']) expect(await creditsRefusal(none, [form], 'x')).not.toBeNull()
   expect(await creditsRefusal(none, ['API POST /dbt/v3/sql_lineage failed with status 500', 4, null], 'x')).toBeNull()
 })
