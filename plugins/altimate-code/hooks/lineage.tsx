@@ -709,6 +709,14 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   await update($, focusAtom, prev => (superseded() ? prev : ({ model: id!, root: owner, manifest, via, readMs, mtimeMs, stamp: began })))
   if (superseded()) return false
   await update($, messageAtom, prev => (superseded() ? prev : fromSql ? `No target/manifest.json: lineage from the SQL files' ref() and source()${graph!.partial ? ', the first 5000 files only' : ''}. Run \`dbt parse\` for columns and dashboards.` : null))
+  if (input.refresh) {
+    // The sibling list a walk cycles through was read before this refresh: read it again from the whole graph, and end the walk when its anchor or the model it landed on is gone.
+    await update($, walkAtom, prev => {
+      if (superseded() || !prev) return prev
+      const siblings = walkTargets(graph!, prev.anchor, prev.dir)
+      return siblings.some(sibling => sibling.id === prev.model) ? { ...prev, siblings } : null
+    })
+  }
   if (isNew) {
     if (latest?.model !== id) await update($, expandedAtom, prev => (superseded() ? prev : ({ up: false, down: false })))
     // A new model's canvas opens centred on it.

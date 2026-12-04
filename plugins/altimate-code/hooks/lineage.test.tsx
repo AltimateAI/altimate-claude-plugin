@@ -3427,3 +3427,15 @@ test('a refresh that leaves the side with few models drops its fold hint, as pre
   expect(await ui.find({ key: 'lineage-fold-down' })).toBeUndefined()
   await ui.unmount()
 })
+
+test('a refresh that removes a sibling a walk was cycling to drops it from the cycle', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, label, press, header } = await walkPane($, on, 'terminal', sqlFiles, 'stg_orders')
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to orders \(2\/2\)/)
+  delete sqlFiles['models/orders.sql']
+  await press('lineage-refresh')
+  expect(await header()).toMatch(/customers/)
+  expect(await ui.find({ key: 'lineage-down' })).toBeUndefined()
+  await ui.unmount()
+})
