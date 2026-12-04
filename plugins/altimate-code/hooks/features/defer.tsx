@@ -307,7 +307,7 @@ export function deferEnvName(known: string | null | undefined, stateDir: string 
   const given = clean(known)
   if (given) return given
   const folder = (stateDir ?? '').split(/[\\/]/).filter(Boolean).pop() ?? ''
-  const base = folder.replace(/[-_.]?state$/i, '')
+  const base = folder.replace(/-state$/i, '')
   return clean(base) ?? 'state'
 }
 
@@ -337,14 +337,13 @@ export function explainAdded(text: string, env: string): string {
   return text.replace(/--defer --state (?:'[^']*'|"[^"]*"|[^\s;]+)(?: --favor-state)?/g, flags => `${flags} (reads unbuilt models from ${env})`)
 }
 
-/** The environment name recorded in the state folder: the manifest's metadata (env, then target), else the target of the run that wrote run_results.json; null when neither says. */
+/** The environment name recorded in the state folder: the manifest's metadata (env, then target); null when it says none. */
 async function readStateEnv($: EngineInterface, dir: string): Promise<string | null> {
   const json = async (name: string) => JSON.parse((await $.fs.read(`${dir.replace(/[\\/]+$/, '')}/${name}`)) ?? 'null') as any
   const manifest = await json('manifest.json').catch(() => null)
   const meta = manifest?.metadata
   for (const one of [meta?.env, meta?.target, meta?.env?.target]) if (typeof one === 'string' && one.trim()) return one.trim()
-  const results = await json('run_results.json').catch(() => null)
-  return typeof results?.args?.target === 'string' && results.args.target.trim() ? results.args.target.trim() : null
+  return null
 }
 
 async function load($: EngineInterface, previous: DeferState | null): Promise<DeferState> {
