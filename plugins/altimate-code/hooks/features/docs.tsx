@@ -839,7 +839,7 @@ export function register(on: On, context: FeatureContext) {
     if (await appOnly($)) return {}
     const state = await read($, docsAtom)
     const text = state?.groups.length
-      ? 'Descriptions to copy are in the side pane.'
+      ? 'Opened the side pane with the descriptions to copy.'
       : copiedThisSession > 0
         ? `Nothing left to copy: Apply sent ${plural(copiedThisSession, 'downstream column')} to Claude this session. The pane shows each new description Claude writes, with the downstream columns that can take it.`
         : 'No column description has been written yet; the pane shows each one Claude writes, with the downstream columns that can take it.'

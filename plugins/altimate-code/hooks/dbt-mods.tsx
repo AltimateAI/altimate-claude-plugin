@@ -2449,7 +2449,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     if (!args) return quiet ? {} : { text: 'Query results are open. Run /dbt-show <model> or /dbt-show select … to query.' }
     const isSql = /\s/.test(args) || /^(select|with)\b/i.test(args)
     later($, () => runShow($, root, isSql ? null : args, isSql ? args : null, SHOW_LIMIT, asked))
-    return quiet ? {} : { text: `Running dbt show for ${isSql ? 'your query' : args}; the rows open in the Query results pane.` }
+    return quiet ? {} : { text: `Opened the Query results pane: dbt show is running for ${isSql ? 'your query' : args} and the rows appear there.` }
   })
 
   on('command.run', { command: DOCTOR_COMMAND }, async ($, e, next) => {
@@ -2467,7 +2467,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       const view = await runDoctor($, root, true)
       noteDoctor(root, view, asked)
     })
-    return (await appOnly($)) ? {} : { text: 'Checking the dbt environment, the warehouse connection included; the results are in the dbt doctor pane.' }
+    return (await appOnly($)) ? {} : { text: 'Opened the dbt doctor pane: it is checking the environment, the warehouse connection included.' }
   })
 
   on('ui.render', { component: 'Pane', requestId: RESULTS_PANE }, async ($, e) => {

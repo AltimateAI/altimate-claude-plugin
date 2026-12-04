@@ -1803,7 +1803,7 @@ test('/dbt-show runs dbt show for a model, and Re-run runs it again; an error sh
   const { clock, runs } = await start($, on)
   const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
-  expect(reply.text).toBe('Running dbt show for orders; the rows open in the Query results pane.')
+  expect(reply.text).toBe('Opened the Query results pane: dbt show is running for orders and the rows appear there.')
   expect(runs.filter(argv => argv[1] === 'show' && !argv.includes('--inline'))).toEqual([[DBT, 'show', '--select', 'orders', '--indirect-selection', 'empty', '--limit', '50', '--output', 'json', '--log-format', 'json']])
 
   const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
@@ -5451,8 +5451,8 @@ test('/dbt-show and /dbt-doctor keep their lines on the terminal', async ($, on)
   const show: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
   const doctor: any = await $.command.run({ command: 'dbt-doctor', args: '' })
   await clock.settle()
-  expect(show.text).toBe('Running dbt show for orders; the rows open in the Query results pane.')
-  expect(doctor.text).toContain('Checking the dbt environment')
+  expect(show.text).toBe('Opened the Query results pane: dbt show is running for orders and the rows appear there.')
+  expect(doctor.text).toContain('Opened the dbt doctor pane')
 })
 
 test('desktop: the doctor header says all checks passed or the problem count; the table is Check, Status, Detail, Action with the fix in the row', async ($, on) => {
@@ -5539,4 +5539,20 @@ test('the doctor has one button, Check environment again, and every press runs t
     expect(debugRuns()).toBe(before + 2)
     await pane.unmount()
   }
+})
+
+test('/dbt-doctor and /dbt-show open and focus their pane each time they run, and the reply says it is open instead of sending the person to look', async ($, on) => {
+  const { clock, opened } = await start($, on)
+  await $.command.run({ command: 'dbt-doctor', args: '' })
+  await $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  expect(opened.filter(one => one === 'altimate-doctor:focus')).toHaveLength(2)
+  const doctor: any = await $.command.run({ command: 'dbt-doctor', args: '' })
+  expect(doctor.text).toBe('Opened the dbt doctor pane: it is checking the environment, the warehouse connection included.')
+  expect(doctor.text).not.toMatch(/\bare in\b/)
+  await clock.settle()
+  const show: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  expect(opened.some(one => /^altimate-results:focus$/.test(one))).toBe(true)
+  expect(show.text).toMatch(/^Opened the Query results pane/)
 })
