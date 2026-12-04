@@ -271,3 +271,9 @@ test('wrapSql ends a trailing comment where its spaces end and moves a word up t
   expect(lines.slice(-3)).toEqual(['abcdefghij', 'from', 'table_name'])
   expect(wrapSql(`${' '.repeat(12)}abcdefgh,abcdefghijklmnop`, 1, 20).rows[0].text.trim()).toBe('abcdefgh,')
 })
+
+test('wrapSql moves a quoted string whole left of its indent, and a backtick name keeps its spaces', () => {
+  expect(wrapSql(`${' '.repeat(12)}'hello world' as x`, 1, 20).rows[0].text.trim()).toBe("'hello world'")
+  const ticks = wrapSql('select `hello     world` from t', 1, 20).rows.map((row, i) => (i > 1 ? row.text.slice(2) : row.text.trim()))
+  expect(ticks.join('')).toContain('hello     worl')
+})

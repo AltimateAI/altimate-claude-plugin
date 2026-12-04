@@ -278,6 +278,8 @@ const widthOf = (chars: readonly string[]) => chars.reduce((n, ch) => n + cells(
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const graphemes = (text: string): string[] => Array.from(segmenter.segment(text), part => part.segment)
 
+const isQuote = (ch: string) => ch === "'" || ch === '"' || ch === '`'
+
 /** The quote a run of characters leaves open, starting from the quote already open. The last `commentLen` characters are a `--` comment and open or close nothing. */
 function scanQuote(chars: readonly string[], open: string, commentLen = 0): string {
   let q = open
@@ -285,7 +287,7 @@ function scanQuote(chars: readonly string[], open: string, commentLen = 0): stri
     const ch = chars[i]
     if (q) {
       if (ch === q) q = ''
-    } else if (ch === "'" || ch === '"') q = ch
+    } else if (isQuote(ch)) q = ch
   }
   return q
 }
@@ -297,7 +299,7 @@ function commentSuffix(chars: readonly string[], open: string): number {
     const ch = chars[i]
     if (q) {
       if (ch === q) q = ''
-    } else if (ch === "'" || ch === '"') q = ch
+    } else if (isQuote(ch)) q = ch
     else if (ch === '-' && chars[i + 1] === '-') return chars.length - i
   }
   return 0
@@ -355,7 +357,7 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
         if (i === end && ch !== ' ') break
         if (q && !inComment) {
           if (ch === q) q = ''
-        } else if (!q && !inComment && (ch === "'" || ch === '"')) q = ch
+        } else if (!q && !inComment && isQuote(ch)) q = ch
         else if (!q && i + 1 < rest.length && /[ ,(=<>+\-*/|]/.test(ch) && rest.slice(0, i + 1).join('').trim() !== '' && !(ch === ' ' && rest[i + 1] === ' ')) {
           cut = i + 1
           cutQuote = q
@@ -372,9 +374,15 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
         while (rest[lead] === ' ') lead++
         // The word runs to the next place a row may end: a space, comma, parenthesis or operator.
         let token = lead
-        while (token < rest.length) {
-          const ch = rest[token++]
-          if (/[ ,(=<>+\-*/|]/.test(ch)) break
+        if (token < rest.length && isQuote(rest[token])) {
+          // A quoted string is one word, up to its closing quote.
+          const open = rest[token++]
+          while (token < rest.length && rest[token++] !== open);
+        } else {
+          while (token < rest.length) {
+            const ch = rest[token++]
+            if (/[ ,(=<>+\-*/|]/.test(ch)) break
+          }
         }
         const tokenWidth = widthOf(rest.slice(lead, token)) - (rest[token - 1] === ' ' ? 1 : 0)
         if (!quote && lead > 0 && tokenWidth <= width && lead + tokenWidth > width) {
