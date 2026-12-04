@@ -255,6 +255,7 @@ test('the flags a command got are explained, defer by what it reads from', () =>
   expect(explainAdded('--defer --state prod-state; --target prod', 'prod')).toBe('--defer --state prod-state (reads unbuilt models from prod); --target prod')
   expect(explainAdded('--target prod', 'prod')).toBe('--target prod')
   expect(DEFER_ON_NOTICE('prod')).toBe("Defer is on: models you haven't built in dev are read from prod. /defer off to stop.")
+  expect(DEFER_ON_NOTICE('prod', 'staging')).toBe("Defer is on: models you haven't built in staging are read from prod. /defer off to stop.")
 })
 
 const ROOT = '/repo'

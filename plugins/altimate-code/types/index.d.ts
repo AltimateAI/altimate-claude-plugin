@@ -442,6 +442,8 @@ export interface DeferState {
   mode: 'local' | 'remote' | 'none'
   /** The directory passed as `--state`; null when there is none to use. */
   stateDir: string | null
+  /** The environment the state was built from ("prod"), as its manifest says; null when it does not, and the folder's name stands in. */
+  stateEnv?: string | null
   /** Why defer is configured but cannot be applied. */
   reason: string | null
   /** /defer on or off for this session; null follows the project's setting. */

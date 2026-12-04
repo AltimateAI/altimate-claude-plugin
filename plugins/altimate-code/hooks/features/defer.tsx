@@ -330,7 +330,7 @@ export function statusText(state: DeferState | null): string | null {
 }
 
 /** The line shown once, the first time defer is on in a session. */
-export const DEFER_ON_NOTICE = (env: string) => `Defer is on: models you haven't built in dev are read from ${env}. /defer off to stop.`
+export const DEFER_ON_NOTICE = (env: string, target = 'dev') => `Defer is on: models you haven't built in ${target} are read from ${env}. /defer off to stop.`
 
 /** What a dbt command's added flags do: "--defer --state prod-state (reads unbuilt models from prod)". */
 export function explainAdded(text: string, env: string): string {
@@ -413,7 +413,7 @@ async function publish($: EngineInterface, state: DeferState) {
   await setStatusPart($, 'defer', statusText(state)).catch(() => {})
   if (!announced && (state.override ?? state.enabled) && state.stateDir) {
     announced = true
-    await Promise.resolve($.ui.toast(DEFER_ON_NOTICE(envOf(state)), { timeoutMs: 10000 })).catch(() => {})
+    await Promise.resolve($.ui.toast(DEFER_ON_NOTICE(envOf(state), targetOf(state).name ?? undefined), { timeoutMs: 10000 })).catch(() => {})
   }
 }
 
