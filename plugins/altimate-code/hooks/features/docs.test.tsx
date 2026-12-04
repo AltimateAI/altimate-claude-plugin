@@ -241,6 +241,10 @@ type Options = {
   after?: string
   /** The schema file read as it is, every time (for /propagate on any column). */
   schemaText?: string
+  /** The folders dbt reads models from list their schema file (the manifest does not name it). */
+  listed?: boolean
+  /** The first impact trace waits for this. */
+  holdReach?: Promise<void>
   /** A model file written after the project's manifest: dbt has not run since the edit. */
   editNewer?: boolean
   /** The edit's check (the dbt helpers): what its dbt show previews, the manifest it writes, and the coverage read from that manifest. */
@@ -326,10 +330,17 @@ async function start($: any, on: any, options: Options = {}) {
     if (e.path === DOWNSTREAM) return { value: downstreamReads++ % 3 === 0 ? DOWNSTREAM_BEFORE : (options.downstream ?? DOWNSTREAM_AFTER) }
     return { value: 'select 1' }
   })
+  on('fs.list', (_: unknown, e: { path: string }) => ({ value: options.listed && e.path === `${ROOT}/models` ? [{ name: 'staging', kind: 'dir' }] : options.listed && e.path === `${ROOT}/models/staging` ? [{ name: 'schema.yml', kind: 'file' }] : [] }))
   on('tool.list', () => ({ value: [] }))
   on('mcp.connect', () => ({ value: { isConnected: true, server: 'plugin:altimate-code:altimate-code' } }))
-  on('mcp.call', (_: unknown, e: { tool: string; args?: Record<string, any> }) => {
+  let held = options.holdReach
+  on('mcp.call', async (_: unknown, e: { tool: string; args?: Record<string, any> }) => {
     calls.push(`mcp:${e.tool}${e.args?.column ? `:${e.args.column}` : ''}`)
+    if (e.tool === 'impact_analysis' && held) {
+      const wait = held
+      held = undefined
+      await wait
+    }
     if (e.tool === 'impact_analysis') return { value: { content: [{ type: 'text', text: JSON.stringify({ ...(options.reach ?? REACH), report: 'Impact' }) }], isError: false } }
     return { value: { content: [], isError: true } }
   })
@@ -353,6 +364,11 @@ async function start($: any, on: any, options: Options = {}) {
     // The project health check asks for its own tool at session start: not a call this feature makes.
     if (tool === 'dbt_health') return { value: nothingToReport(e.argv)! }
     calls.push(`cli:${tool}`)
+    if (tool === 'impact_analysis' && held) {
+      const wait = held
+      held = undefined
+      return wait.then(() => ({ value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: options.reach ?? REACH }), stderr: '' } }))
+    }
     toolArgs.push(String(e.argv[5]))
     if (tool === 'dbt_docs_coverage') {
       if (options.coverageError) return { value: { exitCode: 1, stdout: JSON.stringify({ status: 'error', output: options.coverageError, metadata: { success: false } }), stderr: '' } }
@@ -1142,4 +1158,29 @@ test('/propagate on a column every downstream column already matches says so, wi
   await start($, on, { schemaText: ON_DEMAND, docs: DOCS, manifest: NODES('The key of a customer.', 'The key of a customer.') })
   const out: any = await propagate($, 'stg_orders.customer_id')
   expect(out.text).toContain('Nothing to copy: fct_orders.customer_id, dim_customers.id already use the same description (doc customer_key).')
+})
+
+test('/propagate reads a description added to a schema file after the last compile, found in the model folders', async ($, on) => {
+  const manifest = { ...NODES('', ''), 'model.shop.stg_orders': node('stg_orders', { customer_id: '' }) }
+  const { clock } = await start($, on, { schemaText: ON_DEMAND, listed: true, docs: DOCS, manifest })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  await clock.settle()
+  expect(out.text).toContain('stg_orders.customer_id: "The key of a customer." (doc customer_key)')
+  expect(out.text).toContain('- fct_orders.customer_id: no description, can take it')
+})
+
+test('an older /propagate request that finishes after a newer one does not publish its offer', async ($, on) => {
+  let release: () => void = () => undefined
+  const holdReach = new Promise<void>(resolve => { release = resolve })
+  const { clock } = await start($, on, { schemaText: ON_DEMAND, docs: DOCS, manifest: NODES('', 'Something else.'), holdReach })
+  const older = propagate($, 'stg_orders.customer_id')
+  await clock.settle()
+  const newer: any = await propagate($, 'stg_orders.status')
+  expect(newer.text).toContain('has no description to copy')
+  release()
+  const out: any = await older
+  expect(out.text).toContain('A newer /propagate request replaced this one.')
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Button', text: /fct_orders\.customer_id/ })).toBeUndefined()
+  await pane.unmount()
 })

@@ -58,6 +58,8 @@ let conversation = 0
 const latestEdit = new Map<string, number>()
 const MAX_EDITS_KEPT = 50
 let editSeq = 0
+// The latest /propagate request: an older one that finishes later must not publish or withdraw anything.
+let propagateSeq = 0
 // An Apply whose request is still being sent; a second press is ignored.
 let applying = false
 /** Whether this feature has put a part in the status line, so a session start clears it only then. */
@@ -341,6 +343,26 @@ async function loadManifest($: EngineInterface, path: string): Promise<LoadedMan
   } catch {
     return null
   }
+}
+
+/** The schema file in the model folders that describes the column, for a model whose manifest has no patch_path or an out-of-date one. */
+async function schemaFileWith($: EngineInterface, project: Project, model: string, column: string): Promise<{ path: string; text: string } | null> {
+  const queue = project.models.map(folder => `${project.root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
+  let budget = 300
+  while (queue.length > 0 && budget > 0) {
+    const dir = queue.shift()!
+    for (const entry of await $.fs.list(dir).catch(() => [])) {
+      if (--budget < 0) break
+      const path = `${dir}/${entry.name}`
+      if (entry.kind === 'dir') {
+        if (!/^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(entry.name)) queue.push(path)
+      } else if (/\.ya?ml$/i.test(entry.name)) {
+        const text = await $.fs.read(path).catch(() => null)
+        if (text && describedColumns(String(text)).some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: String(text) }
+      }
+    }
+  }
+  return null
 }
 
 /** The text of the doc blocks the project's .md files define, by name (read only when the manifest does not have the block). */
@@ -1063,9 +1085,12 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   if (!seen) return missing
   const { project, manifest } = seen
+  const mine = ++propagateSeq
+  const current = () => mine === propagateSeq
   // An offer from before is withdrawn when this run finds nothing left to copy.
   const dropGroup = (m: string, c: string, manifestPath: string) =>
     update($, docsAtom, prev => {
+      if (!current()) return prev
       const state = prev ?? empty()
       const key = groupKey(manifestPath, m, c)
       const groups = state.groups.filter(g => groupKey(g.manifest, g.model, g.column) !== key)
@@ -1078,9 +1103,18 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     return `No model ${model}${near ? `; did you mean ${near}.${column}?` : `: the project has ${models.length} models, e.g. ${models.slice(0, 4).map(one => one.name).join(', ')}.`}`
   }
   const ownName = node.name!
-  const patch = node.patch_path ? `${project.root}/${node.patch_path.replace(/^[^:]*:\/\//, '')}` : null
-  const yamlText = patch ? await $.fs.read(patch).catch(() => null) : null
-  const written = yamlText ? describedColumns(yamlText).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
+  let patch = node.patch_path ? `${project.root}/${node.patch_path.replace(/^[^:]*:\/\//, '')}` : null
+  let yamlText = patch ? await $.fs.read(patch).catch(() => null) : null
+  let written = yamlText ? describedColumns(yamlText).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
+  if (!written) {
+    // A description added to a schema file after the last compile: the manifest does not know the file yet.
+    const found = await schemaFileWith($, project, ownName, column)
+    if (found) {
+      patch = found.path
+      yamlText = found.text
+      written = describedColumns(found.text).find(one => sameName(one.model, ownName) && sameName(one.column, column))
+    }
+  }
   const known = columnOf(node, column)
   const word = new RegExp(`(?<![\\w])${column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'i')
   const code = node.raw_code ?? node.raw_sql ?? ''
@@ -1099,8 +1133,10 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   const wanted = await resolveDescription($, project, manifest, raw)
   const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: node.unique_id ?? (await modelRef($, project, ownName)), column: column2, change_type: 'modify' }, { until: (await $.clock.now()) + 20_000, cliOnly: true }).catch(() => null)
+  const stale = `A newer /propagate request replaced this one.`
   const label = `${ownName}.${column2}`
   const head = `${label}: "${clip(wanted.text)}"${docNote(wanted.docs)}`
+  if (!current()) return `${head}\n${stale}`
   if (!result || !result.ok || !result.metadata) {
     const credits = await creditsRefusal($, [result?.text, result?.metadata?.error], "the downstream columns can't be traced")
     return `${head}\n${credits ? credits.message : 'The downstream columns could not be traced: altimate-code gave no answer.'}`
@@ -1110,6 +1146,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const found = candidatesFrom(result.metadata)
   const all = [...found.candidates, ...nameMatches(result.metadata, manifest, column2, found.candidates)]
   const sorted = await sortByDescription($, project, manifest, wanted.text, all)
+  if (!current()) return `${head}\n${stale}`
   const todo = sorted.todo.slice(0, MAX_CANDIDATES)
   const rows = [
     ...sorted.todo.map(one => `- ${one.model}.${one.column}: no description, ${one.lens === UNSURE ? 'may take it (not confirmed by the lineage)' : 'can take it'}`),
@@ -1131,7 +1168,9 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   note = null
   shownText.set(`${project.manifest}|${raw}`, clip(wanted.text + docNote(wanted.docs), MAX_SHOWN))
   const group: DocsGroup = { model: ownName, column: column2, description: raw, manifest: project.manifest, file: patch ? tidy(patch) : tidy(`${project.root}/${node.original_file_path ?? ''}`), candidates: todo }
+  if (!current()) return `${head}\n${stale}`
   await update($, docsAtom, prev => {
+    if (!current()) return prev
     const state = prev ?? empty()
     const same = (g: DocsGroup) => groupKey(g.manifest, g.model, g.column) === groupKey(group.manifest, group.model, group.column)
     const groups = [...state.groups.filter(g => !same(g)), group].slice(-MAX_GROUPS)
