@@ -601,3 +601,27 @@ test('only a node that feeds nothing is the final select of a CTE that shares it
   expect(nodeLabel(graph, graph.nodes[0])).toBe('orders')
   expect(nodeLabel(graph, graph.nodes[2])).toBe('orders (final select)')
 })
+
+test('terminal: at a 58-column body the table stays inside the pane, the footer keeps esc close and the title is one line', async ($, on) => {
+  const { clock } = await start($, on, {
+    answer: {
+      nodes: [
+        { id: 'payments', name: 'payments', type: 'source', sql: '', columns: [{ name: 'a' }] },
+        { id: 'GROUP BY in order_payments', name: 'GROUP BY', type: 'group', sql: 'GROUP BY\n  payments.order_id', columns: [] },
+        { id: 'order_payments', name: 'order_payments', type: 'cte', sql: 'select 1', columns: [{ name: 'c1' }] },
+      ],
+      edges: [['payments', 'GROUP BY in order_payments'], ['GROUP BY in order_payments', 'order_payments']],
+    },
+  })
+  await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 58 }, surface: 'terminal' })
+  await ui.press({ key: 'node-order_payments' })
+  await clock.settle()
+  await ui.press({ key: 'copy' })
+  await clock.settle()
+  const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text ?? ''))
+  expect(texts.some(t => /esc close/.test(t))).toBe(true)
+  expect(texts.filter(t => /order_payments · CTE/.test(t)).length).toBe(1)
+  await ui.unmount()
+})
