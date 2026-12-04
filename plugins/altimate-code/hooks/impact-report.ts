@@ -328,7 +328,7 @@ const ADDED_NOTE = 'new column · not used downstream yet'
 
 /** The output columns of a model's SQL, when they can be counted from its one select; null with a CTE or subquery, whose inner selects would be counted too. */
 export function outputColumnCount(sql: string): number | null {
-  if (/\bwith\b|\(\s*select\b/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
+  if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
   // A star is a run of columns the names do not count.
   if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\*/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
   const count = selectItems(sql).size

@@ -1473,3 +1473,11 @@ test('SELECT ALL * has no column count either', async ($, on) => {
   })
   expect(logs).toContain('◆ New model all_star · nothing downstream yet')
 })
+
+test('a union has no column count', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/unioned.sql`, content: 'select a from {{ ref("int_orders") }} union all select b from {{ ref("int_orders") }}\n' })
+  })
+  expect(logs).toContain('◆ New model unioned · nothing downstream yet')
+})

@@ -440,14 +440,14 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   if (runs.length === 0) return
   // Only a command that asks for this model (or the whole project) says anything about it.
   const names = (one: (typeof runs)[number]) => one.select.some(sel => sel.split(/[\s,]+/).some(part => part.replace(/^\+\d*|\+\d*$/g, '').replace(/^.*[\\/]/, '').replace(/\.sql$/, '') === view.name))
-  if (!runs.every(one => one.dynamic || one.select.length === 0 || names(one)) || runs.some(one => one.dynamic)) return
+  const asks = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one))
   const raw = (result as { result?: { stdout?: unknown; stderr?: unknown } }).result
   const output = typeof raw?.stdout === 'string' ? `${raw.stdout}\n${typeof raw.stderr === 'string' ? raw.stderr : ''}` : String((result as { text?: unknown }).text ?? '')
   const verdict = dbtVerdict(output, parseDbtCommand(e.command).map(one => one.subcommand ?? ''))
   const failed = verdict.failed || (!(verdict.mapped && verdict.passed) && !!result.isError)
   // A command that leaves models out can fail the model, but its success proves nothing about it.
-  if (!failed && excluded) return
-  // A failure of a whole-project command is this model's only when the output names it.
+  if (!failed && (excluded || !asks)) return
+  // A failure of a command that does not select the model is its own only when an error line of the output names it.
   if (failed && !runs.some(one => names(one)) && !failsModel(output, view.name)) return
   if (failed) {
     await update($, stateAtom, prev => (prev ? { ...prev, phase: 'failed', error: errorLine(output) } : prev))

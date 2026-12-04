@@ -678,3 +678,22 @@ test('a whole-project build that fails in another model leaves Created as it is;
   expect(await failed.find({ key: 'to-model-explain' })).toBeDefined()
   await failed.unmount()
 })
+
+test('a build that selects other models, or the model with a graph operator, shows its failure when an error line names the model, and its success is not taken for the model', async ($, on) => {
+  const state = { out: { stdout: COMPILED } as { stdout: string; isError?: boolean } }
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build --select customers' })
+  await clock.settle()
+  const early = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await early.find({ type: 'Text', text: /✓ Created/ })).toBeUndefined()
+  await early.unmount()
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  Object.assign(state.out, { stdout: FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build --select raw_orders+' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'to-model-explain' })).toBeDefined()
+  await ui.unmount()
+})
