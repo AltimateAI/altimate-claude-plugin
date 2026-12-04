@@ -146,3 +146,8 @@ test('cteSpan: a quoted name is case-sensitive; a narrow pane never gets a row w
 test('cteSpan: names that differ only by a parenthesis are different CTEs', () => {
   expect(cteSpan('with "a_b_" as (select 1), "a(b)" as (select 2) select 1', 'a(b)')?.text).toBe('"a(b)" as (select 2)')
 })
+
+test('cteSpan: a capture block with a filter and a dollar-quoted string are masked', () => {
+  expect(cteSpan('{% set x | trim %}with orders as (select 0){% endset %}\nwith orders as (select 1)', 'orders')?.text).toBe('orders as (select 1)')
+  expect(cteSpan('with orders as (select $$)$$ as marker) select 1', 'orders')?.text).toBe('orders as (select $$)$$ as marker)')
+})
