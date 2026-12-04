@@ -336,7 +336,8 @@ async function start($: any, on: any, options: Options = {}) {
   })
   // The plugin's own /altimate-code:altimate, as Claude Code runs a plugin's command.
   on('command.run', (_: unknown, e: { command: string; args: string }) => {
-    prompts.push(`/${e.command} ${e.args}`)
+    // Only that command runs here; the engine's run of a command the plugin serves answers nothing.
+    if (e.command === 'altimate-code:altimate') prompts.push(`/${e.command} ${e.args}`)
     return { text: '' }
   })
   on('store.get', (_: unknown, e: { key: string }) => {
