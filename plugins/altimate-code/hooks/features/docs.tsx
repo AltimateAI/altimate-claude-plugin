@@ -54,6 +54,7 @@ let copiedThisSession = 0
 let conversation = 0
 // The latest edit of each schema file: a trace that goes on in the background belongs to one edit, and a later edit replaces it.
 const latestEdit = new Map<string, number>()
+const MAX_EDITS_KEPT = 50
 let editSeq = 0
 // An Apply whose request is still being sent; a second press is ignored.
 let applying = false
@@ -423,8 +424,6 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   const mine = ++editSeq
   const heldIn = conversation
   const fileKey = tidy(file.path)
-  // Only a file with a background trace pending is kept: this edit replaces that trace.
-  if (latestEdit.has(fileKey)) latestEdit.set(fileKey, mine)
   const project = await projectOf($, file.path)
   if (!project) return []
   const after = await $.fs.read(file.path).catch(() => null)
@@ -444,6 +443,13 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     return asked !== one.description
   })
   const changed = all.slice(0, MAX_COLUMNS)
+  // This edit replaces any background trace of an earlier edit of the same columns; the newest few are kept.
+  const editKey = (one: { model: string; column: string }) => `${fileKey}|${one.model}.${one.column}`
+  for (const one of changed) {
+    latestEdit.delete(editKey(one))
+    latestEdit.set(editKey(one), mine)
+    if (latestEdit.size > MAX_EDITS_KEPT) latestEdit.delete(latestEdit.keys().next().value!)
+  }
   const replaced = new Set(all.map(one => groupKey(project.manifest, one.model, one.column)))
   // What was offered from this file for a description that has changed or gone no longer holds.
   await update($, docsAtom, prev => {
@@ -496,7 +502,7 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     }
     return { groups, lines }
   }
-  const current = () => heldIn === conversation && latestEdit.get(fileKey) === mine
+  const stillMine = (list: typeof changed) => heldIn === conversation && list.every(one => latestEdit.get(editKey(one)) === mine)
   const publish = async (groups: DocsGroup[], fresh: () => boolean = () => true) => {
     if (!groups.length) return
     await update($, docsAtom, prev => {
@@ -519,17 +525,15 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   // A trace that did not answer inside the edit's round (a cold start takes a few seconds) goes on in the background:
   // the offer appears in the band and the pane when it lands.
   const late = traced.filter(one => one.result === null).map(one => one.one)
-  if (!late.length && latestEdit.get(fileKey) === mine) latestEdit.delete(fileKey)
   if (late.length) {
-    latestEdit.set(fileKey, mine)
     later($, async () => {
       const answers = await trace(late, (await $.clock.now()) + LATE_MS)
       // A /clear or a later edit of the file since: this answer is about what is no longer there.
-      if (!current()) return
+      const own = () => stillMine(late)
+      if (!own()) return
       const done = await build(answers)
-      if (!current()) return
-      await publish(done.groups, current)
-      if (current()) latestEdit.delete(fileKey)
+      if (!own()) return
+      await publish(done.groups, own)
     })
   }
   if (all.length > changed.length) lines.push(`◆ docs · ${plural(all.length - changed.length, 'more description')} written; only the first ${MAX_COLUMNS} were traced for downstream columns`)
