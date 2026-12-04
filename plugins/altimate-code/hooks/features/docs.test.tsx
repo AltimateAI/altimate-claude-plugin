@@ -978,3 +978,12 @@ test('a trace that is still running when the conversation is cleared does not of
   expect(await band.find({ type: 'Text', text: /can take this description/ })).toBeUndefined()
   await band.unmount()
 })
+
+test('a second description written while an offer is pending is traced and offered too', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const again: any = await $.tool.call(EDIT)
+  await clock.settle()
+  expect(again.context).toContain('◆ docs · "customer_id": 2 downstream columns can take this description · /propagate ("fct_orders.customer_id", "dim_customers.id")')
+})

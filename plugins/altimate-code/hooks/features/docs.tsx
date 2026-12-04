@@ -458,6 +458,7 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       if (latestEdit.size > MAX_EDITS_KEPT) latestEdit.delete(latestEdit.keys().next().value!)
     }
   }
+  const replaced = new Set(all.map(one => groupKey(project.manifest, one.model, one.column)))
   // What was offered from this file for a description that has changed or gone no longer holds.
   await update($, docsAtom, prev => {
     if (!prev) return prev
