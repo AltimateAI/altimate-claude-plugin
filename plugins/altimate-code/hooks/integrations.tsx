@@ -683,6 +683,7 @@ export const register: Register = (on, options) => {
       if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
         await saveDismissed($, {})
         await update($, isBandHidden, () => false)
+        if (!(await read($, status))) return { text: 'Still looking for integrations on this machine: the offers will show when it finishes.' }
         const offered = await foundOffers($)
         return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')}` }
       }
