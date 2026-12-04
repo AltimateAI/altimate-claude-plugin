@@ -274,10 +274,15 @@ const INSTANCE_NAME = /^[A-Za-z0-9][A-Za-z0-9-]*$/
 
 /** The instance name in the CLI's own config; its API key and URL are never read out. */
 async function instanceName($: EngineInterface): Promise<string | null> {
-  const home = (await $.env.get('HOME').catch(() => undefined))?.replace(/\/+$/, '')
-  if (!home) return null
-  const config = await $.fs.read(`${home}/.altimate/altimate.json`).catch(() => null)
-  const name = config === null ? null : parseJson<{ altimateInstanceName?: unknown }>(String(config))?.altimateInstanceName
+  const [home, profile] = await Promise.all([$.env.get('HOME').catch(() => undefined), $.env.get('USERPROFILE').catch(() => undefined)])
+  const dir = (home || profile)?.replace(/[\\/]+$/, '')
+  if (!dir) return null
+  const config = await $.fs.read(`${dir}/.altimate/altimate.json`).catch(() => null)
+  const raw = config === null ? null : parseJson<{ altimateInstanceName?: unknown }>(String(config))?.altimateInstanceName
+  if (typeof raw !== 'string') return null
+  // The CLI reads ${env:NAME} in its config fields.
+  const reference = /^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(raw.trim())
+  const name = reference ? await $.env.get(reference[1]!).catch(() => undefined) : raw
   return typeof name === 'string' && INSTANCE_NAME.test(name) ? name : null
 }
 

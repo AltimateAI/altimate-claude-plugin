@@ -138,3 +138,15 @@ test('openPage starts the platform\'s opener: open, xdg-open, cmd start on Windo
   expect(ran.map(argv => argv[0])).toEqual(['open', 'xdg-open', 'cmd', 'cmd.exe'])
   expect(ran.every(argv => argv.at(-1) === 'https://a.example/settings/credits')).toBe(true)
 })
+
+test('the credits page comes from the CLI config\'s instance, found through HOME or USERPROFILE and through an ${env:NAME} reference', async () => {
+  const files = (name: string): Record<string, string> => ({ '/Users/me/.altimate/altimate.json': JSON.stringify({ altimateInstanceName: name }), 'C:\\Users\\me/.altimate/altimate.json': JSON.stringify({ altimateInstanceName: name }) })
+  const standIn = (env: Record<string, string>, name: string): any => ({ env: { get: async (key: string) => env[key] }, fs: { read: async (path: string) => { const text = files(name)[path]; if (text === undefined) throw new Error('none'); return text } } })
+  const page = (instance: string) => `https://${instance}.app.myaltimate.com/settings/credits`
+  const refused = 'failed with status 402'
+  expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, 'acme'), [refused], 'x'))?.url).toBe(page('acme'))
+  expect((await creditsRefusal(standIn({ USERPROFILE: 'C:\\Users\\me' }, 'acme'), [refused], 'x'))?.url).toBe(page('acme'))
+  expect((await creditsRefusal(standIn({ HOME: '/Users/me', WORKSPACE: 'blue' }, '${env:WORKSPACE}'), [refused], 'x'))?.url).toBe(page('blue'))
+  expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, '${env:WORKSPACE}'), [refused], 'x'))?.url).toBeNull()
+  expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, 'evil.com/x'), [refused], 'x'))?.url).toBeNull()
+})
