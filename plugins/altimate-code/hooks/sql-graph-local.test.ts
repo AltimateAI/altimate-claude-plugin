@@ -217,3 +217,10 @@ test('a derived table before a comma, a subquery beside another, and is distinct
   expect(list('select 1 from c where exists(select x from a) and exists(select y, z from b where true)')).toEqual(['c', 'a', 'b'])
   expect(analyse('select a is distinct from b as differs, c from t').items!.map(item => item.name)).toEqual(['differs', 'c'])
 })
+
+test('a nested WITH name is a block only after its own definition; distinct on and lateral are read as written', async () => {
+  expect(analyse('select * from (with orders as (select * from orders) select * from orders) s').reads.map(read => read.parts.join('.'))).toEqual(['orders'])
+  const sels = async (sql: string) => (await buildGraph(sql, 'm', undefined, catalog))!.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)
+  expect(await sels('with s as (select 1 as id, 2 as val) select distinct on (id) * from s')).toEqual(['id', 'val'])
+  expect(await sels('with a as (select 1 as id) select * from a cross join lateral (select 2 as val) s')).toEqual([])
+})

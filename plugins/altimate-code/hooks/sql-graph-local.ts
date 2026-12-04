@@ -88,7 +88,7 @@ function enclosingFunction(bare: string, index: number): string {
   return ''
 }
 
-export type Parsed = { ctes: { name: string; body: string; names?: string[] }[]; final: string }
+export type Parsed = { ctes: { name: string; body: string; names?: string[]; end?: number }[]; final: string }
 
 /** The statement as its WITH blocks and its final select; null when the WITH clause cannot be read to its end. */
 export function parseStatement(sql: string): Parsed | null {
@@ -109,7 +109,7 @@ export function parseStatement(sql: string): Parsed | null {
     }
     if (depth > 0) return null
     const names = m[2] === undefined ? undefined : m[2].split(',').map(one => unquote(one.trim()))
-    ctes.push({ name: unquote(m[1]!), body: sql.slice(at + m[0].length, i - 1).trim(), ...(names ? { names } : {}) })
+    ctes.push({ name: unquote(m[1]!), body: sql.slice(at + m[0].length, i - 1).trim(), end: i, ...(names ? { names } : {}) })
     at = i
     const comma = /^\s*,/.exec(bare.slice(at))
     if (!comma) break
@@ -157,9 +157,10 @@ export function analyse(source: string): Analysis {
   const depth = depths(bare)
   const reads: Read[] = []
   // The names a WITH inside the block defines, each with the span of the parenthesis it is in.
-  const nested: { names: Set<string>; start: number; end: number }[] = []
+  const nested: { names: Map<string, number>; start: number; end: number }[] = []
   for (const m of bare.matchAll(/\bwith\b/gi)) {
-    const names = new Set((parseStatement(sql.slice(m.index!))?.ctes ?? []).map(cte => cte.name.toLowerCase()))
+    // A name is a block's from the end of its own definition, not inside it.
+    const names = new Map((parseStatement(sql.slice(m.index!))?.ctes ?? []).map(cte => [cte.name.toLowerCase(), m.index! + (cte.end ?? 0)] as const))
     if (names.size > 0) nested.push({ names, start: m.index!, end: clauseEndOfParen(depth, m.index!) })
   }
   // `from a, (select ...) s, b c`: every comma of the FROM clause, at its own level, starts another relation of the same block.
@@ -194,7 +195,7 @@ export function analyse(source: string): Analysis {
   reads.sort((x, y) => x.at - y.at)
   const set = topLevel(bare, depth, /\b(?:union|intersect|except)\b/i)
   // A WITH inside the block has names of its own: the block's columns are not followed, and those names are not tables.
-  const derived = topLevel(bare, depth, /\b(?:from|join)\s*\(/i) !== null || nested.length > 0
+  const derived = topLevel(bare, depth, /\b(?:from|join|lateral)\s*\(|,\s*\(\s*(?:select|with)\b/i) !== null || nested.length > 0
   const group = topLevel(bare, depth, /\bgroup\s+by\b/i)
   let groupText: string | null = null
   if (group) {
@@ -202,7 +203,7 @@ export function analyse(source: string): Analysis {
     groupText = flat(sql.slice(group.index, stop ? stop.index : sql.length).replace(/;\s*$/, ''))
   }
   // The select list: after the first top-level `select` (and its `distinct`), up to the top-level `from`, else the statement's end.
-  const select = topLevel(bare, depth, /\bselect\b(?:\s+(?:distinct(?:\s+on\s*\([^)]*\))?|all)\b)?/i)
+  const select = topLevel(bare, depth, /\bselect\b(?:\s+(?:distinct\s+on\s*\([^)]*\)|distinct\b|all\b))?/i)
   let items: Item[] | null = null
   if (select) {
     const start = select.index + select.length
@@ -222,7 +223,7 @@ export function analyse(source: string): Analysis {
   }
   // `union by name` matches columns by name, not by place: the first select does not say what the result has.
   if (/\b(?:union|intersect|except)\s+(?:all\s+|distinct\s+)?by\s+name\b/i.test(bare)) items = null
-  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.some(scope => read.at >= scope.start && read.at < scope.end && scope.names.has(read.parts[0]!.toLowerCase())))), group: groupText, items, derived, sets: set !== null }
+  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.some(scope => read.at >= (scope.names.get(read.parts[0]!.toLowerCase()) ?? Infinity) && read.at < scope.end))), group: groupText, items, derived, sets: set !== null }
 }
 
 /** A table written in the SQL, for the pane: the manifest's name for it, else as written. */
