@@ -3465,7 +3465,7 @@ test('a refresh after the model a walk began on is gone leaves no way back', asy
   await ui.unmount()
 })
 
-test('a back to a model that is gone ends the walk and keeps the pane on the model it shows', async ($, on) => {
+test('a back ends the walk, and the pane lands on the origin the graph shown still has', async ($, on) => {
   const sqlFiles: Record<string, string> = { ...WALK_FILES }
   const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
   await press('lineage-up')
