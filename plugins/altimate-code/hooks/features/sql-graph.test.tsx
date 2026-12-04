@@ -53,6 +53,7 @@ async function start($: any, on: any, options: Options = {}) {
     return { value: e.path === `${ROOT}/dbt_project.yml` ? (options.yml ?? "name: 'shop'\n") : (options.sql ?? 'select 1') }
   })
   const copied: string[] = []
+  const opened: string[][] = []
   const asked: string[] = []
   on('ui.copy', (_: unknown, e: { text: string }) => (copied.push(e.text), { value: { isCopied: true } }))
   on('prompt.submit', (_: unknown, e: { text: string }) => (asked.push(e.text), { text: e.text } as any))
@@ -60,6 +61,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('tool.list', () => ({ value: [] }))
   on('mcp.connect', () => ({ value: { isConnected: false, reason: 'not_connected', message: 'off' } }))
   on('process.run', async (_: unknown, e: { argv: readonly string[] }) => {
+    if (e.argv.some(one => /^https:/.test(one))) return (opened.push([...e.argv]), { value: { exitCode: 0, stdout: '', stderr: '' } })
     const inert = nothingToReport(e.argv)
     if (inert) return { value: inert }
     const [, command] = e.argv
@@ -83,7 +85,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('tool.call', () => ({ result: { ok: true } }))
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await clock.settle()
-  return { clock, cli, reads, copied, asked }
+  return { clock, cli, reads, copied, asked, opened }
 }
 
 const nodeKeys = (buttons: readonly any[]) => buttons.map(row => row.key).filter(key => String(key).startsWith('node-'))
@@ -631,7 +633,7 @@ const REFUSED = 'API POST /dbt/v3/sql_lineage failed with status 402'
 const DETAIL = ' {"detail":"Your current subscription limit of 0 is reached. Your subscription of 0 will renew automatically on 12 Dec. 2026. If needed, please upgrade your subscription in the [SaaS UI](https://altimatehk.app.myaltimate.com/settings/credits)."}'
 
 test('terminal: a refusal for credits is a plain message with the credits page and Retry, never the API line or a status', async ($, on) => {
-  const { clock, cli } = await start($, on, { fail: REFUSED })
+  const { clock, cli, opened } = await start($, on, { fail: REFUSED })
   await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -639,6 +641,12 @@ test('terminal: a refusal for credits is a plain message with the credits page a
   expect(await ui.find({ type: 'Text', text: /API POST|402/ }).catch(() => null)).toBeFalsy()
   const page: any = await ui.find({ key: 'sql-graph-credits-page' })
   expect(page.props.label).toBe('Open credits page')
+  // The CLI gave no detail: the page comes from the instance name in its config, and the key stays out of it.
+  await ui.press({ key: 'sql-graph-credits-page' })
+  await clock.settle()
+  expect(opened).toHaveLength(1)
+  expect(opened[0]!.at(-1)).toBe('https://altimatehk.app.myaltimate.com/settings/credits')
+  expect(opened.flat().join(' ')).not.toContain('secret-key')
   expect((await ui.find({ key: 'sql-graph-retry' }) as any).props.label).toBe('Retry')
   await ui.press({ key: 'sql-graph-retry' })
   await clock.settle()
@@ -647,12 +655,16 @@ test('terminal: a refusal for credits is a plain message with the credits page a
 })
 
 test('desktop: the server\'s own detail gives the renewal date, and no key is shown', async ($, on) => {
-  const { clock } = await start($, on, { fail: REFUSED + DETAIL })
+  const { clock, opened } = await start($, on, { fail: REFUSED + DETAIL, instance: 'otherinstance' })
   await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: "Your Altimate workspace has no credits left, so the SQL graph can't be built. Credits renew 12 Dec. 2026." })).toBeDefined()
   expect((await ui.find({ key: 'sql-graph-credits-page' }) as any).props.label).toBe('Open credits page')
+  // The server's own page wins over the instance in the config.
+  await ui.press({ key: 'sql-graph-credits-page' })
+  await clock.settle()
+  expect(opened[0]!.at(-1)).toBe('https://altimatehk.app.myaltimate.com/settings/credits')
   expect((await ui.find({ key: 'sql-graph-retry' }) as any).props.label).toBe('Retry')
   expect(await ui.find({ type: 'Text', text: /secret-key|API POST|status 402/ }).catch(() => null)).toBeFalsy()
   await ui.unmount()

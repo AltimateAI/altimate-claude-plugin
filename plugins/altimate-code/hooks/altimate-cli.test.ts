@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { compareVersions, isPreviewBuild, parseVersion, runTool, within } from './altimate-cli'
+import { compareVersions, creditsRefusal, isPreviewBuild, parseVersion, runTool, within } from './altimate-cli'
 
 /** A stand-in for `$` whose CLI answers every call and whose MCP connection attempts go through `connect`. */
 function standIn(connect: () => unknown, now = 0) {
@@ -115,4 +115,15 @@ test('the last version printed is read, and a preview build is no release to com
   expect(isPreviewBuild('0.0.0-main-202611191200')).toBe(true)
   expect(isPreviewBuild('0.0.0--202611190701')).toBe(true)
   expect(isPreviewBuild('0.12.9')).toBe(false)
+})
+
+test('creditsRefusal reads a 402 or a subscription-limit detail from any of the texts, names no status or endpoint, and leaves other failures alone', async () => {
+  const none: any = { env: { get: async () => undefined }, fs: { read: async () => { throw new Error('none') } } }
+  const refused = 'API POST /dbt/v3/sql_lineage failed with status 402'
+  const said = await creditsRefusal(none, [undefined, refused], "the column reach can't be traced")
+  expect(said).toEqual({ message: "Your Altimate workspace has no credits left, so the column reach can't be traced.", url: null })
+  expect(JSON.stringify(said)).not.toMatch(/API POST|402|sql_lineage/)
+  const detail = 'Your current subscription limit of 0 is reached. Your subscription of 0 will renew automatically on 12 Dec. 2026. See [SaaS UI](https://acme.app.myaltimate.com/settings/credits).'
+  expect(await creditsRefusal(none, [detail], 'x')).toEqual({ message: 'Your Altimate workspace has no credits left, so x. Credits renew 12 Dec. 2026.', url: 'https://acme.app.myaltimate.com/settings/credits' })
+  expect(await creditsRefusal(none, ['API POST /dbt/v3/sql_lineage failed with status 500', 4, null], 'x')).toBeNull()
 })

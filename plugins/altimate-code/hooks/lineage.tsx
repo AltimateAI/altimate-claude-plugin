@@ -809,7 +809,10 @@ async function loadReach($: EngineInterface) {
     const credits = await creditsRefusal($, [result?.text, result?.metadata?.error], "the column reach can't be traced")
     await update($, messageAtom, prev => (mine() ? (credits?.message ?? `impact_analysis failed: ${firstLine(result?.text) ?? 'altimate-code did not answer'}`) : prev))
   } else if (reach) await traceLog($, `lineage-pane · column ${column} · impact_analysis(${node.name}, column: ${column}) · read by ${reach.models.length} model${reach.models.length === 1 ? '' : 's'}`)
-  else if (result.metadata?.column_reach_error) await update($, messageAtom, prev => (mine() ? `Column reach failed: ${firstLine(String(result.metadata.column_reach_error))}` : prev))
+  else if (result.metadata?.column_reach_error) {
+    const credits = await creditsRefusal($, [String(result.metadata.column_reach_error)], "the column reach can't be traced")
+    await update($, messageAtom, prev => (mine() ? (credits?.message ?? `Column reach failed: ${firstLine(String(result.metadata.column_reach_error))}`) : prev))
+  }
   else if (result.metadata && result.metadata.severity === undefined) await update($, messageAtom, prev => (mine() ? `impact_analysis: ${firstLine(result.text) ?? 'no answer'}` : prev))
   else await update($, messageAtom, prev => (mine() ? 'Column reach needs an altimate-code build whose impact_analysis reports column_reach.' : prev))
 }
