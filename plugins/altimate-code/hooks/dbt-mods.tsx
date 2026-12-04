@@ -1857,7 +1857,7 @@ async function openCheck($: EngineInterface, focus: boolean) {
 }
 
 async function openDoctor($: EngineInterface) {
-  await $.ui.open({ id: DOCTOR_PANE, title: DOCTOR_TITLE, columns: 90, rows: 20, focus: true, closeOnEscape: true })
+  return await $.ui.open({ id: DOCTOR_PANE, title: DOCTOR_TITLE, columns: 90, rows: 20, focus: true, closeOnEscape: true })
 }
 
 // ─── Start, the band, the hooks ─────────────────────────────────────────────────────────────────────
@@ -2430,7 +2430,6 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
   on('command.run', { command: SHOW_COMMAND }, async ($, e, next) => {
     // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
       // The conversation that asked, taken before the first wait: a /clear before the query runs keeps its answer out of the new one's pane.
       const asked = generation
       const root = await sessionProject($)
@@ -2441,7 +2440,8 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       // A /clear while the project or the size was being read ended the conversation that asked: open nothing in the new one.
       if (asked !== generation) return { text: 'The conversation was cleared before the query started; run /dbt-show again.' }
       try {
-        await openTracked($, 'dbt_show', () => $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, focus: true, closeOnEscape: true }))
+        const opened = await openTracked($, 'dbt_show', () => $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, focus: true, closeOnEscape: true }))
+        if (opened?.isPlaced === false) return { text: `Could not open the Query results pane${opened.reason ? `: ${opened.reason}` : ''}` }
       } catch (error) {
         return { text: `Could not open the Query results pane: ${String(error)}` }
       }
@@ -2459,12 +2459,12 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
   on('command.run', { command: DOCTOR_COMMAND }, async ($, e, next) => {
     // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
       const asked = generation
       const root = await sessionProject($)
       if (!root) return { text: 'No dbt project here: start Claude Code in a dbt project (a folder with dbt_project.yml).' }
       try {
-        await openDoctor($)
+        const opened = await openDoctor($)
+        if (opened?.isPlaced === false) return { text: `Could not open the dbt doctor pane${opened.reason ? `: ${opened.reason}` : ''}` }
       } catch (error) {
         return { text: `Could not open the dbt doctor: ${String(error)}` }
       }

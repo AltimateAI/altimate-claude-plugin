@@ -232,7 +232,7 @@ export function register(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
       // The host refuses a submit made inside a command's own hook, so it goes out right after this one returns.
-      if (submit !== null && asked === conversation) later($, () => $.prompt.submit({ text: submit! }))
+      if (submit !== null && asked === conversation) later($, async () => void (asked === conversation && (await $.prompt.submit({ text: submit! }))))
     }
   })
 

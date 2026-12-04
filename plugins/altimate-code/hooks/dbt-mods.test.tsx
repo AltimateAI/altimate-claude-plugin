@@ -157,6 +157,8 @@ type Options = {
   /** File modification times by project-relative path; the manifest's is `target/manifest.json`. */
   mtimes?: Record<string, number>
   interactive?: boolean
+  /** Claude Code could not place a pane it was asked to open. */
+  unplaced?: boolean
   runResultsAt?: number
   now?: number
   profiles?: string
@@ -316,7 +318,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('ui.open', (_: unknown, e: { id: string; title: string; columns?: number; rows?: number; focus?: boolean }) => {
     opened.push(`${e.id}${e.focus ? ':focus' : ''}`)
     sizes.push({ id: e.id, title: e.title, columns: e.columns, rows: e.rows })
-    return { value: { isPlaced: true } }
+    return { value: options.unplaced ? { isPlaced: false, reason: 'no room for a pane' } : { isPlaced: true } }
   })
   on('ui.log', (_: unknown, e: { text: string }) => {
     options.logs?.push(e.text)
@@ -5528,14 +5530,18 @@ test('the doctor has one button, Check environment again, and every press runs t
   const { clock, runs } = await start($, on, { interactive: true })
   await clock.settle()
   const debugRuns = () => runs.filter(argv => argv[1] === 'debug').length
+  const versionRuns = () => runs.filter(argv => argv[1] === '--version' && /dbt$/.test(argv[0] ?? '')).length
   for (const surface of ['terminal', 'desktop'] as const) {
     const before = debugRuns()
+    const versionsBefore = versionRuns()
     const pane = await $.ui.mount({ ...DOCTOR, surface })
     expect(label(await pane.find({ key: 'doctor-recheck' }))).toBe('Check environment again')
     expect(await pane.find({ type: 'Button', text: /Test connection|^Check again$/ })).toBeUndefined()
     await pane.press({ key: 'doctor-recheck' })
     await clock.settle()
     expect(debugRuns()).toBe(before + 1)
+    // The versions are read again too: the press is the whole check, not the connection test alone.
+    expect(versionRuns()).toBe(versionsBefore + 1)
     expect(await pane.find({ type: 'Text', text: /Connection/ })).toBeDefined()
     await pane.press({ key: 'doctor-recheck' })
     await clock.settle()
@@ -5574,4 +5580,13 @@ test('/dbt-show and /dbt-doctor do their own work before the engine run, so a /c
   release()
   await Promise.all([shown, checked])
   await clock.settle()
+})
+
+test('/dbt-show and /dbt-doctor do not say a pane opened when Claude Code could not place it', async ($, on) => {
+  const { clock } = await start($, on, { unplaced: true })
+  const show: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  const doctor: any = await $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  expect(show.text).toBe('Could not open the Query results pane: no room for a pane')
+  expect(doctor.text).toBe('Could not open the dbt doctor pane: no room for a pane')
 })

@@ -356,3 +356,11 @@ test('a /clear while the engine runs /to-model keeps its instruction out of the 
   await clock.settle()
   expect(prompts).toEqual([])
 })
+
+test('a /clear after /to-model returned and before its instruction is sent keeps the instruction out of the new conversation', async ($, on) => {
+  const { clock, prompts } = await start($, on)
+  await run($, 'fct_orders q.sql')
+  await $.session.end({ reason: 'clear' } as any)
+  await clock.settle()
+  expect(prompts).toEqual([])
+})
