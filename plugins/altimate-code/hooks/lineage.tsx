@@ -152,7 +152,7 @@ const newConversation = () => {
 }
 
 const VIEWS: (ViewKind | 'list')[] = ['graph', 'ends', 'folders', 'list']
-const VIEW_TITLE: Record<ViewKind | 'list', string> = { graph: 'GRAPH', ends: 'ENDS ONLY', folders: 'FOLDERS', list: 'LIST' }
+const VIEW_TITLE: Record<ViewKind | 'list', string> = { graph: 'GRAPH', ends: 'SOURCES AND SELECTED', folders: 'FOLDERS', list: 'LIST' }
 // Narrower than this, boxes do not fit and the text lists stand in.
 const MIN_GRAPH_COLUMNS = 48
 // Boxes per layer before the rest fold into "+N more"; u/d raise it to UNFOLDED, which still bounds
@@ -891,7 +891,8 @@ async function reloadIfRewritten($: EngineInterface, focus: LineageFocus): Promi
 }
 
 /** The shown model's file or manifest may have changed since the pane read them (an edit, a dbt command): checked again. */
-async function recheckStale($: EngineInterface) {
+let staleRechecked = 0
+export async function recheckStale($: EngineInterface) {
   const focus = await read($, focusAtom)
   const graph = await read($, graphAtom)
   if (!focus || !graph) return
@@ -901,6 +902,9 @@ async function recheckStale($: EngineInterface) {
   const stale = await staleSql($, focus.root, graph.nodes[focus.model], focus.mtimeMs)
   if (sameFocus(await read($, focusAtom), focus)) await update($, staleAtom, prev => (prev === stale ? prev : stale))
 }
+
+/** The out-of-date note as one short line for the terminal; the refresh key is in the footer. */
+const terseStale = (text: string) => text.replace(/ after the manifest was written: run `dbt (compile|parse)`, then press r$/, ' since the last $1').replace(/ was removed after the manifest was written: run `dbt (compile|parse)`, then press r$/, ' was removed since the last $1')
 
 /**
  * Claude Code draws a pane a plugin opens on its own only in a wide enough terminal, and below that it
@@ -1653,6 +1657,15 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const allColumns = await read($, allColumnsAtom)
     const message = await read($, messageAtom)
     const stale = await read($, staleAtom)
+    // A warning from before a compile (the plugin's own Compile & validate, or the person's) clears once the manifest is newer:
+    // checked once for each manifest write, so the pane's own redraw never loops.
+    if (stale && focus) {
+      const written = (await $.fs.stat(focus.manifest).catch(() => null))?.mtimeMs ?? 0
+      if (written > focus.mtimeMs && staleRechecked !== written) {
+        staleRechecked = written
+        later($, () => recheckStale($))
+      }
+    }
     const loading = await read($, loadingAtom)
     const chosenView = await read($, viewAtom)
     const viewChosen = await read($, viewChosenAtom)
@@ -2150,13 +2163,13 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         <Box flexDirection="column">
           <Box justifyContent="space-between">
             <Text bold>lineage · {node.name}</Text>
-            <Text color="suggestion">mod · lineage-pane</Text>
+            <Text color="suggestion">Lineage</Text>
           </Box>
           <Text dimColor>
             {node.path ?? node.id}
             {node.materialized ? ` · ${node.materialized}` : ''}
           </Text>
-          {stale && <Text color="warning">⚠ {stale}</Text>}
+          {stale && <Text color="warning">⚠ {terseStale(stale)}</Text>}
           {message && <Text color="warning">{message}</Text>}
           {answer.length > 0 && (
             // What Claude's last answer is about, each one a press away.
@@ -2168,7 +2181,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             </Box>
           )}
           {/* altimate-code's "No compiled SQL found" says what to run, not why or what then: a `dbt parse` manifest, and the reload. */}
-          {columns?.note && <Text color="warning">⚠ {/no compiled sql/i.test(columns.note) ? `no compiled SQL for ${node.name} in this manifest (\`dbt parse\` writes none), so its column lineage is unknown: run \`dbt compile\`, then press r (a compile Claude runs reloads the pane by itself)` : columns.note}</Text>}
+          {columns?.note && <Text color="warning">⚠ {/no compiled sql/i.test(columns.note) ? `No compiled SQL for ${node.name}: run \`dbt compile\` to see its columns.` : columns.note}</Text>}
           {sizes}
         </Box>
 
@@ -2181,8 +2194,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
               {drawn.hidden ? ` · ${drawn.hidden} level${drawn.hidden === 1 ? '' : 's'} past the pane's width` : ''}
               {graph.upTruncated || graph.truncated ? ` · ${[graph.upTruncated && 'upstream', graph.truncated && 'downstream'].filter(Boolean).join(' and ')} cut at 500 nodes` : ''}
             </Text>
-            {tooBig && <Text color="warning">⚠ the whole graph is more than Claude Code can draw in a pane, so it is shown as folders · v: ends only, list</Text>}
-            {fitted && <Text dimColor>the whole graph is {wide} columns wide, wider than the pane: ends only · v for the whole graph</Text>}
+            {tooBig && <Text color="warning">⚠ The whole graph is too big for this pane, so it is shown as folders. Press v to change the view.</Text>}
+            {fitted && <Text dimColor>Showing sources and the selected model only. Press v for the whole graph.</Text>}
             {view === 'graph' && (
               <Box flexDirection="row" gap={2}>
                 {drawn.canvas > room && <Button key="lineage-pan-left" plain hotkey="h" label="◀ pan" onPress={() => panBy(-Math.max(8, Math.floor(room / 2)))} />}
@@ -2262,7 +2275,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         )}
 
         <Box flexDirection="column">
-          <Text dimColor>COLUMNS · dbt_lineage{columns ? ` · confidence ${columns.confidence}` : loading ? ' · reading…' : ''}</Text>
+          <Text dimColor>COLUMNS{columns ? ` · ${String(columns.confidence)} confidence` : loading ? ' · reading…' : ''}</Text>
           {columnNames.length === 0 && <Text dimColor>  no columns known</Text>}
           {columnNames.slice(0, 12).map(name => {
             const lens = lensOf(name)
@@ -2327,10 +2340,10 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         {/* The keys wrap to a second line in a narrow pane rather than squeezing the last ones a letter a line. */}
         <Box key="lineage-keys" flexDirection="row" flexWrap="wrap" columnGap={2}>
           {/* Only the ends and list views fold; the graph and folders draw everything. */}
-          {(view === 'ends' || view === 'list') && <Button key="lineage-up" plain hotkey="u" label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
-          {(view === 'ends' || view === 'list') && <Button key="lineage-down" plain hotkey="d" label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
+          {<Button key="lineage-up" plain hotkey="u" label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
+          {<Button key="lineage-down" plain hotkey="d" label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
           <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />
-                    {width >= MIN_GRAPH_COLUMNS && (
+          {(
             <Button
               key="lineage-view"
               plain

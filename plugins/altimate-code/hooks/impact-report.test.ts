@@ -147,16 +147,16 @@ describe('the summary', () => {
     const lines = summaryLines(summaryOf([CHANGE], [{ ...TRACE, up: null }], null))
     expect(lines).toEqual([
       '◆ Lineage after this task · 1 model changed',
-      'fct_orders · 6 downstream models at model level',
+      'fct_orders · 6 downstream models',
       '  revenue  reaches 4 columns in 3 models (2 end columns) · 3 more may change',
-      '⚠ Lower bound: 1 model could not be read',
+      '⚠ Partly traced: 1 model not read',
     ])
   })
 
   test('a model with no changed output column shows its model-level count alone', () => {
     const change = { ...CHANGE, columns: [] }
     const lines = summaryLines(summaryOf([change], [{ model: 'fct_orders', column: null, down: null, up: null, modelLevel: 6, failed: false }], null))
-    expect(lines).toEqual(['◆ Lineage after this task · 1 model changed', 'fct_orders · 6 downstream models at model level', '  values may change downstream; the model-level count stands'])
+    expect(lines).toEqual(['◆ Lineage after this task · 1 model changed', 'fct_orders · 6 downstream models', '  values may change downstream'])
   })
 })
 
@@ -252,7 +252,7 @@ describe('a plan', () => {
 
   test('names its models at the model level and says nothing has changed yet', () => {
     expect(planLines({ state: 'ready', models: [model, { ...model, name: 'stg_a', modelLevel: 1, tests: 1, exposures: 2, declared: 4 }, { ...model, name: 'stg_b', modelLevel: null, tests: null, exposures: null, failed: true }], more: 2 })).toEqual([
-      '◆ Before this plan · it names 5 dbt models · model level, nothing has changed yet',
+      '◆ Before this plan · it names 5 dbt models, nothing has changed yet',
       'mrt_usage · 39 downstream models · 307 tests · no exposures declared',
       'stg_a · 1 downstream model · 1 test · 2 exposures',
       'stg_b · could not be read',
@@ -624,7 +624,7 @@ test('a reach left unknown by a model read only in part keeps the footer a lower
   ] as any
   const lines = summaryLines(summaryOf([change], traces, null))
   expect(lines).toContain('  amount  not traced: 1 downstream model could not be read')
-  expect(lines).toContain('⚠ Lower bound: 1 model could not be read')
+  expect(lines).toContain('⚠ Partly traced: 1 model not read')
   expect(lines).not.toContain('✓ Every downstream model was read')
 })
 
@@ -640,9 +640,9 @@ test('a reach of 0 beside readers that select * is not traced, and the footer ne
   const lines = summaryLines(summaryOf([change], traces, null))
   expect(lines).toEqual([
     '◆ Lineage after this task · 1 model changed',
-    'stg_payments · 2 downstream models at model level',
+    'stg_payments · 2 downstream models',
     '  amount  not traced: 2 downstream models may read it without naming it (select *)',
-    '⚠ Lower bound: 2 models may read it without naming it',
+    '⚠ Partly traced: 2 models may read it without naming it',
   ])
 })
 
@@ -680,12 +680,12 @@ test('a change no select item shows (a value computed in a Jinja block) names th
   ] as any
   expect(summaryLines(summaryOf([change], traces, null))).toEqual([
     '◆ Lineage after this task · 1 model changed',
-    'core__medical_claim · 97 downstream models at model level',
+    'core__medical_claim · 97 downstream models',
     '  values may change in paid_amount → reaches 1 column in 1 model (1 end column) · 3 more may change',
     '✓ Every downstream model was read',
   ])
   // None the manifest has: the values may still change, said without a count of 0.
-  expect(summaryLines(summaryOf([change], traces.slice(0, 1), null))).toContain('  values may change downstream; the model-level count stands')
+  expect(summaryLines(summaryOf([change], traces.slice(0, 1), null))).toContain('  values may change downstream')
   // A changed column left untraced (past the three) may reach other models: the tick is not claimed.
   const withMore = summaryLines(summaryOf([{ ...change, more: 1 }], traces, null))
   expect(withMore).toContain('  + 1 more changed column, not traced here (/lineage-report core__medical_claim.<column> traces one)')
@@ -701,7 +701,7 @@ test('two same-named models, the package\'s and integration_tests\', each get th
     { ...TRACE, id: 'model.shop.fct_orders', modelLevel: 6 },
   ]
   const lines = summaryLines(summaryOf([ours, theirs], traces, null))
-  expect(lines.filter(line => line.startsWith('fct_orders'))).toEqual(['fct_orders · 6 downstream models at model level', 'fct_orders · 1 downstream model at model level'])
+  expect(lines.filter(line => line.startsWith('fct_orders'))).toEqual(['fct_orders · 6 downstream models', 'fct_orders · 1 downstream model'])
   const data = reportData([ours, theirs], traces, TASK)
   expect(data.focuses.map(one => one.modelLevel)).toEqual([6, 1])  // Its untraced columns point at /lineage-report by its unique_id, which its name alone may not reach.
   expect(summaryLines(summaryOf([{ ...theirs, more: 1 }], traces, null))).toContain('  + 1 more changed column, not traced here (/lineage-report model.shop_tests.fct_orders.<column> traces one)')
@@ -724,6 +724,6 @@ test('more than three columns whose values change: the band shows three and coun
   expect(view.unresolved).toBe(1)
   const lines = summaryLines(view)
   expect(lines).toContain('  + 1 more column whose values may change, in the report')
-  expect(lines).toContain('⚠ Lower bound: 1 model could not be read')
+  expect(lines).toContain('⚠ Partly traced: 1 model not read')
   expect(lines).not.toContain('✓ Every downstream model was read')
 })

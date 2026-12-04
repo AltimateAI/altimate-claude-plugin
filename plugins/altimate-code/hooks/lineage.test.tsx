@@ -290,10 +290,10 @@ test('the lineage pane keeps its default size and Min / Default / Max resize it'
 })
 
 test('a package repo with no target/ of its own: the pane and the per-edit note read the manifest integration_tests writes', async ($, on) => {
-  const { clock, logs, notes, calls } = await start($, on, { packageRepo: true })
+  const { clock, logs, notes, calls, debug } = await start($, on, { packageRepo: true })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
-  expect(logs.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · ') && line.endsWith('offline'))).toBe(true)
+  expect(debug.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · ') && line.endsWith('offline'))).toBe(true)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /No target\/manifest.json/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /lineage · fct_orders/ })).toBeDefined()
@@ -328,7 +328,7 @@ test('a package repo: a model the answer names is followed in the package, so it
   expect(await ui.find({ type: 'Text', text: /lineage · fct_orders/ })).toBeDefined()
   await ui.press({ key: 'answer-model.shop.fct_orders' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed after the manifest was written/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed since the last (compile|parse)/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -424,7 +424,7 @@ test('a package repo over 4 MiB: /lineage <name> whose package model is versione
   await clock.settle()
   expect(asked).toEqual(['fct_orders', 'model.shop.fct_orders', 'snapshot.shop.fct_orders', 'models/fct_orders_v1.sql'])
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /fct_orders_v1\.sql changed after the manifest was written/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /fct_orders_v1\.sql changed since the last (compile|parse)/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -611,17 +611,17 @@ test('a package repo with the pane on integration_tests: /lineage <path> is the 
     await $.command.run({ command: 'lineage', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed after the manifest was written/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed since the last (compile|parse)/ })).toBeDefined()
     await ui.unmount()
   }
 })
 
 test('a package repo: a shell read through ../ from integration_tests still reads the manifest integration_tests writes', async ($, on) => {
   const through = `${ROOT}/integration_tests/../models/fct_orders.sql`
-  const { clock, logs } = await start($, on, { packageRepo: true, present: [through, FILE], toolResult: () => ({ stdout: 'select 1' }) })
+  const { clock, logs, debug } = await start($, on, { packageRepo: true, present: [through, FILE], toolResult: () => ({ stdout: 'select 1' }) })
   await $.tool.call({ tool: 'Bash', command: 'cd integration_tests && cat ../models/fct_orders.sql' } as any)
   await clock.settle()
-  expect(logs.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · '))).toBe(true)
+  expect(debug.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · '))).toBe(true)
 })
 
 test('a package repo: integration_tests\' model reached from the package\'s pane is checked against integration_tests\' files', async ($, on) => {
@@ -640,7 +640,7 @@ test('a package repo: integration_tests\' model reached from the package\'s pane
   await $.command.run({ command: 'lineage', args: 'model.shop_tests.fct_orders_check', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /fct_orders_check\.sql changed after the manifest was written/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /fct_orders_check\.sql changed since the last (compile|parse)/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -669,13 +669,13 @@ test('a package repo over 4 MiB: a unique_id written in an answer is kept as wri
 })
 
 test('reading a model points the pane at it: the manifest graph, then its columns from dbt_lineage', async ($, on) => {
-  const { clock, calls, logs } = await start($, on)
+  const { clock, calls, logs, debug } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
 
   expect(calls).toEqual(['tool:Read', 'mcp:dbt_lineage'])
-  expect(logs).toContain('lineage-pane · following fct_orders →')
-  expect(logs.some(line => line.startsWith('lineage-pane · target/manifest.json · ') && line.endsWith('offline'))).toBe(true)
+  expect(debug).toContain('lineage-pane · following fct_orders →')
+  expect(debug.some(line => line.startsWith('lineage-pane · target/manifest.json · ') && line.endsWith('offline'))).toBe(true)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   // Wider than the pane, it opens as its ends: v picks the whole graph.
@@ -853,7 +853,7 @@ test('on a parse manifest the pane says what is missing, why, the command and ho
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: '⚠ no compiled SQL for fct_orders in this manifest (`dbt parse` writes none), so its column lineage is unknown: run `dbt compile`, then press r (a compile Claude runs reloads the pane by itself)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '⚠ No compiled SQL for fct_orders: run `dbt compile` to see its columns.' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /No compiled SQL found/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: "1 not traced (no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`): mart_cohort_ltv" })).toBeDefined()
   await ui.unmount()
@@ -930,7 +930,7 @@ test('the graph view draws boxes a press follows; [v] cycles the views and [l] t
   await ui.press({ key: 'lineage-view' })
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /GRAPH · manifest/ })).toBeDefined()
-  for (const title of [/ENDS ONLY · manifest/, /FOLDERS · manifest/, 'UPSTREAM · manifest', /GRAPH · manifest/]) {
+  for (const title of [/SOURCES AND SELECTED · manifest/, /FOLDERS · manifest/, 'UPSTREAM · manifest', /GRAPH · manifest/]) {
     await ui.press({ key: 'lineage-view' })
     await clock.settle()
     expect(await ui.find({ type: 'Text', text: title })).toBeDefined()
@@ -1069,7 +1069,7 @@ test('a model whose SQL changed after the manifest was written says so; r keeps 
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const warning = /⚠ fct_orders\.sql changed after the manifest was written: run `dbt compile`, then press r$/
+  const warning = /⚠ fct_orders\.sql changed since the last compile$/
   expect(await ui.find({ type: 'Text', text: warning })).toBeDefined()
   // r reads the same manifest again: still out of date.
   await ui.press({ key: 'lineage-refresh' })
@@ -1091,13 +1091,13 @@ const RECOMPILED = {
     'model.shop.fct_orders': { ...MANIFEST.nodes['model.shop.fct_orders'], depends_on: { nodes: ['model.shop.stg_customers'] } },
   },
 }
-const STALE_WARNING = /⚠ fct_orders\.sql changed after the manifest was written: run `dbt compile`, then press r$/
+const STALE_WARNING = /⚠ fct_orders\.sql changed since the last compile$/
 const MANIFEST_LOADS = (logs: string[]) => logs.filter(line => line.startsWith('lineage-pane · target/manifest.json · '))
 
 test('a dbt compile that rewrites the manifest reloads the pane by itself and clears the out-of-date warning', async ($, on) => {
   let manifestMtime = 1
   let compiled = false
-  const { clock, logs } = await start($, on, {
+  const { clock, logs, debug } = await start($, on, {
     mtime: () => manifestMtime,
     fileMtime: path => (path === FILE ? 5 : undefined),
     fileText: path => (path === MANIFEST_PATH && compiled ? JSON.stringify(RECOMPILED) : undefined),
@@ -1109,7 +1109,7 @@ test('a dbt compile that rewrites the manifest reloads the pane by itself and cl
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: STALE_WARNING })).toBeDefined()
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeDefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   // Claude's `dbt compile` rewrites the manifest.
   compiled = true
   manifestMtime = 10
@@ -1117,52 +1117,52 @@ test('a dbt compile that rewrites the manifest reloads the pane by itself and cl
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: STALE_WARNING })).toBeUndefined()
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeUndefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   await ui.unmount()
 })
 
 test('a tool call that leaves the manifest as it was keeps the out-of-date warning and reloads nothing', async ($, on) => {
-  const { clock, logs } = await start($, on, { fileMtime: path => (path === FILE ? 5 : undefined) })
+  const { clock, logs, debug } = await start($, on, { fileMtime: path => (path === FILE ? 5 : undefined) })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: STALE_WARNING })).toBeDefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   await ui.unmount()
 })
 
 test('a rewritten manifest opens no pane when none was ever shown', async ($, on) => {
   let manifestMtime = 1
-  const { clock, opens, logs } = await start($, on, { mtime: () => manifestMtime })
+  const { clock, opens, logs, debug } = await start($, on, { mtime: () => manifestMtime })
   manifestMtime = 10
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
   expect(opens).toEqual([])
-  expect(MANIFEST_LOADS(logs)).toEqual([])
+  expect(MANIFEST_LOADS(debug)).toEqual([])
 })
 
 test('a manifest is reloaded once: the next tool call with the same modified time does not read it again', async ($, on) => {
   let manifestMtime = 1
-  const { clock, logs } = await start($, on, { mtime: () => manifestMtime })
+  const { clock, logs, debug } = await start($, on, { mtime: () => manifestMtime })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   manifestMtime = 10
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await clock.settle()
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await clock.settle()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
 })
 
 test('a reload that cannot read the new manifest keeps the graph shown and says so; the file written again is read again', async ($, on) => {
   let manifestMtime = 1
   let written = false
-  const { clock, logs } = await start($, on, {
+  const { clock, logs, debug } = await start($, on, {
     mtime: () => manifestMtime,
     fileMtime: path => (path === FILE ? 5 : undefined),
     // dbt is still writing it: half a file.
@@ -1180,12 +1180,12 @@ test('a reload that cannot read the new manifest keeps the graph shown and says 
   expect(await ui.find({ type: 'Text', text: /lineage · fct_orders/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: STALE_WARNING })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Could not read target\/manifest\.json: is dbt still writing it\? Press r to retry\./ })).toBeDefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   // The same file is not read again by every tool call that follows.
   written = true
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await clock.settle()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeDefined()
   // dbt finishes writing: the file's time moves on.
   manifestMtime = 11
@@ -1194,7 +1194,7 @@ test('a reload that cannot read the new manifest keeps the graph shown and says 
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: STALE_WARNING })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /Could not read/ })).toBeUndefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   await ui.unmount()
 })
 
@@ -1262,7 +1262,7 @@ test('a reload that finds a follow in flight yields: the follow lands, the manif
   const gate = { at: Infinity, until: new Promise<void>(() => {}) }
   let release!: () => void
   gate.until = new Promise<void>(resolve => (release = resolve))
-  const { clock, ui, rewrite, logs, stats } = await rewrittenPane($, on, { present: [OTHER], holdManifestStat: gate })
+  const { clock, ui, rewrite, logs, stats, debug } = await rewrittenPane($, on, { present: [OTHER], holdManifestStat: gate })
   // Claude's read of stg_customers is still looking at the manifest when dbt rewrites it and the next tool call checks.
   gate.at = stats() + 2
   await $.tool.call({ tool: 'Read', file_path: OTHER })
@@ -1276,7 +1276,7 @@ test('a reload that finds a follow in flight yields: the follow lands, the manif
   expect(await ui.find({ type: 'Text', text: /lineage · stg_customers/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /lineage · fct_orders/ })).toBeUndefined()
   // The first read, and the follow's: no reload beside them.
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   await ui.unmount()
 })
 
@@ -1301,7 +1301,7 @@ test("a reload that finds the answer's own follow in flight yields: the answer's
 
 test('a reload overtaken by a follow that lands nothing is dropped, and the next call reloads again', async ($, on) => {
   const GHOST = `${ROOT}/models/ghost.sql`
-  const { clock, ui, rewrite, holdNextRead, release, logs } = await rewrittenPane($, on, { present: [GHOST] })
+  const { clock, ui, rewrite, holdNextRead, release, logs, debug } = await rewrittenPane($, on, { present: [GHOST] })
   rewrite(10)
   holdNextRead()
   // The reload is reading the rewritten manifest.
@@ -1314,16 +1314,16 @@ test('a reload overtaken by a follow that lands nothing is dropped, and the next
   await clock.advance(200)
   await clock.settle()
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeDefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await clock.settle()
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeUndefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   await ui.unmount()
 })
 
 test('a /clear while a reload is still reading does not stop the next conversation\'s reloads', async ($, on) => {
-  const { clock, ui, rewrite, holdNextRead, logs } = await rewrittenPane($, on)
+  const { clock, ui, rewrite, holdNextRead, logs, debug } = await rewrittenPane($, on)
   rewrite(10)
   // The reload never gets its read back.
   holdNextRead()
@@ -1332,7 +1332,7 @@ test('a /clear while a reload is still reading does not stop the next conversati
   await $.session.end({ reason: 'clear' } as any)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await clock.settle()
-  const before = MANIFEST_LOADS(logs).length
+  const before = MANIFEST_LOADS(debug).length
   // The new conversation follows the model again, then dbt rewrites the manifest once more.
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
@@ -1340,13 +1340,13 @@ test('a /clear while a reload is still reading does not stop the next conversati
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
   // The new conversation's own read, and the reload after the second rewrite.
-  expect(MANIFEST_LOADS(logs)).toHaveLength(before + 2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(before + 2)
   await ui.unmount()
 })
 
 test('a pane that was shown and closed is not opened again by a rewritten manifest', async ($, on) => {
   let manifestMtime = 1
-  const { clock, opens, logs } = await start($, on, { mtime: () => manifestMtime })
+  const { clock, opens, logs, debug } = await start($, on, { mtime: () => manifestMtime })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -1357,7 +1357,7 @@ test('a pane that was shown and closed is not opened again by a rewritten manife
   manifestMtime = 10
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   expect(opens).toHaveLength(opened)
 })
 
@@ -1365,7 +1365,7 @@ test('a manifest that is gone when the reload reads it leaves the graph shown, s
   let manifestMtime = 1
   let gone = false
   let stats = 0
-  const { clock, logs } = await start($, on, {
+  const { clock, logs, debug } = await start($, on, {
     mtime: () => manifestMtime,
     // The check that the manifest changed sees it; the reload's own read of it finds it removed.
     missing: path => path === MANIFEST_PATH && gone && ++stats > 1,
@@ -1380,10 +1380,10 @@ test('a manifest that is gone when the reload reads it leaves the graph shown, s
   await $.tool.call({ tool: 'Bash', command: 'dbt clean' } as any)
   await clock.settle()
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeDefined()
-  expect(logs.filter(line => line.includes('from the SQL files'))).toEqual([])
+  expect(debug.filter(line => line.includes('from the SQL files'))).toEqual([])
   expect(await ui.find({ type: 'Text', text: /No dbt model matches/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /No dbt manifest at that path/ })).toBeDefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   await ui.unmount()
 })
 
@@ -1420,7 +1420,7 @@ test("a shell command that rewrites the manifest and reads another model's file 
 
 test("a rewritten manifest does not send the model's table to the warehouse server: the reload is no ask", async ($, on) => {
   let manifestMtime = 1
-  const { clock, calls, logs } = await start($, on, { warehouse: true, mtime: () => manifestMtime })
+  const { clock, calls, logs, debug } = await start($, on, { warehouse: true, mtime: () => manifestMtime })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   manifestMtime = 10
@@ -1428,19 +1428,19 @@ test("a rewritten manifest does not send the model's table to the warehouse serv
   await clock.settle()
   expect(calls).not.toContain('mcp:table_lineage')
   // The manifest was reloaded, and still nothing was sent.
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
 })
 
 test("a rewritten manifest does not re-send the table of a model the person asked for", async ($, on) => {
   let manifestMtime = 1
-  const { clock, calls, logs } = await start($, on, { warehouse: true, mtime: () => manifestMtime })
+  const { clock, calls, logs, debug } = await start($, on, { warehouse: true, mtime: () => manifestMtime })
   await $.command.run({ command: 'lineage', args: 'fct_orders' } as any)
   await clock.settle()
   expect(calls.filter(one => one === 'mcp:table_lineage')).toEqual(['mcp:table_lineage'])
   manifestMtime = 10
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   expect(calls.filter(one => one === 'mcp:table_lineage')).toEqual(['mcp:table_lineage'])
 })
 
@@ -1450,12 +1450,12 @@ test('a shell command that changes the shown model\'s file brings the warning up
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /changed after the manifest was written/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /changed since the last (compile|parse)/ })).toBeUndefined()
   // sed -i through Bash: no Edit, but the file is newer now.
   fileMtime = 5
   await $.tool.call({ tool: 'Bash', command: "sed -i 's/x/y/' models/fct_orders.sql" } as any)
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: /⚠ fct_orders\.sql changed after the manifest was written/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /⚠ fct_orders\.sql changed since the last (compile|parse)/ })).toBeDefined()
   await ui.unmount()
   // An edit on top of it: Claude is told the lineage may be out of date.
   const result: any = await $.tool.call({ tool: 'Edit', file_path: FILE, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) / 100 as revenue' })
@@ -1484,7 +1484,7 @@ test('a graph too big for Claude Code to draw is shown as folders, saying why, n
   // A pane wide enough for the small graph below, so it is drawn whole rather than as its ends.
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 200 }, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^FOLDERS · manifest/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /the whole graph is more than Claude Code can draw in a pane, so it is shown as folders/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /The whole graph is too big for this pane, so it is shown as folders/ })).toBeDefined()
   // A small graph (upstream of a report, away from the 600) is still drawn whole.
   await $.command.run({ command: 'lineage', args: 'rpt_finance_weekly', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
   await clock.settle()
@@ -1496,7 +1496,7 @@ test('a graph too big for Claude Code to draw is shown as folders, saying why, n
   expect(await ui.find({ type: 'Text', text: /^FOLDERS · manifest/ })).toBeDefined()
   await ui.press({ key: 'lineage-view' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: /^ENDS ONLY · manifest/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^SOURCES AND SELECTED · manifest/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /shown as folders/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -1531,21 +1531,21 @@ test('an edit whose declared columns already show what it touches does not wait 
 })
 
 test("the pane's column reach Claude Code saved to a file is read from it, with no CLI call", async ($, on) => {
-  const { clock, calls, logs } = await start($, on, { persisted: { readable: true } })
+  const { clock, calls, logs, debug } = await start($, on, { persisted: { readable: true } })
   await $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
   await clock.settle()
   expect(calls).toContain('mcp:impact_analysis:revenue')
   expect(calls).not.toContain('cli:impact_analysis:revenue')
-  expect(logs.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
+  expect(debug.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
 })
 
 test("the pane's saved long answer the plugin cannot read is asked of the CLI, not taken as no answer", async ($, on) => {
-  const { clock, calls, logs } = await start($, on, { persisted: { readable: false } })
+  const { clock, calls, logs, debug } = await start($, on, { persisted: { readable: false } })
   await $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
   await clock.settle()
   expect(calls.indexOf('mcp:impact_analysis:revenue')).toBeLessThan(calls.indexOf('cli:impact_analysis:revenue'))
   expect(calls.indexOf('mcp:impact_analysis:revenue')).toBeGreaterThan(-1)
-  expect(logs.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
+  expect(debug.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
 })
 
 test('an edit asks the CLI for its column trace, never MCP, even with the MCP server up', async ($, on) => {
@@ -1712,7 +1712,7 @@ for (const [shape, result] of [
 ] as const) {
   test(`following Claude's own dbt_lineage call in a package repo follows the node it answered for (${shape}), in the package`, async ($, on) => {
     const manifest = { ...MANIFEST, nodes: { 'model.shop_tests.fct_orders': { resource_type: 'model', name: 'fct_orders', original_file_path: 'models/fct_orders.sql', depends_on: { nodes: [] }, config: { materialized: 'view' }, columns: {} }, ...MANIFEST.nodes } }
-    const { clock, logs } = await start($, on, {
+    const { clock, logs, debug } = await start($, on, {
       packageRepo: true,
       manifest,
       // The package's file is newer than the manifest: said only when the package's own node, in the package, is followed.
@@ -1723,10 +1723,10 @@ for (const [shape, result] of [
     await $.tool.call({ tool: 'mcp__plugin_altimate-code_altimate-code__dbt_lineage', manifest_path: `${ROOT}/integration_tests/target/manifest.json`, model: 'fct_orders' } as any)
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed after the manifest was written/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed since the last (compile|parse)/ })).toBeDefined()
     await ui.unmount()
     // The pane's project is the package, which borrows integration_tests' manifest: not integration_tests.
-    expect(logs.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · '))).toBe(true)
+    expect(debug.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · '))).toBe(true)
   })
 }
 
@@ -2671,14 +2671,14 @@ test('bare /lineage asks for warehouse lineage on the model shown', async ($, on
 })
 
 test("the pane's MCP column trace that never answers is given up on, and the CLI answers instead", async ($, on) => {
-  const { clock, calls, logs } = await start($, on, { mcpHang: 'impact_analysis' })
+  const { clock, calls, logs, debug } = await start($, on, { mcpHang: 'impact_analysis' })
   const asked = $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
   await clock.advance(61_000)
   await asked
   await clock.settle()
   expect(calls.indexOf('mcp:impact_analysis:revenue')).toBeGreaterThan(-1)
   expect(calls.indexOf('mcp:impact_analysis:revenue')).toBeLessThan(calls.indexOf('cli:impact_analysis:revenue'))
-  expect(logs.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
+  expect(debug.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
 })
 
 test('each cd in a command moves the folder it reads from, after any separator or blank line', () => {
@@ -2828,8 +2828,8 @@ test('a graph wider than the pane opens as its ends, which fit, with its dashboa
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 50 }, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^ENDS ONLY/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /wider than the pane: ends only · v for the whole graph/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^SOURCES AND SELECTED/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Showing sources and the selected model only\. Press v for the whole graph\./ })).toBeDefined()
   // No window onto a wider canvas: nothing runs off the right.
   expect(await ui.find({ type: 'Text', text: /columns \d+–\d+ of \d+/ })).toBeUndefined()
   // The dashboard is in view: drawn as a box, or named under the drawing.
@@ -2913,10 +2913,10 @@ test('a shell command that fails after rewriting a model (python3 … && dbt tes
 
 test('the log line for a column one model reads says "1 model", not "1 models"', async ($, on) => {
   const one = { ...REACH, column_reach: { ...REACH.column_reach, models: [REACH.column_reach.models[0]] } }
-  const { clock, logs } = await start($, on, { reach: one })
+  const { clock, logs, debug } = await start($, on, { reach: one })
   await $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
   await clock.settle()
-  expect(logs.some(line => line.endsWith('impact_analysis(fct_orders, column: revenue) · read by 1 model'))).toBe(true)
+  expect(debug.some(line => line.endsWith('impact_analysis(fct_orders, column: revenue) · read by 1 model'))).toBe(true)
 })
 
 test("a schema.yml edited after the manifest was written says so: the pane's test count comes from it", async ($, on) => {
@@ -2927,7 +2927,7 @@ test("a schema.yml edited after the manifest was written says so: the pane's tes
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const warning = /⚠ schema\.yml changed after the manifest was written: run `dbt parse`, then press r$/
+  const warning = /⚠ schema\.yml changed since the last parse$/
   expect(await ui.find({ type: 'Text', text: warning })).toBeUndefined()
   // Claude removes the model's tests from its schema.yml.
   ymlMtime = 5
@@ -2945,7 +2945,7 @@ test("a schema.yml deleted after the manifest was written says so: the pane's te
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const warning = /⚠ schema\.yml was removed after the manifest was written: run `dbt parse`, then press r$/
+  const warning = /⚠ schema\.yml was removed since the last parse$/
   expect(await ui.find({ type: 'Text', text: warning })).toBeUndefined()
   deleted = true
   await $.tool.call({ tool: 'Bash', command: `rm ${YML}` } as any)
@@ -2992,7 +2992,7 @@ test("a manifest over 4 MiB: the schema.yml altimate-code's graph names is check
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const warning = /⚠ schema\.yml changed after the manifest was written: run `dbt parse`, then press r$/
+  const warning = /⚠ schema\.yml changed since the last parse$/
   expect(await ui.find({ type: 'Text', text: warning })).toBeUndefined()
   ymlMtime = 5
   await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/${YML}`, old_string: 'tests:', new_string: '' })
@@ -3157,12 +3157,12 @@ test('desktop: Run dbt compile runs the compile in the project, then reloads the
   await ui.unmount()
 })
 
-test('routine trace lines go to the transcript with a terminal attached and to the debug log when only an app draws', async ($, on) => {
+test('routine trace lines never reach the transcript, with a terminal attached or not', async ($, on) => {
   const { clock, logs, debug } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
-  expect(logs.some(line => line.startsWith('lineage-pane · '))).toBe(true)
-  expect(debug.some(line => line.startsWith('lineage-pane · '))).toBe(false)
+  expect(logs.some(line => line.startsWith('lineage-pane · '))).toBe(false)
+  expect(debug.some(line => line.startsWith('lineage-pane · '))).toBe(true)
 })
 
 test('routine trace lines go to the debug log when no terminal is attached', async ($, on) => {
@@ -3190,7 +3190,7 @@ test('desktop: the header is the model name, a Table subtitle, secondary Refresh
   await ui.unmount()
   // The terminal keeps its own title and link.
   const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await terminal.find({ type: 'Text', text: 'mod · lineage-pane' })).toBeDefined()
+  expect(await terminal.find({ type: 'Text', text: 'Lineage' })).toBeDefined()
   expect((await terminal.find({ key: 'lineage-refresh' })).props.variant).toBeUndefined()
   await terminal.unmount()
 })

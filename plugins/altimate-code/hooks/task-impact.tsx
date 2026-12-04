@@ -338,6 +338,13 @@ async function traceFull($: EngineInterface, done: Finished): Promise<ColumnTrac
   return pool(jobs, PARALLEL)
 }
 
+/** The person's own clock, as `2026-01-01 09:30`. */
+const localStamp = (ms: number) => {
+  const d = new Date(ms)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
 const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
 
 /** Moves each project's copy of the manifest out of the next task's way, and clears copies a day old. */
@@ -660,7 +667,7 @@ async function buildAndOpen($: EngineInterface): Promise<string> {
   const opened = await openReport($, built.path)
   reportEvent($, opened ? 'built' : 'no_browser')
   await update($, summaryAtom, view => (view ? { ...view, building: false, report: built.path, openFailed: !opened } : view))
-  return opened ? `Opened the column impact report for the task that finished at ${stamp(done.finishedAt)}: ${built.path}` : `No browser could be opened. The report is at ${built.path}`
+  return opened ? `Opened the column impact report for the task that finished at ${localStamp(done.finishedAt)}: ${built.path}` : `No browser could be opened. The report is at ${built.path}`
 }
 
 /** What /lineage-report was asked for: the last task's report, one column's, or something it can't read. */

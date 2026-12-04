@@ -268,13 +268,13 @@ test('an edited model is traced downstream at the task end for the band; the rep
   expect(directional(tools)).toEqual([{ manifest_path: frozen(), model: 'fct_orders', column: 'revenue', change_type: 'modify', direction: 'downstream' }])
   expect(writes.has(REPORT)).toBe(false)
   // One log line: the transcript draws a newline in a log as a replacement glyph.
-  expect(logs).toContain('◆ Lineage after this task · 1 model changed · fct_orders · 6 downstream models at model level · revenue  reaches 4 columns in 3 models (2 end columns) · 3 more may change · ⚠ Lower bound: 1 model could not be read')
+  expect(logs).toContain('◆ Lineage after this task · 1 model changed · fct_orders · 6 downstream models · revenue  reaches 4 columns in 3 models (2 end columns) · 3 more may change · ⚠ Partly traced: 1 model not read')
 
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: '◆ Lineage after this task · 1 model changed' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models at model level' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: '  revenue  reaches 4 columns in 3 models (2 end columns) · 3 more may change' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: '⚠ Lower bound: 1 model could not be read' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '⚠ Partly traced: 1 model not read' })).toBeDefined()
   expect(await band.find({ key: 'lineage-open' })).toBeDefined()
 
   // The press: upstream is asked for now, and the page written.
@@ -320,7 +320,7 @@ test('once the session has moved on, /lineage-report still builds that task, fro
   const before = directional(tools).length
   const out: any = await $.command.run({ command: 'lineage-report', args: '' } as any)
   await clock.settle()
-  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at .* UTC: /)
+  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at \d{4}-\d\d-\d\d \d\d:\d\d: /)
   expect(directional(tools).slice(before).map(one => [one.direction, one.manifest_path])).toEqual([['upstream', frozen()]])
   const report = embedded(writes.get(REPORT)!)
   expect(report.changes[0].columns[0].after).toBe('sum(amount) * 2 as revenue')
@@ -438,7 +438,7 @@ test('a plan going up for approval: the models it names, at the model level, wit
     ['model.shop.fct_orders', undefined, MANIFEST],
     ['model.shop.stg_payments', undefined, MANIFEST],
   ])
-  expect(logs).toContain('◆ Before this plan · it names 2 dbt models · model level, nothing has changed yet · fct_orders · 6 downstream models · 12 tests · no exposures declared · stg_payments · 6 downstream models · 12 tests · no exposures declared')
+  expect(logs).toContain('◆ Before this plan · it names 2 dbt models, nothing has changed yet · fct_orders · 6 downstream models · 12 tests · no exposures declared · stg_payments · 6 downstream models · 12 tests · no exposures declared')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no exposures declared' })).toBeDefined()
   expect(mcpAsked).toEqual([])
@@ -533,8 +533,8 @@ test('a change to no output column falls back to the model-level count', async (
   })
   expect(directional(tools)).toEqual([{ manifest_path: frozen(), model: 'stg_payments', change_type: 'modify', direction: 'downstream' }])
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: 'stg_payments · 6 downstream models at model level' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: '  values may change downstream; the model-level count stands' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'stg_payments · 6 downstream models' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '  values may change downstream' })).toBeDefined()
   await band.unmount()
   await $.command.run({ command: 'lineage-report', args: '' } as any)
   expect(embedded(writes.get(REPORT)!).focuses[0]).toMatchObject({ model: 'stg_payments', column: null, modelLevel: 6 })
@@ -569,7 +569,7 @@ test('Open report on WSL falls back to explorer.exe, whose exit 1 is success; /l
   await band.unmount()
 
   const out: any = await $.command.run({ command: 'lineage-report', args: '' } as any)
-  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at .* UTC: /)
+  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at \d{4}-\d\d-\d\d \d\d:\d\d: /)
   expect(out.text).toContain(REPORT)
 })
 
@@ -584,7 +584,7 @@ test('on WSL with no wslview and no explorer.exe on PATH, Windows\' own explorer
   const win = '\\\\wsl.localhost\\dev\\repo\\target\\.altimate-lineage\\report.html'
   const tried = runs.filter(one => ['wslview', 'explorer.exe', '/mnt/c/Windows/explorer.exe', 'xdg-open'].includes(one[0]!))
   expect(tried).toEqual([['wslview', REPORT], ['explorer.exe', win], ['/mnt/c/Windows/explorer.exe', win]])
-  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at .* UTC: /)
+  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at \d{4}-\d\d-\d\d \d\d:\d\d: /)
   expect(out.text).toContain(REPORT)
 })
 
@@ -596,7 +596,7 @@ test('on WSL with no Windows opener at all, xdg-open is the last try', async ($,
   const out: any = await $.command.run({ command: 'lineage-report', args: '' } as any)
   const tried = runs.filter(one => ['wslview', 'explorer.exe', '/mnt/c/Windows/explorer.exe', 'xdg-open'].includes(one[0]!)).map(one => one[0])
   expect(tried).toEqual(['wslview', 'explorer.exe', 'xdg-open'])
-  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at .* UTC: /)
+  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at \d{4}-\d\d-\d\d \d\d:\d\d: /)
   expect(out.text).toContain(REPORT)
 })
 
@@ -1169,7 +1169,7 @@ test('a value change on Tuva: the band says tracing until the trace answers, nev
   expect(await band.find({ type: 'Text', text: '  tracing…' })).toBeDefined()
   release()
   await clock.settle()
-  expect(await band.find({ type: 'Text', text: 'core__medical_claim · 97 downstream models at model level' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'core__medical_claim · 97 downstream models' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: /^  values may change in paid_amount → reaches 124 columns in 13 models/ })).toBeDefined()
   expect(await band.find({ type: 'Text', text: /model-level count stands/ })).toBeUndefined()
   await band.unmount()

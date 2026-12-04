@@ -338,7 +338,9 @@ export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report:
       .filter(one => one.column !== null)
       .map(one => {
         const reach = one.down && !one.unknown ? reachOf(one.down) : null
-        for (const entry of one.down?.unresolved ?? []) unresolved.add(one.down!.nodes[entry.model]?.id ?? one.down!.nodes[entry.model]?.name ?? String(entry.model))
+        // A model the trace did reach is read, whatever else the engine listed for it: the pane says so, and so does the band.
+        const reached = new Set((one.down?.columns ?? []).filter(col => col.hop > 0).map(col => col.model))
+        for (const entry of (one.down?.unresolved ?? []).filter(entry => !reached.has(entry.model))) unresolved.add(one.down!.nodes[entry.model]?.id ?? one.down!.nodes[entry.model]?.name ?? String(entry.model))
         // A reach left unknown by models read only in part: those count as unread too, so the footer never says all were read.
         if (one.unknown) for (const entry of Array.isArray(one.down?.may_carry) ? one.down!.may_carry : []) if (PARTLY_READ.has(String((entry as any)?.reason ?? ''))) unresolved.add(String((entry as any)?.id ?? (entry as any)?.name))
         // Read in full but passing the value on unnamed: the footer says so, never that the reach is settled.
@@ -359,11 +361,11 @@ export function summaryLines(view: TaskSummaryView): string[] {
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   const lines = [`◆ Lineage after this task · ${plural(view.models.length, 'model')} changed`]
   for (const model of view.models) {
-    lines.push(`${model.name}${model.modelLevel !== null ? ` · ${plural(model.modelLevel, 'downstream model')} at model level` : ''}`)
+    lines.push(`${model.name}${model.modelLevel !== null ? ` · ${plural(model.modelLevel, 'downstream model')}` : ''}`)
     // No output column changed: while the names it rewrote are traced, nothing that reads as the answer.
     if (model.columns.length === 0 && view.state === 'tracing') lines.push('  tracing…')
     // None whose values change could be named: the values may still change.
-    else if (model.columns.length === 0) lines.push(model.modelLevel === 0 ? '  no model reads it downstream' : '  values may change downstream; the model-level count stands')
+    else if (model.columns.length === 0) lines.push(model.modelLevel === 0 ? '  no model reads it downstream' : '  values may change downstream')
     for (const col of model.columns) {
       // A column named by its values changing, not by its select item: said so.
       const name = col.value ? `values may change in ${col.name} →` : `${col.name} `
@@ -385,11 +387,11 @@ export function summaryLines(view: TaskSummaryView): string[] {
   // The tick only when nothing was left out: a changed column past the three traced may reach models the traced ones do not.
   if (view.unresolved > 0 || view.truncated || (view.unseen ?? 0) > 0) {
     const why = [
-      view.unresolved ? `${plural(view.unresolved, 'model')} could not be read` : '',
+      view.unresolved ? `${plural(view.unresolved, 'model')} not read` : '',
       view.unseen ? `${plural(view.unseen, 'model')} may read it without naming it` : '',
       view.truncated ? 'the trace hit its limit' : '',
     ].filter(Boolean).join('; ')
-    lines.push(`⚠ Lower bound: ${why}`)
+    lines.push(`⚠ Partly traced: ${why}`)
   } else if (view.state === 'ready' && view.models.some(one => one.columns.some(col => col.reach)) && view.models.every(one => !one.more)) {
     lines.push('✓ Every downstream model was read')
   }
@@ -400,7 +402,7 @@ export function summaryLines(view: TaskSummaryView): string[] {
 export function planLines(view: PlanImpactView): string[] {
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   const total = view.models.length + view.more
-  const lines = [`◆ Before this plan · it names ${plural(total, 'dbt model')} · model level, nothing has changed yet`]
+  const lines = [`◆ Before this plan · it names ${plural(total, 'dbt model')}, nothing has changed yet`]
   for (const model of view.models) {
     if (view.state === 'tracing' && model.modelLevel === null && !model.failed) lines.push(`${model.name} · tracing…`)
     else if (model.failed) lines.push(`${model.name} · could not be read`)
