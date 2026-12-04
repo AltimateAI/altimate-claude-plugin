@@ -1907,7 +1907,7 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
     if (check && bandIsStale(`check:${check.at}:${check.model}`) && check.status !== 'running') check = null
     if (failure && bandIsStale(`failure:${failure.at}:${failure.command}`) && editedModels.size && !failure.failures.some(one => failureTouches(one, editedModels, modelOfPath))) failure = null
     // Never two bands about different models: the newer one stays.
-    if (failure && check && !failure.failures.some(one => one.name === check!.model)) {
+    if (failure && check && !failure.failures.some(one => one.name === check!.model || one.model === check!.model)) {
       if (failure.at >= check.at) check = null
       else failure = null
     }
@@ -2568,6 +2568,18 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       const widths = columnWidths(result, width)
       return result.columns.some((name, i) => widths[i]! < name.length || result.rows.some(row => cellText(row[i], 200).length > widths[i]!))
     })()
+    // Whole columns that start beyond the pane's width are not drawn at all.
+    const shownColumns = (() => {
+      if (!result || result.error || result.rows.length === 0) return result?.columns.length ?? 0
+      let used = 0
+      let n = 0
+      for (const w of columnWidths(result, width)) {
+        used += (n ? 3 : 0) + w
+        if (used > width) break
+        n++
+      }
+      return Math.max(1, n)
+    })()
     const table = (() => {
       if (!result) return <Text dimColor>Run /dbt-show &lt;model&gt;, or ask Claude to `dbt show` a model.</Text>
       if (result.error) return <Text color="error">{result.error.slice(0, 600)}</Text>
@@ -2593,7 +2605,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
             {result && !result.error && !busy ? (
               <Text dimColor>
                 {'  '}
-                {result.rows.length} row{result.rows.length === 1 ? '' : 's'} · {cut ? `${result.columns.length} of ${result.columns.length} columns · long values are shortened` : `${result.columns.length} columns`}{result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)}s` : ''} · {result.by === 'claude' ? "Claude's dbt show" : 'your query'}
+                {result.rows.length} row{result.rows.length === 1 ? '' : 's'} · {shownColumns < result.columns.length ? `${shownColumns} of ${result.columns.length} columns fit · widen the pane or select fewer columns` : cut ? `${result.columns.length} columns · long values are shortened` : `${result.columns.length} columns`}{result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)}s` : ''} · {result.by === 'claude' ? "Claude's dbt show" : 'your query'}
               </Text>
             ) : null}
           </Text>

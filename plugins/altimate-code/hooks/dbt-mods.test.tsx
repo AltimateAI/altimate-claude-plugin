@@ -1813,12 +1813,13 @@ test('/dbt-show runs dbt show for a model, and Re-run runs it again; an error sh
   await ui.unmount()
 })
 
-test('terminal: results cut to the pane say values are shortened, and promise no sideways scroll', async ($, on) => {
+test('terminal: results wider than the pane say how many columns fit, never promise a sideways scroll, and never claim all columns', async ($, on) => {
   const { clock } = await start($, on)
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
   const ui = await $.ui.mount({ ...RESULTS, props: { ...RESULTS.props, bodyColumns: 6 }, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /long values are shortened/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\d of 2 columns fit/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /2 of 2 columns/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /scroll sideways/ })).toBeUndefined()
   await ui.unmount()
 })
