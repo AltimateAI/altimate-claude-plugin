@@ -348,10 +348,12 @@ async function loadManifest($: EngineInterface, path: string): Promise<LoadedMan
 /** The schema file in the model folders that describes the column, for a model whose manifest has no patch_path or an out-of-date one. */
 async function schemaFileWith($: EngineInterface, project: Project, model: string, column: string): Promise<{ path: string; text: string } | null> {
   const queue = project.models.map(folder => `${project.root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
-  let budget = 300
+  // Only folders and yml files count against the budget: a folder of many SQL files does not hide the schema file beside it.
+  let budget = 400
   while (queue.length > 0 && budget > 0) {
     const dir = queue.shift()!
     for (const entry of await $.fs.list(dir).catch(() => [])) {
+      if (entry.kind !== 'dir' && !/\.ya?ml$/i.test(entry.name)) continue
       if (--budget < 0) break
       const path = `${dir}/${entry.name}`
       if (entry.kind === 'dir') {
