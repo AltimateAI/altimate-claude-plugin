@@ -3392,3 +3392,11 @@ test('b still goes back after a walk crosses to a sibling, and refresh works on 
   expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
   await ui.unmount()
 })
+
+test('a source with no known columns shows no c, and a list whose summary cannot expand shows no ]', async ($, on) => {
+  const { ui, press } = await walkPane($, on, 'terminal', WALK_FILES, 'stg_orders')
+  await press('lineage-up')
+  expect(await ui.find({ key: 'lineage-column' })).toBeUndefined()
+  expect(await ui.find({ key: 'lineage-fold-down' })).toBeUndefined()
+  await ui.unmount()
+})

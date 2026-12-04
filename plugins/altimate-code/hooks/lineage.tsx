@@ -1982,8 +1982,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       if (view !== 'ends' && view !== 'list') return false
       if (expanded[side]) return true
       if (view === 'ends') return (drawn?.folded[side].length ?? 0) > 0
-      const rows = side === 'up' ? upstreamArt(graph, focus.model, false, width - 4) : downstreamArt(graph, focus.model, false)
-      return rows.some(row => row.some(cell => /\d+ more/.test(cell.text)))
+      const art = (open: boolean) => JSON.stringify((side === 'up' ? upstreamArt(graph, focus.model, open, width - 4) : downstreamArt(graph, focus.model, open)).map(row => row.map(cell => cell.text)))
+      return art(false) !== art(true)
     }
     if (onDesktop) {
       const fromText = focus.via === 'tools' ? 'From Altimate column lineage' : focus.via === 'sql' ? 'From SQL files' : 'From dbt manifest'
@@ -2410,7 +2410,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           {/* U and D fold a side's long list; the graph and folders draw everything, so there is nothing to fold there. */}
           {foldable('up') && <Button key="lineage-fold-up" plain hotkey="[" label={expanded.up ? 'fold upstream' : 'all upstream'} onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
           {foldable('down') && <Button key="lineage-fold-down" plain hotkey="]" label={expanded.down ? 'fold downstream' : 'all downstream'} onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
-          <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />
+          {columnNames.length > 0 && <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />}
           {(
             <Button
               key="lineage-view"
