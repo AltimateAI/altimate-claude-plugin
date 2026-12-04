@@ -279,10 +279,8 @@ async function instanceName($: EngineInterface): Promise<string | null> {
   if (!dir) return null
   const config = await $.fs.read(`${dir}/.altimate/altimate.json`).catch(() => null)
   const raw = config === null ? null : parseJson<{ altimateInstanceName?: unknown }>(String(config))?.altimateInstanceName
-  if (typeof raw !== 'string') return null
-  // The CLI reads ${env:NAME} in its config fields.
-  const reference = /^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(raw.trim())
-  const name = reference ? await $.env.get(reference[1]!).catch(() => undefined) : raw
+  // A reference such as ${env:NAME} is not a name: the engine reads only variables named in the source, so it gives no page.
+  const name = raw
   return typeof name === 'string' && INSTANCE_NAME.test(name) ? name : null
 }
 

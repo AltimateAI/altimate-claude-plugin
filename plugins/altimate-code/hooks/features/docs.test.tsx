@@ -220,6 +220,8 @@ const DOWNSTREAM_AFTER = `models:
 type Options = {
   /** The first impact trace fails, as one that runs out of its round does. */
   reachFailsOnce?: boolean
+  /** The first trace runs out of time and the background retry is refused for credits. */
+  reachRefusedLate?: boolean
   refuse?: boolean
   downstream?: string
   reach?: Record<string, unknown>
@@ -274,7 +276,8 @@ async function start($: any, on: any, options: Options = {}) {
   on('session.root', () => ({ value: ROOT }))
   on('ui.open', () => ({ value: {} }))
   on('ui.log', () => ({ value: undefined }))
-  on('ui.toast', () => ({ value: undefined }))
+  const toasts: string[] = []
+  on('ui.toast', (_: unknown, e: any) => (toasts.push(String(e.message ?? e.text ?? '')), { value: undefined }))
   const statuses: (string | undefined)[] = []
   on('ui.status', (_: unknown, e: { text?: string }) => {
     statuses.push(e.text)
@@ -303,7 +306,7 @@ async function start($: any, on: any, options: Options = {}) {
         missingRead = false
         throw new Error('ENOENT')
       }
-      if (options.reachFailsOnce && schemaReads >= 3) return { value: AFTER }
+      if ((options.reachFailsOnce || options.reachRefusedLate) && schemaReads >= 3) return { value: AFTER }
       const step = schemaReads++ % 3
       if (clearing) return { value: step === 0 ? AFTER : BEFORE }
       return { value: step === 0 || (step === 2 && options.stale) ? BEFORE : AFTER }
@@ -356,6 +359,8 @@ async function start($: any, on: any, options: Options = {}) {
       return { value: { exitCode: options.coverage === null ? 1 : 0, stdout: JSON.stringify(body), stderr: '' } }
     }
     if (options.reachFailsOnce && reachTries++ === 0) throw new Error('out of time')
+    if (options.reachRefusedLate && reachTries++ === 0) throw new Error('out of time')
+    if (options.reachRefusedLate) return { value: { exitCode: 1, stdout: JSON.stringify({ status: 'error', output: 'API POST /dbt/v3/sql_lineage failed with status 402', metadata: {} }), stderr: '' } }
     return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: options.reach ?? REACH }), stderr: '' } }
   })
   on('tool.call', () => ({ result: { ok: true } }))
@@ -363,6 +368,7 @@ async function start($: any, on: any, options: Options = {}) {
   await clock.settle()
   return {
     clock,
+    toasts,
     calls,
     toolArgs,
     submitted,
@@ -986,4 +992,12 @@ test('a second description written while an offer is pending is traced and offer
   const again: any = await $.tool.call(EDIT)
   await clock.settle()
   expect(again.context).toContain('◆ docs · "customer_id": 2 downstream columns can take this description · /propagate ("fct_orders.customer_id", "dim_customers.id")')
+})
+
+test('a background trace refused for credits says so in a toast, with no status or endpoint', async ($, on) => {
+  const { clock, toasts } = await start($, on, { reachRefusedLate: true })
+  await $.tool.call(EDIT)
+  await clock.settle()
+  expect(toasts).toContain("Your Altimate workspace has no credits left, so the downstream columns can't be traced.")
+  expect(toasts.join(' ')).not.toMatch(/API POST|402/)
 })

@@ -547,6 +547,8 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       if (!own()) return
       const done = await build(answers)
       if (!own()) return
+      // A refusal for credits is the one failure the person can act on: it is said here, as the round that asked is over.
+      for (const line of done.lines) if (line.includes('has no credits left')) await $.ui.toast(line.replace(/^◆ docs · /, ''), { timeoutMs: 8000 }).catch(() => {})
       await publish(done.groups, own)
     })
   }
