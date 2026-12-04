@@ -201,29 +201,16 @@ export type Span = { start: number; end: number; text: string }
 export function cteSpan(source: string, name: string, line?: number): Span | null {
   const bare = blanked(source)
   const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)(${escape(name.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')))})\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
-  // Of the definitions of that name, the outermost one: a CTE inside another CTE is not the model's own.
-  const depthAt = (at: number) => {
-    let d = 0
-    for (let i = 0; i < at; i++) d += bare[i] === '(' ? 1 : bare[i] === ')' ? -1 : 0
-    return d
-  }
-  let head: RegExpExecArray | null = null
-  let best = Infinity
+  // A name defined more than once (nested, or in both branches of a jinja if) cannot be told apart without its line:
+  // the lines are then not shown, and the caller shows the whole SQL unhighlighted.
   const lineAt = (at: number) => bare.slice(0, at).split('\n').length
+  const found: RegExpExecArray[] = []
   for (let m = pattern.exec(bare); m; m = pattern.exec(bare)) {
-    // Given the line the CTE starts on (the profile knows it), that definition is the one asked for.
     // A quoted name is case-sensitive; a bare one is not.
     if (m[2] && m[3] !== name.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001'))) continue
-    if (line !== undefined && lineAt(m.index + m[1]!.length) === line) {
-      head = m
-      break
-    }
-    const d = depthAt(m.index)
-    if (d < best) {
-      best = d
-      head = m
-    }
+    found.push(m)
   }
+  const head = line !== undefined ? found.find(m => lineAt(m.index + m[1]!.length) === line) ?? (found.length === 1 ? found[0] : undefined) : found.length === 1 ? found[0] : undefined
   if (!head) return null
   const start = head.index + head[1]!.length
   let depth = 0

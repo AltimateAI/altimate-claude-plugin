@@ -112,18 +112,24 @@ test('a clause that feeds another consumer as well as its CTE keeps that depende
   expect(flow.edges).toContainEqual(['x', 'y'])
 })
 
-test('a three-way split and a merge beside a split use the joining glyphs ┬ and ┴, and the outermost CTE of a name wins', () => {
+test('a three-way split and a merge beside a split use the joining glyphs ┬ and ┴, and a repeated CTE name has no lines of its own', () => {
   const nodes = [node('a', 'model'), node('b', 'cte'), node('c', 'cte'), node('d', 'cte')]
   expect(laneRows(nodes as any, [['a', 'b'], ['a', 'c'], ['a', 'd']]).get('a')).toBe('●─┬─┐ ')
   const source = 'with outer_cte as (with orders as (select 1) select * from orders), orders as (select 2) select 1'
-  expect(cteSpan(source, 'orders')?.text).toBe('orders as (select 2)')
+  expect(cteSpan(source, 'orders')).toBeNull()
+})
+
+test('cteSpan: both branches of a jinja if that define the same CTE give no lines without the line', () => {
+  const source = "{% if target.name == 'prod' %}\nwith orders as (select 1)\n{% else %}\nwith orders as (select 2)\n{% endif %}\nselect * from orders"
+  expect(cteSpan(source, 'orders')).toBeNull()
+  expect(cteSpan(source, 'orders', 4)?.text).toBe('orders as (select 2)')
 })
 
 test('cteSpan: a name in a string or a quoted name is read as written; with the line, the nested definition of a repeated name', () => {
   expect(cteSpan('with orders as (select "--key" from raw)', 'orders')?.text).toBe('orders as (select "--key" from raw)')
   expect(cteSpan('with "a(b)" as (select 1)', 'a(b)')?.text).toBe('"a(b)" as (select 1)')
   const source = 'with orders as (\n  with orders as (select 2)\n  select * from orders\n),\nz as (select 1)\nselect 1'
-  expect(cteSpan(source, 'orders')?.start).toBe(1)
+  expect(cteSpan(source, 'orders')).toBeNull()
   expect(cteSpan(source, 'orders', 2)).toEqual({ start: 2, end: 2, text: 'orders as (select 2)' })
 })
 

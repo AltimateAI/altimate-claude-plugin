@@ -556,6 +556,24 @@ test('terminal: with the model file read, a CTE shows its own lines with real li
   await ui.unmount()
 })
 
+test('terminal: a CTE name defined twice in the model file shows the whole formatted SQL, not one of the two definitions', async ($, on) => {
+  const file = ['{% if target.name == "prod" %}', 'with paid as (select 1 as a)', '{% else %}', 'with paid as (select 2 as a)', '{% endif %}', 'select * from paid'].join('\n')
+  const { clock } = await start($, on, { sql: file })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'node-paid' })
+  await clock.settle()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(code.props.startLine).toBe(1)
+  expect(code.props.source).toContain('from orders')
+  expect(code.props.source).not.toContain('{% if')
+  expect(await ui.find({ type: 'Text', text: /lines \d+-\d+ of/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('a node label never loops on a clause that feeds itself, and a model that is named like a clause keeps its name', () => {
   const graph: any = {
     nodes: [
