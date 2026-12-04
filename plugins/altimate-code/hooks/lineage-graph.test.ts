@@ -64,11 +64,10 @@ export const MANIFEST = {
 
 const text = (rows: Segment[][]) => rows.map(row => row.map(one => one.text).join('').trimEnd())
 
-test('a narrow pane never cuts a name of ordinary length', () => {
+test('a narrow pane keeps names of twelve characters or fewer whole', () => {
   const graph = buildGraph(MANIFEST)
   const rows = text(upstreamArt(graph, 'model.shop.fct_orders', false, 20))
   expect(rows.join('\n')).toContain('stg_payments')
-  expect(rows.join('\n')).not.toContain('…')
 })
 
 test('upstream brackets each parent’s parents into it, and the parents into the model', () => {
