@@ -582,9 +582,26 @@ export function failuresFrom(runResults: unknown, manifest?: { nodes?: Record<st
       message: cutMessage(stripAnsi(String(one?.message ?? '')).trim()),
       path: typeof node?.original_file_path === 'string' ? node.original_file_path : null,
       failures: typeof one?.failures === 'number' ? one.failures : null,
+      ...(id.startsWith('test.') && testModel(node) && { model: testModel(node)! }),
     })
   }
   return out
+}
+
+/** The name of the node a manifest test node is attached to, or null when the manifest does not say. */
+function testModel(node: any): string | null {
+  const nodes: unknown[] = Array.isArray(node?.depends_on?.nodes) ? node.depends_on.nodes : []
+  const attached = typeof node?.attached_node === 'string' ? node.attached_node : nodes.find(one => typeof one === 'string' && /^(model|seed|snapshot)\./.test(one))
+  return typeof attached === 'string' ? attached.split('.')[2] || null : null
+}
+
+/**
+ * Whether a failure concerns one of the edited models. A test is about the model it is attached to (not
+ * its own name); a test whose model is unknown is taken as related to every edited model.
+ */
+export function failureTouches(one: DbtFailure, edited: ReadonlySet<string>, modelOfPath: (path: string) => string): boolean {
+  if (one.kind === 'test') return one.model ? edited.has(one.model) : true
+  return edited.has(one.name) || edited.has(modelOfPath(one.path ?? ''))
 }
 
 /** The failures with each generic test's readable name from the manifest's test metadata, where it gives one. */

@@ -160,8 +160,16 @@ export function register(on: On, context: FeatureContext) {
       return { text: last ? `Last estimate: ${last.target} would scan ${last.display}. Run /scan-cost <model> for another.` : 'Run /scan-cost <model> to estimate the scan of a model.' }
     }
     // A warehouse already found not to be BigQuery is answered at once, without starting the adapter again.
+    // The finding holds only for the directory it was made in and for its ten minutes, as at the gate.
     const known = (await read($, costAtom))?.unsupportedAdapter
-    if (known) return { text: onlyBigQuery(known) }
+    if (known) {
+      const here = newLook()
+      const dir = await sessionDir($, here, seenDir)
+      const sameDir = !here.lost && (seenDir === null || dir === seenDir)
+      const fresh = unsupportedSince != null && (await $.clock.now()) - unsupportedSince < UNSUPPORTED_KEEP_MS
+      if (sameDir && fresh) return { text: onlyBigQuery(known) }
+      await forgetUnsupported($)
+    }
     const began = await $.clock.now()
     // The wait is short (the user is looking at the screen); the estimate's own budget starts when the wait ends, at the latest.
     const look = newLook()

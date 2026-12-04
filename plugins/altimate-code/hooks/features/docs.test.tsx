@@ -590,6 +590,39 @@ test('a model that selects * says that only the manifest columns are counted, ev
   expect(result.context.join('\n')).toContain('so only the columns the manifest lists are counted')
 })
 
+const SQL_EDIT = { tool: 'Edit' as const, file_path: `${ROOT}/models/staging/stg_orders.sql`, old_string: 'a', new_string: 'b' }
+
+test('the coverage shown counts a description just written, and counts it missing again once the schema removes it', async ($, on) => {
+  const coverage = { success: true, model: 'stg_orders', has_description: true, output_columns: ['order_id', 'customer_id'], documented: ['order_id'], missing: ['customer_id'], percent: 50 }
+  const { clock, clear } = await start($, on, { coverage })
+  await $.tool.call(SQL_EDIT)
+  await clock.settle()
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const written = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await written.find({ type: 'Text', text: /stg_orders: 2 of 2 columns documented \(100%\)/ })).toBeDefined()
+  await written.unmount()
+
+  clear()
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const removed = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await removed.find({ type: 'Text', text: /stg_orders: 1 of 2 columns documented \(50%\) · no description: customer_id/ })).toBeDefined()
+  await removed.unmount()
+})
+
+test('a schema edit leaves the coverage of a model it does not document unchanged', async ($, on) => {
+  const coverage = { success: true, model: 'fct_orders', has_description: true, output_columns: ['customer_id'], documented: [], missing: ['customer_id'], percent: 0 }
+  const { clock } = await start($, on, { coverage })
+  await $.tool.call({ ...SQL_EDIT, file_path: `${ROOT}/models/marts/fct_orders.sql` })
+  await clock.settle()
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /fct_orders: 0 of 1 columns documented \(0%\)/ })).toBeDefined()
+  await pane.unmount()
+})
+
 test('Apply clears the offers it sent, not a group whose columns were all unticked', () => {
   const make = (column: string) => ({
     model: 'stg_orders',

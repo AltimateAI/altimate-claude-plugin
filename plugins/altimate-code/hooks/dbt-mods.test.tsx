@@ -560,6 +560,7 @@ kitTest('a failed dbt command is read from run_results.json by node name, and fr
       message: 'Runtime Error in test not_null_orders_amount (models/schema.yml)\n  Binder Error: Referenced column "amount" not found in FROM clause!',
       path: 'models/schema.yml',
       failures: null,
+      model: 'orders',
     },
   ])
   // Without the manifest, a test's name is still the part before its hash.
@@ -1695,6 +1696,33 @@ test('terminal: the failed-run band keeps its buttons on one spaced line, and a 
   await later.unmount()
 })
 
+test('terminal: a failed test of the edited model keeps the band, as its model is the test\'s, not its name', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  await $.turn.start({ text: 'fix orders', turnId: 'next' })
+  await $.tool.call({ tool: 'Edit', file_path: ORDERS, old_string: 'select *', new_string: 'select  *' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'dbt-fix' })).toBeDefined()
+  await band.unmount()
+})
+
+test('terminal: a failure published while no terminal is attached belongs to its own turn, so a later turn hides it', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  // Nothing has rendered the band yet: the next turn edits another model before any terminal attaches.
+  await $.turn.start({ text: 'another task', turnId: 'next' })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/staging/stg_orders.sql`, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'dbt-fix' })).toBeUndefined()
+  await band.unmount()
+})
+
 test('Fix with Altimate Code hands the failure to altimate-code; a later passing run clears the band', async ($, on) => {
   const { clock, prompts, setBash } = await start($, on)
   setBash({ stdout: BUILD_FAILED, isError: true })
@@ -1782,6 +1810,16 @@ test('/dbt-show runs dbt show for a model, and Re-run runs it again; an error sh
   await ui.press({ key: 'results-rerun' })
   await clock.settle()
   expect(runs.filter(argv => argv[1] === 'show' && !argv.includes('--inline')).length).toBe(2)
+  await ui.unmount()
+})
+
+test('terminal: results cut to the pane say values are shortened, and promise no sideways scroll', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, props: { ...RESULTS.props, bodyColumns: 6 }, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /long values are shortened/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /scroll sideways/ })).toBeUndefined()
   await ui.unmount()
 })
 

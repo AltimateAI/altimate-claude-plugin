@@ -441,7 +441,8 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   })
   // The coverage shown comes from the manifest, which a description just written to the schema is not in yet:
   // the schema is read again, so a column it now describes is counted.
-  await update($, docsAtom, prev => (prev?.coverage ? { ...prev, coverage: withWrittenDescriptions(prev.coverage, written) } : prev))
+  const before = columnDescriptions(file.before ?? '')
+  await update($, docsAtom, prev => (prev?.coverage ? { ...prev, coverage: withWrittenDescriptions(prev.coverage, project.root, written, before) } : prev))
   await showStatus($)
   if (!changed.length) return []
   if (!(await $.fs.exists(project.manifest).catch(() => false))) {
@@ -493,12 +494,27 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   return lines
 }
 
-/** The coverage with each column the schema now describes counted as documented. */
-function withWrittenDescriptions(view: DocsCoverageView, written: Map<string, string>): DocsCoverageView {
-  const done = view.missing.filter(column => (written.get(`${view.model}.${column}`) ?? '').trim() !== '')
-  if (done.length === 0) return view
-  const documented = view.documented + done.length
-  return { ...view, documented, missing: view.missing.filter(column => !done.includes(column)), percent: view.total > 0 ? Math.round((documented / view.total) * 100) : view.percent }
+/**
+ * The coverage recomputed from the schema just written, for the columns that file mentions now or mentioned
+ * before: one it describes counts as documented, one it no longer describes (removed or emptied) as missing
+ * again. It applies only to the coverage of the same project and a model the file documents; other columns,
+ * and other models' coverage, stay as they were read.
+ */
+function withWrittenDescriptions(view: DocsCoverageView, root: string, written: Map<string, string>, before: Map<string, string>): DocsCoverageView {
+  if (!view.columns || view.root !== root) return view
+  const mentioned = [...written.keys(), ...before.keys()].filter(key => key.startsWith(`${view.model}.`))
+  if (mentioned.length === 0) return view
+  const touched = new Set(mentioned.map(key => key.slice(view.model.length + 1)))
+  const missing = new Set(view.missing)
+  for (const column of view.columns) {
+    if (!touched.has(column)) continue
+    if ((written.get(`${view.model}.${column}`) ?? '').trim() !== '') missing.delete(column)
+    else missing.add(column)
+  }
+  const nowMissing = view.columns.filter(column => missing.has(column))
+  if (nowMissing.length === view.missing.length && nowMissing.every(column => view.missing.includes(column))) return view
+  const documented = view.columns.length - nowMissing.length
+  return { ...view, documented, missing: nowMissing, percent: view.total > 0 ? Math.round((documented / view.total) * 100) : view.percent }
 }
 
 /** The model's documentation coverage as `manifest` has it; a line for Claude when the tool is missing; null when it could not be read. */
@@ -519,6 +535,8 @@ async function coverageOf($: EngineInterface, project: Project, model: string, m
     documented: Array.isArray(meta.documented) ? meta.documented.length : 0,
     total: Array.isArray(meta.output_columns) ? meta.output_columns.length : 0,
     missing: Array.isArray(meta.missing) ? meta.missing.map(String) : [],
+    ...(Array.isArray(meta.output_columns) && { columns: meta.output_columns.map(String) }),
+    root: project.root,
     hasDescription: meta.has_description === true,
     stale: false,
   }

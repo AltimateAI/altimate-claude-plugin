@@ -29,6 +29,7 @@ import {
   doctorNote,
   explainPrompt,
   failuresFrom,
+  failureTouches,
   labelled,
   failuresFromText,
   sameFailure,
@@ -892,6 +893,8 @@ function checkEnded(file: string, mine: number, landed: CheckLanded | null) {
 
 async function setCheck($: EngineInterface, view: CheckView, current: () => boolean) {
   if (!current()) return
+  // The turn that publishes a check owns it, whether or not a terminal is attached to show it yet.
+  bandTurn.set(`check:${view.at}:${view.model}`, turnNo)
   await update($, checkAtom, () => view)
 }
 
@@ -1080,6 +1083,7 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
   const view: FailureView = { command: redactValues(command), root, verb, select, options, failures, at: await $.clock.now() }
   // A run that finished after a /clear belongs to the conversation that ran it.
   if (generation !== mineGeneration) return null
+  bandTurn.set(`failure:${view.at}:${view.command}`, turnNo)
   await update($, failureAtom, () => view)
   const names = failures.map(one => one.name)
   noteProblem(`dbt ${verb} failed`, failures[0]!.message)
@@ -1901,7 +1905,7 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
     // The terminal's bands belong to the task that made them: a later turn hides them, and a failure of
     // models this turn did not edit goes when it edits others.
     if (check && bandIsStale(`check:${check.at}:${check.model}`) && check.status !== 'running') check = null
-    if (failure && bandIsStale(`failure:${failure.at}:${failure.command}`) && editedModels.size && !failure.failures.some(one => editedModels.has(one.name) || editedModels.has(modelOfPath(one.path ?? '')))) failure = null
+    if (failure && bandIsStale(`failure:${failure.at}:${failure.command}`) && editedModels.size && !failure.failures.some(one => failureTouches(one, editedModels, modelOfPath))) failure = null
     // Never two bands about different models: the newer one stays.
     if (failure && check && !failure.failures.some(one => one.name === check!.model)) {
       if (failure.at >= check.at) check = null
@@ -2589,7 +2593,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
             {result && !result.error && !busy ? (
               <Text dimColor>
                 {'  '}
-                {result.rows.length} row{result.rows.length === 1 ? '' : 's'} · {cut ? `${result.columns.length} of ${result.columns.length} columns · scroll sideways` : `${result.columns.length} columns`}{result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)}s` : ''} · {result.by === 'claude' ? "Claude's dbt show" : 'your query'}
+                {result.rows.length} row{result.rows.length === 1 ? '' : 's'} · {cut ? `${result.columns.length} of ${result.columns.length} columns · long values are shortened` : `${result.columns.length} columns`}{result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)}s` : ''} · {result.by === 'claude' ? "Claude's dbt show" : 'your query'}
               </Text>
             ) : null}
           </Text>

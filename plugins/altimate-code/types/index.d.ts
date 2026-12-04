@@ -198,6 +198,8 @@ export type DbtFailure = {
   failures: number | null
   /** A generic test as a person reads it, from the manifest's test metadata ("accepted_values on stg_orders.status"). */
   label?: string
+  /** The model (or seed, snapshot) a failed test is attached to, when the manifest says. */
+  model?: string
 }
 
 /** The last failed dbt command Claude ran, offered for Explain and Fix. */
@@ -615,6 +617,10 @@ export interface DocsCoverageView {
   total: number
   /** Output columns without a description. */
   missing: string[]
+  /** Every output column of the model. */
+  columns?: string[]
+  /** The project folder the model belongs to. */
+  root?: string
   hasDescription: boolean
   /** Read from a manifest dbt wrote before the model's last edit; the edit's check reads it again. */
   stale: boolean
