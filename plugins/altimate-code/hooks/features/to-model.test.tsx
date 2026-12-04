@@ -697,3 +697,19 @@ test('a build that selects other models, or the model with a graph operator, sho
   expect(await ui.find({ key: 'to-model-explain' })).toBeDefined()
   await ui.unmount()
 })
+
+test('a build that failed in two models shows the error of this one', async ($, on) => {
+  const both = "09:00:00  Running with dbt=1.8.0\n09:00:01  Compilation Error in model customers (models/customers.sql)\n  'x' was not found\n09:00:02  Database Error in model order_totals (models/marts/order_totals.sql)\n  column amnt does not exist\n"
+  const { clock, prompts } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: both, isError: true } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  await clock.settle()
+  prompts.length = 0
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /does not compile: Database Error in model order_totals .*: column amnt does not exist/ })).toBeDefined()
+  await ui.press({ key: 'to-model-explain' })
+  await clock.settle()
+  expect(prompts[0]).toContain('column amnt does not exist')
+  expect(prompts[0]).not.toContain("'x' was not found")
+  await ui.unmount()
+})

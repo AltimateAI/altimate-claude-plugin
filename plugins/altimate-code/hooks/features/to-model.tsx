@@ -450,7 +450,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // A failure of a command that does not select the model is its own only when an error line of the output names it.
   if (failed && !runs.some(one => names(one)) && !failsModel(output, view.name)) return
   if (failed) {
-    await update($, stateAtom, prev => (prev ? { ...prev, phase: 'failed', error: errorLine(output) } : prev))
+    await update($, stateAtom, prev => (prev ? { ...prev, phase: 'failed', error: errorLine(output, view.name) } : prev))
     return
   }
   const text = await $.fs.read(await fullPath($, view.file)).catch(() => '')
@@ -469,9 +469,14 @@ function failsModel(output: string, name: string): boolean {
 }
 
 /** dbt's first error, as one short line. */
-function errorLine(output: string): string {
+function errorLine(output: string, name = ''): string {
   const lines = output.replace(/\x1b\[[0-9;]*m/g, '').split('\n').map(line => line.trim()).filter(Boolean)
-  const at = lines.findIndex(line => /(Compilation|Database|Runtime|Parsing) Error/i.test(line))
+  const word = new RegExp(`(^|[^A-Za-z0-9_])${name}([^A-Za-z0-9_]|$)`)
+  // The model's own error first: a build that failed in several models gives each its own.
+  const mine = name ? lines.findIndex(line => /(Compilation|Database|Runtime|Parsing) Error/i.test(line) && word.test(line)) : -1
+  const at = mine >= 0 ? mine : lines.findIndex(line => /(Compilation|Database|Runtime|Parsing) Error/i.test(line))
+  const named = mine < 0 && name ? lines.find(line => /\bERROR\b|\bFAIL\b/.test(line) && word.test(line)) : undefined
+  if (named) return named.replace(/^\d\d:\d\d:\d\d\s+/, '').slice(0, 200)
   const text = at >= 0 ? [lines[at]!.replace(/^\d\d:\d\d:\d\d\s+/, ''), lines[at + 1]].filter(Boolean).join(': ') : (lines.find(line => /error/i.test(line)) ?? lines[0] ?? 'dbt gave an error')
   return text.length > 200 ? `${text.slice(0, 199)}…` : text
 }
