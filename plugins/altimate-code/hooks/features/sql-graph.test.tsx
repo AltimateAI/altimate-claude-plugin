@@ -219,15 +219,17 @@ test('/sql-graph <model> builds the graph once, with no tool run, and the pane l
   expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(['node-rel:model.shop.stg_orders', 'node-cte:paid', 'node-final'])
   // The first CTE is chosen: its row is marked, its columns are listed, and the keys that work are in the footer.
   expect(await ui.find({ type: 'Text', text: /^▸ .*paid\s+CTE\s+2\s+stg_orders$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'paid · CTE · 2 columns' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'esc close · ↑↓ select · enter show SQL ·' })).toBeDefined()
+  // The chosen node's SQL is already on screen, so no hint offers to show it.
+  expect(await ui.find({ type: 'Text', text: 'paid · CTE · formatted SQL' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'esc close · ↑↓ select ·' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /show SQL/ })).toBeUndefined()
   expect(await ui.find({ key: 'copy' })).toBeDefined()
   expect(await ui.find({ key: 'ask' })).toBeDefined()
-  expect(await ui.find({ type: 'Code' })).toBeUndefined()
+  expect(await ui.find({ type: 'Code' })).toBeDefined()
   await ui.unmount()
 })
 
-test('pressing a row shows that node\'s SQL', async ($, on) => {
+test('pressing a row selects that node and shows its SQL', async ($, on) => {
   const { clock } = await start($, on)
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
@@ -260,7 +262,7 @@ test('two nodes with one name stay two rows, each with its own inputs and SQL', 
   expect(await ui.find({ key: 'node-final:join:0' })).toBeUndefined()
   await ui.press({ key: 'node-final' })
   await clock.settle()
-  expect(((await ui.find({ type: 'Code' })) as any).props.source).toContain('left join')
+  expect(await ui.find({ type: 'Text', text: /left join/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -304,9 +306,9 @@ test('the SQL of a selected node is cut at a limit and says how much was left ou
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'node-cte:big' })
   await clock.settle()
-  const shown: any = await ui.find({ type: 'Code' })
-  expect(shown.props.source).toMatch(/… \d+ more characters not shown$/)
-  expect(shown.props.source).not.toContain('TAILMARK')
+  // The text is one long token: it wraps in the pane, and the cut notice is still the last row.
+  expect(await ui.find({ type: 'Text', text: /… \d+ more characters not shown$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /TAILMARK/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -605,4 +607,16 @@ test('/sql-graph does not say the graph is open when Claude Code could not place
   const reply: any = await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
   expect(reply.text).toBe('Could not open the SQL graph: Error: no room for a pane')
   await clock.settle()
+})
+
+test('terminal: a long SQL line wraps at a word with a hanging indent and a blank gutter, and the footer offers only keys that act', async ($, on) => {
+  const sql = "select\n    sum(case when payment_method = 'gift_card' then amount else 0 end) as gift_card_amount,\n    sum(amount) as total_amount\nfrom payments"
+  const { clock } = await start($, on, { sql })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 50 } } as any)
+  const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.props?.text ?? t.text ?? ''))
+  expect(texts.some(t => /\ben\s*$/.test(t))).toBe(false)
+  expect(await ui.find({ type: 'Text', text: /show SQL/ })).toBeUndefined()
+  await ui.unmount()
 })

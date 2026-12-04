@@ -260,3 +260,60 @@ export function shortPath(file: string): string {
   const path = file.replace(/\\/g, '/')
   return /(?:^|\/)((?:models|snapshots|analyses)\/.+)$/.exec(path)?.[1] ?? path.slice(path.lastIndexOf('/') + 1)
 }
+
+export type SqlRow = { no: string; text: string }
+
+/** Where a line may be cut: after a space, a comma or an operator, never inside a word or a quoted string. */
+function cutPoint(text: string, from: number, width: number): number {
+  let quote = ''
+  let best = -1
+  for (let i = from; i < text.length && i < from + width; i++) {
+    const ch = text[i]
+    if (quote) {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+    if (i + 1 < text.length && i + 1 - from <= width && /[ ,=<>+\-*/|]/.test(ch) && text.slice(0, i + 1).trim() !== '' && !(ch === ' ' && text[i + 1] === ' ')) best = i + 1
+  }
+  if (best > from) return best
+  // A quoted string or a word longer than the line may be cut anywhere, but only then.
+  return -1
+}
+
+/** The SQL as rows that fit `columns`: a line number on the first row of each line, a blank gutter on its continuations, which hang two columns under the line's own indent and break at a token boundary. */
+export function wrapSql(source: string, startLine: number, columns: number): { rows: SqlRow[]; wrapped: boolean } {
+  const lines = source.split('\n')
+  const digits = String(startLine + lines.length - 1).length
+  const gutter = digits + 2
+  const room = Math.max(10, columns - gutter)
+  const rows: SqlRow[] = []
+  let wrapped = false
+  lines.forEach((line, index) => {
+    const no = String(startLine + index).padStart(digits)
+    const indent = line.match(/^\s*/)![0]
+    const hang = Math.min(indent.length + 2, Math.floor(room / 2))
+    let rest = line.replace(/\s+$/, '')
+    let first = true
+    let width = room
+    for (;;) {
+      if (rest.length <= width) {
+        rows.push({ no: first ? no : ' '.repeat(digits), text: first ? rest : ' '.repeat(hang) + rest })
+        break
+      }
+      wrapped = true
+      let at = cutPoint(rest, 0, width)
+      if (at < 0) at = width
+      const head = rest.slice(0, at).replace(/\s+$/, '')
+      rows.push({ no: first ? no : ' '.repeat(digits), text: first ? head : ' '.repeat(hang) + head })
+      rest = rest.slice(at).replace(/^\s+/, '')
+      first = false
+      width = room - hang
+      if (!rest) break
+    }
+  })
+  return { rows, wrapped }
+}

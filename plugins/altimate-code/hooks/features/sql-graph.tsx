@@ -14,7 +14,7 @@ import { localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
-import { columnSources, cteSpan, flowRows, flowSummary, foldGraph, shortPath, tableLines } from '../sql-graph-view'
+import { columnSources, cteSpan, flowRows, flowSummary, foldGraph, shortPath, tableLines, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader, section } from '../desktop-kit'
@@ -318,8 +318,9 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const lines = sql.split('\n')
   const SHOWN_LINES = 40
   const body = lines.length > SHOWN_LINES ? `${lines.slice(0, SHOWN_LINES).join('\n')}\n… ${lines.length - SHOWN_LINES} more lines` : sql
+  const wrappedSql = wrapSql(body, span ? span.start : 1, columns)
   const what = kind === 'CTE' ? 'this CTE' : 'this node'
-  const select = (id: string) => later($, () => showing($, shown.request, { selected: id, showSql: true, note: null }))
+  const select = (id: string) => later($, () => showing($, shown.request, { selected: id, note: null }))
   const copy = (press: any) =>
     later($, async () => {
       const result = await $.ui.copy({ text: sql || chosen!.name, surface: press?.surface })
@@ -349,21 +350,24 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
       })}
       {chosen ? (
         <Box key="detail" flexDirection="column" marginTop={1}>
-          {!shown.showSql && <Text key="what" bold>{`${plain(chosen.name)} · ${kind}${chosen.columns.length ? ` · ${chosen.columns.length} ${chosen.columns.length === 1 ? 'column' : 'columns'}` : ''}`}</Text>}
           {fullReads && <Text key="reads" dimColor>{`reads: ${fullReads}`}</Text>}
           {sources.map((line, i) => <Text key={`col-${i}`} dimColor={line.startsWith('…')}>{line}</Text>)}
         </Box>
       ) : null}
-      {chosen && shown.showSql ? (
+      {chosen ? (
         <Box key="sql" flexDirection="column" marginTop={1}>
           <Text key="sql-head" bold>{`${plain(chosen.name)} · ${kind}${lineRange}`}</Text>
-          {body && Code ? <Code key="sql-code" source={body} language="sql" startLine={span ? span.start : 1} wrap="wrap" /> : <Text key="sql-text">{body || '(no SQL)'}</Text>}
+          {!body ? <Text key="sql-text">(no SQL)</Text> : wrappedSql.wrapped || !Code ? (
+            <Box key="sql-rows" flexDirection="column">
+              {wrappedSql.rows.map((row, i) => <Text key={`sql-row-${i}`}><Text dimColor>{`${row.no}  `}</Text>{row.text}</Text>)}
+            </Box>
+          ) : <Code key="sql-code" source={body} language="sql" startLine={span ? span.start : 1} wrap="wrap" />}
         </Box>
       ) : null}
       {graph.incomplete ? <Text key="incomplete" dimColor>{INCOMPLETE}</Text> : null}
       {shown.note ? <Text key="note" color="success">{shown.note}</Text> : null}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
-        <Text dimColor>esc close · ↑↓ select · enter show SQL ·</Text>
+        <Text dimColor>esc close · ↑↓ select ·</Text>
         {chosen ? <Button key="copy" plain hotkey="c" label="copy" onPress={copy} /> : null}
         {chosen ? <Text dimColor>·</Text> : null}
         {chosen ? <Button key="ask" plain hotkey="a" label={`ask Claude about ${what}`} onPress={ask} /> : null}

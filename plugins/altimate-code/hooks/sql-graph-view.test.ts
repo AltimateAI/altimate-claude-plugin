@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { orderNodes } from './features/sql-graph'
-import { cteSpan, fitMiddle, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines } from './sql-graph-view'
+import { cteSpan, fitMiddle, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
 
 const node = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, name: id, type, sql: '', columns: [], ...extra })
 // The model of the live screenshot: two refs, four CTEs, a group by and a left join, and the final select.
@@ -183,4 +183,29 @@ test('fitMiddle keeps the end of a cut name, so names with a shared start stay a
   expect(fitMiddle('customer_payments', 10)).toBe('custo…ents')
   expect(fitMiddle('orders', 10, true)).toBe('orders    ')
   expect(fitMiddle('abcdefgh', 4)).toBe('abc…')
+})
+
+test('wrapSql breaks at a token boundary and hangs continuation lines under the code with a blank gutter', () => {
+  const line = "        sum(case when payment_method = 'gift_card' then amount else 0 end) as gift_card_amount,"
+  const { rows, wrapped } = wrapSql(['select', line].join('\n'), 3, 60)
+  expect(wrapped).toBe(true)
+  expect(rows[0]).toEqual({ no: '3', text: 'select' })
+  expect(rows[1].no).toBe('4')
+  for (const row of rows.slice(2)) {
+    expect(row.no).toBe(' ')
+    expect(row.text.startsWith(' '.repeat(10))).toBe(true)
+  }
+  expect(rows.length).toBeGreaterThan(2)
+  for (const row of rows) expect(row.text.length + 3).toBeLessThanOrEqual(60)
+  // Nothing is cut inside a word: joining the pieces gives the line back.
+  expect(rows.slice(1).map(row => row.text.trim()).join(' ')).toBe(line.trim())
+  expect(rows.map(row => row.text).join('')).not.toMatch(/\ben\b\s*d\)/)
+})
+
+test('wrapSql leaves lines that fit alone and hard-breaks only a token longer than the line', () => {
+  expect(wrapSql('select 1\nfrom t', 1, 40)).toEqual({ rows: [{ no: '1', text: 'select 1' }, { no: '2', text: 'from t' }], wrapped: false })
+  const long = 'x'.repeat(50)
+  const { rows } = wrapSql(long, 1, 30)
+  expect(rows.length).toBeGreaterThan(1)
+  expect(rows.map(row => row.text.trim()).join('')).toBe(long)
 })
