@@ -379,6 +379,7 @@ test('a first dbt command with a target of its own does not announce the session
   await $.tool.call({ tool: 'Bash', command: 'dbt run --target qa' })
   await $.tool.call({ tool: 'Bash', command: 'dbt run -tqa' })
   await $.tool.call({ tool: 'Bash', command: 'dbt run "--target" qa' })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run --target "$T"' })
   expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
   expect(toasts.filter(text => text.startsWith('Defer is on')).length).toBe(1)

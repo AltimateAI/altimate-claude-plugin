@@ -602,8 +602,8 @@ export async function bashRewrite($: EngineInterface, e: BashCall): Promise<stri
   if (!root) return null
   if (!(await runsHere($, e.command, root, state.projectDir))) return null
   const { command, added } = rewriteDefer(e.command, effective(state), state.projectDir)
-  // A command with a target of its own (as the parser reads it, however it is spelled) runs somewhere the notice would not name: the next one announces.
-  if (!parseDbtCommand(e.command).some(one => one.target !== null) && !/\bDBT_TARGET=/.test(e.command)) await announceOn($, state)
+  // A command with a target of its own (as the parser reads it, however it is spelled; a word it cannot read may be one) runs somewhere the notice would not name: the next one announces.
+  if (!parseDbtCommand(e.command).some(one => one.target !== null || one.dynamic) && !/\bDBT_TARGET=/.test(e.command)) await announceOn($, state)
   if (command === e.command) return null
   // Kept for the call's after phase, which tells Claude what ran (a refused call lets go in bashDropped); at most a few are held.
   if (addedTo.size >= 20) addedTo.delete(addedTo.keys().next().value!)
