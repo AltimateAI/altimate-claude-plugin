@@ -1,5 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+const ARGS = 'orders  "my model" --x'
+
 // Every command the plugin serves, typed with an argument, in groups that each finish well inside a test's time.
 const GROUPS = [
   ['lineage'],
@@ -27,12 +29,12 @@ for (const [index, commands] of GROUPS.entries()) {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await clock.settle()
     for (const command of commands) {
-      const ran = $.command.run({ command, args: 'orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } }).catch(() => undefined)
+      const ran = $.command.run({ command, args: ARGS, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } }).catch(() => undefined)
       await clock.settle()
       // Each command is awaited to its end, so a second engine run it makes later cannot slip past the count.
       await ran
       await clock.settle()
     }
-    expect(reached).toEqual(commands.map(command => `${command} orders`))
+    expect(reached).toEqual(commands.map(command => `${command} ${ARGS}`))
   })
 }
