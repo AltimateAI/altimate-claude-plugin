@@ -323,6 +323,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
     })
   const inputs = chosen ? flow.edges.filter(([, to]) => to === chosen.id).map(([from]) => nameOf.get(from) ?? from) : []
   const sources = chosen ? columnSources(chosen, inputs, 8, columns - 4) : []
+  const fullReads = chosen ? rows.find(row => row.id === chosen.id)?.reads ?? '' : ''
   const lineRange = span ? ` · lines ${span.start}-${span.end} of ${shown.file ? shortPath(shown.file) : ''}` : sql ? ' · formatted SQL' : ''
   return (
     <Box key="sql-graph" flexDirection="column">
@@ -338,23 +339,23 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
       })}
       {chosen ? (
         <Box key="detail" flexDirection="column" marginTop={1}>
-          <Text key="what" bold>{`${plain(chosen.name)} · ${kind}${chosen.columns.length ? ` · ${chosen.columns.length} ${chosen.columns.length === 1 ? 'column' : 'columns'}` : ''}`}</Text>
+          {!shown.showSql && <Text key="what" bold>{`${plain(chosen.name)} · ${kind}${chosen.columns.length ? ` · ${chosen.columns.length} ${chosen.columns.length === 1 ? 'column' : 'columns'}` : ''}`}</Text>}
+          {fullReads && <Text key="reads" dimColor>{`reads: ${fullReads}`}</Text>}
           {sources.map((line, i) => <Text key={`col-${i}`} dimColor={line.startsWith('…')}>{line}</Text>)}
         </Box>
       ) : null}
       {chosen && shown.showSql ? (
         <Box key="sql" flexDirection="column" marginTop={1}>
           <Text key="sql-head" bold>{`${plain(chosen.name)} · ${kind}${lineRange}`}</Text>
-          {body && Code ? <Code key="sql-code" source={body} language="sql" startLine={span ? span.start : 1} wrap="truncate-end" /> : <Text key="sql-text">{body || '(no SQL)'}</Text>}
+          {body && Code ? <Code key="sql-code" source={body} language="sql" startLine={span ? span.start : 1} wrap="wrap" /> : <Text key="sql-text">{body || '(no SQL)'}</Text>}
         </Box>
       ) : null}
       {shown.note ? <Text key="note" color="success">{shown.note}</Text> : null}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
-        <Text dimColor>↑↓ select · enter show SQL ·</Text>
+        <Text dimColor>esc close · ↑↓ select · enter show SQL ·</Text>
         {chosen ? <Button key="copy" plain hotkey="c" label="copy" onPress={copy} /> : null}
         {chosen ? <Text dimColor>·</Text> : null}
         {chosen ? <Button key="ask" plain hotkey="a" label={`ask Claude about ${what}`} onPress={ask} /> : null}
-        <Text dimColor>{chosen ? '· esc close' : 'esc close'}</Text>
       </Box>
     </Box>
   )

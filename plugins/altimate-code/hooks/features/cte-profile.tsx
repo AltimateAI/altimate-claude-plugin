@@ -14,7 +14,7 @@ import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain
 import { later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { setStatusPart } from '../status-line'
-import { clip, cteSpan, fit, shortPath } from '../sql-graph-view'
+import { clip, cteSpan, fit, fitMiddle, shortPath } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader } from '../desktop-kit'
@@ -367,14 +367,15 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
   const ordered = slowestFirst(state.rows)
   const chosen = ordered.find(row => rowId(row) === state.selected) ?? ordered[0]
   const top = Math.max(0, ...ordered.map(row => row.marginalMs ?? 0))
-  const nameW = Math.max(8, Math.min(24, columns - 65, Math.max(3, ...ordered.map(row => row.name.length))))
+  const wide = columns >= 75
+  const nameW = Math.max(10, Math.min(24, columns - (wide ? 65 : 49), Math.max(3, ...ordered.map(row => row.name.length))))
   const share = (row: CteRow) => {
     const total = ordered.reduce((sum, one) => sum + (one.marginalMs ?? 0), 0)
     return row.marginalMs !== undefined && total > 0 ? `${Math.round((row.marginalMs / total) * 100)}%` : ''
   }
   const own = (row: CteRow) => (row.status === 'failed' ? 'failed' : row.marginalMs !== undefined ? (row.underReads ? '≈0 ms' : `+${ms(row.marginalMs)}`) : row.status === 'running' ? 'timing…' : row.status === 'done' ? 'unknown' : '')
   const line = (marker: string, name: string, at: string, time: string, bar: string, tier: string, pct: string, total: string, rows: string) =>
-    clip(`${marker} ${fit(name, nameW, true)}  ${at.padStart(4)}  ${time.padStart(10)}  ${bar.padEnd(8)}  ${tier.padEnd(6)}  ${pct.padStart(5)}  ${total.padStart(8)}  ${rows.padStart(6)}`.trimEnd(), columns)
+    clip(`${marker} ${fitMiddle(name, nameW, true)}  ${at.padStart(4)}  ${time.padStart(10)}  ${bar.padEnd(8)}  ${tier.padEnd(6)}  ${pct.padStart(5)}${wide ? `  ${total.padStart(8)}  ${rows.padStart(6)}` : ''}`.trimEnd(), columns)
   const bar = (row: CteRow) => (row.marginalMs !== undefined && top > 0 ? '█'.repeat(Math.max(row.marginalMs > 0 ? 1 : 0, Math.round((row.marginalMs / top) * 8))) : '')
   const file = fileOf(state)
   const source = chosen && state.showSql && file ? await $.fs.read(file).catch(() => null) : null
@@ -434,7 +435,7 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
       {chosen && state.showSql && (
         <Box key="sql" flexDirection="column" marginTop={1}>
           <Text bold>{span && file ? `${chosen.name} · CTE · lines ${span.start}-${span.end} of ${shortPath(file)}` : `${chosen.name} · CTE`}</Text>
-          {span && Code ? <Code key="sql-code" source={span.text} language="sql" startLine={span.start} wrap="truncate-end" /> : <Text dimColor>{file ? `No CTE named ${chosen.name} in ${shortPath(file)}.` : 'The model file has not been read in this session, so its lines are not shown.'}</Text>}
+          {span && Code ? <Code key="sql-code" source={span.text} language="sql" startLine={span.start} wrap="wrap" /> : <Text dimColor>{file ? `No CTE named ${chosen.name} in ${shortPath(file)}.` : 'The model file has not been read in this session, so its lines are not shown.'}</Text>}
         </Box>
       )}
       {state.note && <Text color="success">{state.note}</Text>}

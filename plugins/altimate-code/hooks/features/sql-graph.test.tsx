@@ -190,7 +190,7 @@ test('/sql-graph <model> asks the tool once, with write permission, and the pane
   // The first CTE is chosen: its row is marked, its columns are listed, and the keys that work are in the footer.
   expect(await ui.find({ type: 'Text', text: /^▸ .*paid\s+CTE\s+2\s+orders$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'paid · CTE · 2 columns' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '↑↓ select · enter show SQL ·' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'esc close · ↑↓ select · enter show SQL ·' })).toBeDefined()
   expect(await ui.find({ key: 'copy' })).toBeDefined()
   expect(await ui.find({ key: 'ask' })).toBeDefined()
   expect(await ui.find({ type: 'Code' })).toBeUndefined()
@@ -206,10 +206,12 @@ test('pressing a row shows that node\'s SQL', async ($, on) => {
   await clock.settle()
   const code: any = await ui.find({ type: 'Code' })
   expect(code.props.language).toBe('sql')
-  expect(code.props.wrap).toBe('truncate-end')
+  expect(code.props.wrap).toBe('wrap')
   expect(code.props.source).toContain('from orders')
   expect(code.props.source).toContain("where status = 'paid'")
   expect(await ui.find({ type: 'Text', text: 'paid · CTE · formatted SQL' })).toBeDefined()
+  // One title above the SQL: the node's summary line gives way to it.
+  expect(await ui.find({ type: 'Text', text: 'paid · CTE · 2 columns' })).toBeUndefined()
   await ui.unmount()
 })
 

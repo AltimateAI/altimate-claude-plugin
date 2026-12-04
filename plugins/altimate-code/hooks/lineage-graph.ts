@@ -806,7 +806,7 @@ export function upstreamArt(graph: LineageGraph, id: string, expanded = false, w
     w2: Math.max(...shown.map(one => Math.min(cap, fullLabel(one.node).length))),
   })
   let cap = Math.max(...shown.flatMap(one => [fullLabel(one.node).length, ...grandOf(one).map(node => fullLabel(node).length)]))
-  while (width > 0 && cap > 8 && widths(cap).w1 + widths(cap).w2 + 14 + focus.name.length > width) cap--
+  while (width > 0 && cap > 24 && widths(cap).w1 + widths(cap).w2 + 14 + focus.name.length > width) cap--
   const { w1, w2 } = widths(cap)
   const label = (node: GraphNode) => cut(fullLabel(node), cap)
   const rows: Segment[][] = []

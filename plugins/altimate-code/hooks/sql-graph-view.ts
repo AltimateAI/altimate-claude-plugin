@@ -19,6 +19,15 @@ export function fit(text: string, max: number, pad = false): string {
   return pad ? cut.padEnd(max) : cut
 }
 
+/** Like fit, but a cut name keeps its end: names that share a start (customer_orders, customer_payments) stay apart. */
+export function fitMiddle(text: string, max: number, pad = false): string {
+  const one = flat(text)
+  if (one.length <= max || max < 5) return fit(text, max, pad)
+  const tail = Math.floor((max - 1) / 2)
+  const cut = `${one.slice(0, max - 1 - tail)}…${one.slice(one.length - tail)}`
+  return pad ? cut.padEnd(max) : cut
+}
+
 /** Whether a node is a clause of a CTE (a join, a group by, a filter) rather than a relation or a CTE. */
 const isClause = (node: Node) => !KNOWN.includes(node.type.toLowerCase()) && CLAUSE.test(node.name.trim())
 
@@ -176,7 +185,7 @@ export function tableLines(rows: readonly FlowRow[], selected: string | null, co
   while (room() < 12 && kindW > 6) kindW--
   const readsW = Math.max(0, room())
   const line = (marker: string, laneText: string, name: string, kind: string, count: string, reads: string) =>
-    clip(`${marker} ${laneText.padEnd(lane)} ${fit(name, nameW, true)}  ${fit(kind, kindW, true)}  ${count.padStart(colW)}  ${fit(reads, readsW)}`.trimEnd(), columns)
+    clip(`${marker} ${laneText.padEnd(lane)} ${fitMiddle(name, nameW, true)}  ${fit(kind, kindW, true)}  ${count.padStart(colW)}  ${fit(reads, readsW)}`.trimEnd(), columns)
   return {
     header: line(' ', '', 'name', 'kind', 'cols', 'reads').replace(/^( +)/, m => m),
     lines: rows.map(row => ({ id: row.id, text: line(row.id === selected ? '▸' : ' ', row.lane, row.name, row.kind, row.columns, row.reads) })),

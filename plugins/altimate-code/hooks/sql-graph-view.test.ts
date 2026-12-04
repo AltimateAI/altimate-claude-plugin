@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { orderNodes } from './features/sql-graph'
-import { cteSpan, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines } from './sql-graph-view'
+import { cteSpan, fitMiddle, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines } from './sql-graph-view'
 
 const node = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, name: id, type, sql: '', columns: [], ...extra })
 // The model of the live screenshot: two refs, four CTEs, a group by and a left join, and the final select.
@@ -176,4 +176,11 @@ test('cteSpan: jinja control tags around a CTE and escaped quotes inside a tag d
 test('cteSpan: a backslash-escaped apostrophe and a jinja expression holding a quote or paren do not end the CTE early', () => {
   expect(cteSpan("with orders as (\n  select 'It\\'s done :-)' as label\n  from {{ ref('stg') }}\n)\nselect 1", 'orders')).toEqual({ start: 1, end: 4, text: "orders as (\n  select 'It\\'s done :-)' as label\n  from {{ ref('stg') }}\n)" })
   expect(cteSpan("with orders as (select '{{ var('suffix', ')') }}' as s) select 1", 'orders')?.text).toBe("orders as (select '{{ var('suffix', ')') }}' as s)")
+})
+
+test('fitMiddle keeps the end of a cut name, so names with a shared start stay apart', () => {
+  expect(fitMiddle('customer_orders', 10)).toBe('custo…ders')
+  expect(fitMiddle('customer_payments', 10)).toBe('custo…ents')
+  expect(fitMiddle('orders', 10, true)).toBe('orders    ')
+  expect(fitMiddle('abcdefgh', 4)).toBe('abc…')
 })
