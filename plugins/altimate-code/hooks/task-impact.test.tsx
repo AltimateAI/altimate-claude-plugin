@@ -1465,3 +1465,11 @@ test('a multiplication is not a star: the column count stays', async ($, on) => 
   })
   expect(logs).toContain('◆ New model doubled · 2 columns · nothing downstream yet')
 })
+
+test('SELECT ALL * has no column count either', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/all_star.sql`, content: 'SELECT ALL *, 1 AS extra FROM {{ ref("int_orders") }}\n' })
+  })
+  expect(logs).toContain('◆ New model all_star · nothing downstream yet')
+})

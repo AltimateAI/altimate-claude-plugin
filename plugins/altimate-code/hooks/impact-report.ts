@@ -330,7 +330,7 @@ const ADDED_NOTE = 'new column · not used downstream yet'
 export function outputColumnCount(sql: string): number | null {
   if (/\bwith\b|\(\s*select\b/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
   // A star is a run of columns the names do not count.
-  if (/(\bselect\b(\s+distinct\b)?|,)\s*\*|\.\*/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
+  if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\*/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
   const count = selectItems(sql).size
   return count > 0 ? count : null
 }

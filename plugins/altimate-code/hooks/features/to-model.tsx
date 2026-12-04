@@ -44,17 +44,6 @@ function atRoot(source: string, projectDir: string | undefined, root: string | n
   return full.replace(/\/[^/]*$/, '') === norm(projectDir ?? root ?? '')
 }
 
-/** Whether the command's --exclude values name the model: each flag takes the words up to the next flag, quoted or after `=`. */
-function excludes(command: string, name: string): boolean {
-  for (const m of command.matchAll(/--exclude(?:=|\s+)((?:[^\s;&|-][^\s;&|]*|"[^"]*"|'[^']*')(?:\s+(?:[^\s;&|-][^\s;&|]*|"[^"]*"|'[^']*'))*)/g)) {
-    for (const word of m[1]!.split(/[\s,]+/)) {
-      const bare = word.replace(/^["']|["']$/g, '').replace(/^\+\d*|\+\d*$/g, '').replace(/^.*\//, '').replace(/\.sql$/, '')
-      if (bare === name) return true
-    }
-  }
-  return false
-}
-
 const isAbsolute = (path: string) => /^([\\/]|[A-Za-z]:)/.test(path)
 
 /** `<name> [path]`: the model name, then an optional SQL file. */
@@ -446,7 +435,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const view = await read($, stateAtom)
   if (!view?.file) return
   // A command that leaves models out compiled nothing it can vouch for.
-  if (excludes(e.command, view.name)) return
+  const excluded = /\s--exclude\b/.test(e.command)
   const runs = parseDbtCommand(e.command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
   if (runs.length === 0) return
   // Only a command that asks for this model (or the whole project) says anything about it.
@@ -456,6 +445,8 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const output = typeof raw?.stdout === 'string' ? `${raw.stdout}\n${typeof raw.stderr === 'string' ? raw.stderr : ''}` : String((result as { text?: unknown }).text ?? '')
   const verdict = dbtVerdict(output, parseDbtCommand(e.command).map(one => one.subcommand ?? ''))
   const failed = verdict.failed || (!(verdict.mapped && verdict.passed) && !!result.isError)
+  // A command that leaves models out can fail the model, but its success proves nothing about it.
+  if (!failed && excluded) return
   if (failed) {
     await update($, stateAtom, prev => (prev ? { ...prev, phase: 'failed', error: errorLine(output) } : prev))
     return
