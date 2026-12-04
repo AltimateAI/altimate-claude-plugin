@@ -29,6 +29,8 @@ async function start($: any, on: any, setup: Setup = {}) {
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: setup.root ?? ROOT }))
   on('ui.log', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('session.end', () => ({ sessionId: 'test' }))
   on('ui.open', () => ({ value: {} }))
   on('ui.selection', () => ({ value: setup.selection === undefined || setup.selection === null ? undefined : { text: setup.selection } }))
   on('ui.render', ($$: any, e: any) => {
@@ -341,4 +343,16 @@ test('the instruction goes to Claude only after the command has returned, the en
   await reply
   await clock.settle()
   expect(prompts).toHaveLength(1)
+})
+
+test('a /clear while the engine runs /to-model keeps its instruction out of the new conversation', async ($, on) => {
+  let release!: () => void
+  const { clock, prompts } = await start($, on, { holdRun: new Promise<void>(go => (release = go)) })
+  const reply = run($, 'fct_orders q.sql')
+  await clock.settle()
+  await $.session.end({ reason: 'clear' } as any)
+  release()
+  await reply
+  await clock.settle()
+  expect(prompts).toEqual([])
 })

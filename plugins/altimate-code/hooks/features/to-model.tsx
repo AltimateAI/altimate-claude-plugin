@@ -184,9 +184,13 @@ function summary(rows: RelationRow[]): string {
 }
 
 /** Adds this feature's own hooks. */
+/** Counts conversations: a /clear while the engine runs a command keeps that command's instruction out of the new one. */
+let conversation = 0
+
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
     let submit: string | null = null
+    const asked = conversation
     // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
       const parsed = parseArgs(e.args)
@@ -228,7 +232,7 @@ export function register(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
       // The host refuses a submit made inside a command's own hook, so it goes out right after this one returns.
-      if (submit !== null) later($, () => $.prompt.submit({ text: submit! }))
+      if (submit !== null && asked === conversation) later($, () => $.prompt.submit({ text: submit! }))
     }
   })
 
@@ -282,7 +286,9 @@ export async function turnStart($: EngineInterface, e: Args<'turn.start'>) {}
 /** After the turn's answer; `out` is what the turn ended with. Also called for a subagent's turns (`e.agentId`). */
 export async function turnComplete($: EngineInterface, e: Args<'turn.complete'>, out: EventResult<'turn.complete'>) {}
 
-export async function sessionEnd($: EngineInterface, e: Args<'session.end'>) {}
+export async function sessionEnd($: EngineInterface, e: Args<'session.end'>) {
+  conversation++
+}
 
 /** This feature's line in the band, under the lineage line; null when there is nothing to say. */
 export async function bandLine($: EngineInterface, ui: BandUi): Promise<RenderElement | null> {
