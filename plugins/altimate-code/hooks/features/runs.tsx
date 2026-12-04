@@ -768,7 +768,7 @@ export function register(on: On, context: FeatureContext) {
                   key: 'runs-table',
                   headers: ['Command', 'When', 'Time', 'Result'],
                   max: [20, 12, 8, 30],
-                  rows: runs.map(run => [{ node: <Button key={`run-${run.id}`} label={`dbt ${run.command}`} onPress={() => show(run.id)} />, text: `dbt ${run.command}` }, whenText(Date.parse(run.completedAt), now), seconds(run.elapsedSec), { node: <Text color={run.failed > 0 ? 'error' : warnedOf(run) > 0 ? 'warning' : undefined}>{outcome(run)}</Text>, text: outcome(run) }] as Cell[]),
+                  rows: runs.map(run => [{ node: <Button key={`run-${run.id}`} label={`${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} dbt ${run.command}`} onPress={() => show(run.id)} />, text: `${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} dbt ${run.command}` }, whenText(Date.parse(run.completedAt), now), seconds(run.elapsedSec), { node: <Text color={run.failed > 0 ? 'error' : warnedOf(run) > 0 ? 'warning' : undefined}>{outcome(run)}</Text>, text: outcome(run) }] as Cell[]),
                 },
               ),
             })}
@@ -840,7 +840,7 @@ export function register(on: On, context: FeatureContext) {
       const groups: { run: RunRecord; count: number }[] = []
       for (const run of runs) {
         const last = groups[groups.length - 1]
-        if (last && last.run.failed === 0 && last.run.commandLine === run.commandLine && last.run.passed === run.passed && last.run.total === run.total && last.run.failed === run.failed) last.count++
+        if (last && last.run.failed === 0 && last.run.commandLine === run.commandLine && last.run.passed === run.passed && warnedOf(last.run) === warnedOf(run) && last.run.total === run.total && last.run.failed === run.failed) last.count++
         else groups.push({ run, count: 1 })
       }
       const top = runs[0]

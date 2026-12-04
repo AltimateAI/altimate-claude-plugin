@@ -427,6 +427,10 @@ export interface RunsState {
   open: string | null
   /** Whether the open run's passed nodes are listed (an app's detail shows only their count until asked). */
   passedOpen?: boolean
+  /** The open run's selected result row, as an index into its rows with failures first; the first when absent. */
+  selected?: number
+  /** What the last press did (a copy), shown under the open run; absent for none. */
+  note?: string | null
 }
 
 // ---------------------------------------------------------------------------------------------------

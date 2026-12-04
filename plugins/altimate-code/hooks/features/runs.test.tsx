@@ -1270,3 +1270,18 @@ test('a run that only warned reads as a warning in the list on the terminal and 
   expect(await app.find({ type: 'Text', text: '1 passed, 1 warn' })).toBeDefined()
   await app.unmount()
 })
+
+test('a passing run after a warning run with the same counts stays its own row, and the desktop list rows carry the status icon', async ($, on) => {
+  let rows: Row[] = [['model.shop.a', 'warn', null], ['model.shop.b', 'success', null]]
+  await start($, on, () => view(`inv-g${rows.length}${rows[0]![1]}`, rows))
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  rows = [['model.shop.a', 'success', null], ['model.shop.b', 'success', null]]
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await term.findAll({ type: 'Button' })).filter((one: any) => /dbt build/.test(String(one.props.label)))).toHaveLength(2)
+  await term.unmount()
+  const app = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const labels = (await app.findAll({ type: 'Button' })).map((one: any) => String(one.props.label)).filter(label => label.includes('dbt build'))
+  expect(labels.every(label => /^[✓!✗–] dbt build/.test(label))).toBe(true)
+  await app.unmount()
+})
