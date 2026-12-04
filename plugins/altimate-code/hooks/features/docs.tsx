@@ -258,9 +258,18 @@ export function changedDescriptions(before: string | null, after: string): { mod
 
 /** The folders a dbt_project.yml names as holding models; `models` when it names none. */
 export function modelPaths(projectYaml: string): string[] {
+  return pathsOf(projectYaml, /^(?:model-paths|source-paths)\s*:\s*(.*)$/, ['models'])
+}
+
+/** The folders a dbt_project.yml names under `docs-paths`; the model folders when it names none. */
+export function docsPaths(projectYaml: string): string[] {
+  return pathsOf(projectYaml, /^docs-paths\s*:\s*(.*)$/, modelPaths(projectYaml))
+}
+
+function pathsOf(projectYaml: string, key: RegExp, fallback: string[]): string[] {
   const lines = projectYaml.replace(/\r\n?/g, '\n').split('\n')
   for (let i = 0; i < lines.length; i++) {
-    const match = /^(?:model-paths|source-paths)\s*:\s*(.*)$/.exec(lines[i]!)
+    const match = key.exec(lines[i]!)
     if (!match) continue
     const rest = match[1]!.replace(/\s+#.*$/, '').trim()
     const names: string[] = []
@@ -277,7 +286,7 @@ export function modelPaths(projectYaml: string): string[] {
     const kept = names.filter(Boolean)
     if (kept.length) return kept
   }
-  return ['models']
+  return fallback
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -358,13 +367,13 @@ async function docFileBlocks($: EngineInterface, root: string, folders: string[]
  * A description as it reads: every `{{ doc("name") }}` replaced by that doc block's text (from the manifest's docs,
  * else the project's .md files). `docs` names the blocks used; one that cannot be found stays as written.
  */
-export async function resolveDescription($: EngineInterface, project: { root: string; models: string[] }, manifest: LoadedManifest | null, description: string): Promise<{ text: string; docs: string[] }> {
+export async function resolveDescription($: EngineInterface, project: { root: string; models: string[]; docs?: string[] }, manifest: LoadedManifest | null, description: string): Promise<{ text: string; docs: string[] }> {
   if (!description.includes('doc(')) return { text: collapse(description), docs: [] }
   const docs: string[] = []
   let files: Map<string, string> | null = null
   const wanted = [...description.matchAll(DOC_REF)].map(match => match[2]!)
   const known = (name: string) => Object.values(manifest?.docs ?? {}).find(one => one.name === name)?.block_contents
-  if (wanted.some(name => known(name) === undefined)) files = await docFileBlocks($, project.root, project.models)
+  if (wanted.some(name => known(name) === undefined)) files = await docFileBlocks($, project.root, project.docs ?? project.models)
   let text = description
   for (const name of new Set(wanted)) {
     const body = known(name) ?? files?.get(name)
@@ -407,16 +416,21 @@ function nameMatches(metadata: any, manifest: LoadedManifest | null, column: str
 type Sorted = { todo: DocsCandidate[]; same: DocsCandidate[]; different: { one: DocsCandidate; text: string }[] }
 
 /** Splits the downstream columns by what they already say: nothing (to copy), the same text, or another text. */
-async function sortByDescription($: EngineInterface, project: { root: string; models: string[] }, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[]): Promise<Sorted> {
+async function sortByDescription($: EngineInterface, project: { root: string; models: string[]; docs?: string[] }, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[]): Promise<Sorted> {
   const out: Sorted = { todo: [], same: [], different: [] }
   // The schema file as it is now beats the manifest, which is as old as the last dbt compile.
-  const files = new Map<string, ReturnType<typeof describedColumns>>()
+  const files = new Map<string, ReturnType<typeof describedColumns> | null>()
   const fromFile = async (node: RawNode | undefined, model: string, column: string): Promise<string | null> => {
     if (!node?.patch_path) return null
     const path = `${project.root}/${node.patch_path.replace(/^[^:]*:\/\//, '')}`
-    if (!files.has(path)) files.set(path, describedColumns(String((await $.fs.read(path).catch(() => '')) ?? '')))
+    if (!files.has(path)) {
+      const text = await $.fs.read(path).catch(() => null)
+      files.set(path, text == null ? null : describedColumns(String(text)))
+    }
+    if (files.get(path) == null) return null
     const own = files.get(path)!.find(one => sameName(one.model, model) && sameName(one.column, column))
-    return own ? own.description : null
+    // The schema file read fine: a column it does not describe has no description, whatever the older manifest says.
+    return own ? own.description : ''
   }
   for (const one of candidates) {
     const node = nodeOf(manifest ?? { nodes: {}, docs: {} }, one.id, one.model)
@@ -509,7 +523,7 @@ export function applyPrompt(groups: DocsGroup[], skipped: string[]): string | nu
 // The project around an edited file
 // ---------------------------------------------------------------------------------------------------
 
-type Project = { root: string; manifest: string; models: string[]; package?: string }
+type Project = { root: string; manifest: string; models: string[]; docs?: string[]; package?: string }
 
 const normal = (path: string) => path.replace(/\\/g, '/')
 /** A path spelled one way, so the same file named two ways compares equal. */
@@ -1034,7 +1048,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     }
     const yaml = String((await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')) ?? '')
     const pkg = /^name:\s*['"]?([A-Za-z0-9_]+)['"]?\s*(?:#.*)?$/m.exec(yaml)?.[1]
-    const project: Project = { root, manifest: path, models: modelPaths(yaml), ...(pkg && { package: pkg }) }
+    const project: Project = { root, manifest: path, models: modelPaths(yaml), docs: docsPaths(yaml), ...(pkg && { package: pkg }) }
     const models = Object.values(loaded.nodes).filter(node => node.resource_type === 'model' && (!pkg || node.package_name === pkg))
     if (models.some(node => node.name === model)) {
       seen = { project, manifest: loaded }
@@ -1044,6 +1058,14 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   if (!seen) return missing
   const { project, manifest } = seen
+  // An offer from before is withdrawn when this run finds nothing left to copy.
+  const dropGroup = (m: string, c: string, manifestPath: string) =>
+    update($, docsAtom, prev => {
+      const state = prev ?? empty()
+      const key = groupKey(manifestPath, m, c)
+      const groups = state.groups.filter(g => groupKey(g.manifest, g.model, g.column) !== key)
+      return { ...state, groups, skipped: state.skipped.filter(k => groups.some(g => k.startsWith(groupPrefix(g)))) }
+    })
   const models = Object.values(manifest.nodes).filter(node => node.resource_type === 'model' && (!project.package || node.package_name === project.package))
   const node = models.find(one => one.name === model) ?? models.find(one => sameName(one.name ?? '', model))
   if (!node) {
@@ -1056,13 +1078,14 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const written = yamlText ? describedColumns(yamlText).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
   const known = columnOf(node, column)
   const word = new RegExp(`(?<![\\w])${column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'i')
-  if (!known && !written && !word.test(node.raw_code ?? node.raw_sql ?? '')) {
+  const code = node.raw_code ?? node.raw_sql ?? ''
+  if (!known && !written && !word.test(code) && !/(?:^|[\s,])(?:\w+\.)?\*\s*(?:,|\bfrom\b|$)/im.test(code)) {
     const names = [...Object.values(node.columns ?? {}).map(one => one.name ?? ''), ...(yamlText ? describedColumns(yamlText).filter(one => sameName(one.model, ownName)).map(one => one.column) : [])].filter(Boolean)
     const near = closest(column, names)
     return `No column ${ownName}.${column}${near ? `; did you mean ${ownName}.${near}?` : ''}`
   }
   const column2 = written?.column ?? known?.name ?? column
-  const raw = written?.description ?? collapse(known?.description ?? '')
+  const raw = yamlText != null ? (written?.description ?? '') : collapse(known?.description ?? '')
   if (!raw) return `${ownName}.${column2} has no description to copy.`
   const wanted = await resolveDescription($, project, manifest, raw)
   const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: node.unique_id ?? (await modelRef($, project, ownName)), column: column2, change_type: 'modify' }, { until: (await $.clock.now()) + 20_000, cliOnly: true }).catch(() => null)
@@ -1087,12 +1110,12 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const tail = stuck.length ? [`${stuck.join(', ')} could not be traced: run \`dbt compile\` first.`] : []
   if (!rows.length) {
     note = `${label}: no downstream column carries it.${tail.length ? ` ${tail[0]}` : ''}`
-    await update($, docsAtom, prev => ({ ...(prev ?? empty()) }))
+    await dropGroup(ownName, column2, project.manifest)
     return [head, 'No downstream column carries this column.', ...tail].join('\n')
   }
   if (!todo.length) {
     note = `${label}: ${leftOver({ model: ownName, column: column2 }, sorted, wanted.docs, stuck).join('; ')}.`
-    await update($, docsAtom, prev => ({ ...(prev ?? empty()) }))
+    await dropGroup(ownName, column2, project.manifest)
     return [head, `Nothing to copy: ${leftOver({ model: ownName, column: column2 }, sorted, wanted.docs, []).join('; ')}.`, ...rows, ...tail].join('\n')
   }
   note = null
