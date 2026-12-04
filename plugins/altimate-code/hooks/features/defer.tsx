@@ -440,8 +440,9 @@ export async function deferShowArgs($: EngineInterface, root: string, args: stri
   const options = effective(state)
   const has = (names: string[]) => args.some(word => names.some(name => word === name || word.startsWith(`${name}=`)))
   // A replay that keeps a target of its own runs somewhere the notice would not name.
-  if (!has(['--target', '-t'])) await announceOn($, state)
-  const flags = deferFlags('show', options, { hasDefer: has(['--defer', '--no-defer']), hasState: has(['--state']), hasTarget: has(['--target', '-t']), hasFavor: has(['--favor-state', '--no-favor-state']) })
+  const ownTarget = has(['--target', '-t']) || args.some(word => /^-t.+/.test(word))
+  if (!ownTarget) await announceOn($, state)
+  const flags = deferFlags('show', options, { hasDefer: has(['--defer', '--no-defer']), hasState: has(['--state']), hasTarget: ownTarget, hasFavor: has(['--favor-state', '--no-favor-state']) })
   if (flags.length === 0 || has(['--project-dir'])) return { args, note: null }
   const parts: string[] = []
   if (flags.includes('--defer') && options.stateDir) parts.push(`defer to ${deferEnvName(state.stateEnv, options.stateDir)}`)
