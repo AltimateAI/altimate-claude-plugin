@@ -265,3 +265,9 @@ test('wrapSql keeps the spaces at the end of a line inside a string that goes on
   expect(wrapSql("select 'abc   \nhello world'", 1, 16).rows.map(row => row.text)).toContain("  'abc   ")
   expect(wrapSql("-- don't\nselect abcdefghij from table_name", 1, 16).rows.map(row => row.text.trim())).toEqual(["-- don't", 'select', 'abcdefghij', 'from', 'table_name'])
 })
+
+test('wrapSql ends a trailing comment where its spaces end and moves a word up to a comma left of its indent', () => {
+  const lines = wrapSql("select 'abc' -- x  \nselect abcdefghij from table_name", 1, 16).rows.map(row => row.text.trim())
+  expect(lines.slice(-3)).toEqual(['abcdefghij', 'from', 'table_name'])
+  expect(wrapSql(`${' '.repeat(12)}abcdefgh,abcdefghijklmnop`, 1, 20).rows[0].text.trim()).toBe('abcdefgh,')
+})

@@ -320,8 +320,9 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
     let commentLen = commentSuffix(rest, quote)
     // The spaces at the end of a line are dropped, except inside a string that goes on over the next line.
     if (!scanQuote(rest, quote, commentLen)) {
+      const before = rest.length
       while (rest.length && /\s/.test(rest[rest.length - 1])) rest.pop()
-      commentLen = Math.min(commentLen, rest.length)
+      if (commentLen) commentLen -= before - rest.length
     }
     let first = true
     for (;;) {
@@ -369,9 +370,13 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
         // A word that would be cut only because of the indent in front of it moves left instead.
         let lead = 0
         while (rest[lead] === ' ') lead++
+        // The word runs to the next place a row may end: a space, comma, parenthesis or operator.
         let token = lead
-        while (token < rest.length && rest[token] !== ' ') token++
-        const tokenWidth = widthOf(rest.slice(lead, token))
+        while (token < rest.length) {
+          const ch = rest[token++]
+          if (/[ ,(=<>+\-*/|]/.test(ch)) break
+        }
+        const tokenWidth = widthOf(rest.slice(lead, token)) - (rest[token - 1] === ' ' ? 1 : 0)
         if (!quote && lead > 0 && tokenWidth <= width && lead + tokenWidth > width) {
           rest = rest.slice(lead + tokenWidth - width)
           continue
