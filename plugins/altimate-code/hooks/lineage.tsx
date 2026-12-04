@@ -11,7 +11,7 @@ import type {
   LineageGraph,
   WarehouseView,
 } from '../types'
-import { later, parseJson, runTool, textOf, within } from './altimate-cli'
+import { creditsRefusal, later, parseJson, runTool, textOf, within } from './altimate-cli'
 import { openTracked } from './usage'
 import { localPackages, manifestFile, projectName, runnerManifest } from './package-runner'
 import { featuresSessionEnd, featuresTurnComplete, featuresTurnStart } from './features'
@@ -764,7 +764,10 @@ async function loadDetails($: EngineInterface, preloaded: ColumnLineage | null, 
       const columns = answer
       if (columns) rememberColumns(columnsKey(focus.manifest, focus.mtimeMs, focus.model), namesOf(columns))
       await update($, columnsAtom, prev => (mine() ? columns : prev))
-      if (!result?.ok) await update($, messageAtom, prev => (mine() ? `dbt_lineage failed: ${firstLine(result?.text) ?? 'altimate-code did not answer'}` : prev))
+      if (!result?.ok) {
+        const credits = await creditsRefusal($, [result?.text, result?.metadata?.error], "the lineage can't be read")
+        await update($, messageAtom, prev => (mine() ? (credits?.message ?? `dbt_lineage failed: ${firstLine(result?.text) ?? 'altimate-code did not answer'}`) : prev))
+      }
       const ms = Math.round((await $.clock.now()) - began)
       if (columns) await traceLog($, `lineage-pane · dbt_lineage(${node.name}) · ${columns.columns.length} columns · ${elapsed(ms)}`)
     }
@@ -802,8 +805,10 @@ async function loadReach($: EngineInterface) {
   if (!sameFocus(await read($, focusAtom), focus) || (await read($, columnAtom)) !== column) return
   const reach = result?.ok ? reachFromMetadata(result.metadata, node.name, column) : null
   await update($, reachAtom, prev => (mine() ? reach : prev))
-  if (!result?.ok) await update($, messageAtom, prev => (mine() ? `impact_analysis failed: ${firstLine(result?.text) ?? 'altimate-code did not answer'}` : prev))
-  else if (reach) await traceLog($, `lineage-pane · column ${column} · impact_analysis(${node.name}, column: ${column}) · read by ${reach.models.length} model${reach.models.length === 1 ? '' : 's'}`)
+  if (!result?.ok) {
+    const credits = await creditsRefusal($, [result?.text, result?.metadata?.error], "the column reach can't be traced")
+    await update($, messageAtom, prev => (mine() ? (credits?.message ?? `impact_analysis failed: ${firstLine(result?.text) ?? 'altimate-code did not answer'}`) : prev))
+  } else if (reach) await traceLog($, `lineage-pane · column ${column} · impact_analysis(${node.name}, column: ${column}) · read by ${reach.models.length} model${reach.models.length === 1 ? '' : 's'}`)
   else if (result.metadata?.column_reach_error) await update($, messageAtom, prev => (mine() ? `Column reach failed: ${firstLine(String(result.metadata.column_reach_error))}` : prev))
   else if (result.metadata && result.metadata.severity === undefined) await update($, messageAtom, prev => (mine() ? `impact_analysis: ${firstLine(result.text) ?? 'no answer'}` : prev))
   else await update($, messageAtom, prev => (mine() ? 'Column reach needs an altimate-code build whose impact_analysis reports column_reach.' : prev))

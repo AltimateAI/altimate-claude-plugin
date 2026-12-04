@@ -11,7 +11,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import type { CteProfileState, CteRow, CteTier } from '../../types'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
-import { later, runTool } from '../altimate-cli'
+import { creditsRefusal, later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { setStatusPart } from '../status-line'
 import { clip, cteSpan, fit, fitMiddle, shortPath } from '../sql-graph-view'
@@ -191,6 +191,10 @@ function modelFor(argument: string): string | null {
 /** The positions of the CTEs a CTE reads, as altimate-code lists them; null from an altimate-code that does not say. */
 const readsOf = (value: unknown): number[] | null => (Array.isArray(value) && value.every(one => Number.isInteger(one)) ? (value as number[]) : null)
 
+/** A failure's text as the pane shows it: a refusal for credits says so plainly, anything else is kept. */
+const shownFailure = async ($: EngineInterface, text: string, metadata: unknown) =>
+  (await creditsRefusal($, [text, (metadata as { error?: unknown } | null)?.error], "the CTEs can't be timed"))?.message ?? text
+
 const failedCall = (error: unknown) => ({ ok: false, text: String(error), metadata: null as any })
 
 /** One run, from the listing to the last timed CTE. `generation` is the session's: a run that outlives it (a /clear, a reload) stops and hands nothing over. */
@@ -202,7 +206,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
     const list = Array.isArray(listed.metadata?.ctes) ? (listed.metadata.ctes as { name: string; line: number; clause: number; position: number; reads?: unknown }[]) : null
     if (!listed.ok || !list) {
       // An altimate-code too old for `tool run` prints nothing at all.
-      await say($, missingTool(listed.text) ? NEEDS_NEWER : listed.text.trim() === '' ? NO_ANSWER : listed.text)
+      await say($, missingTool(listed.text) ? NEEDS_NEWER : listed.text.trim() === '' ? NO_ANSWER : await shownFailure($, listed.text, listed.metadata))
       return
     }
     if (list.length === 0) {
@@ -242,6 +246,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
       const refused = queryMs === undefined && (missingTool(timed.text) || typeof timed.metadata?.refusal === 'string')
       // No usable answer (the tool's query timed out, the call hit its deadline, or altimate-code failed): the query may still be running, and every later CTE would only add to it.
       const unanswered = queryMs === undefined && !missingTool(timed.text) && (timed.metadata?.timedOut === true || typeof timed.metadata?.success !== 'boolean')
+      const failure = queryMs === undefined && !missingTool(timed.text) ? await shownFailure($, timed.text, timed.metadata) : ''
       await setState($, prev => ({
         ...prev,
         rows: withTiers(
@@ -249,7 +254,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
             at !== i
               ? row
               : queryMs === undefined
-                ? { ...row, status: 'failed' as const, error: missingTool(timed.text) ? NEEDS_NEWER : timed.text || 'no answer' }
+                ? { ...row, status: 'failed' as const, error: missingTool(timed.text) ? NEEDS_NEWER : failure || 'no answer' }
                 : { ...row, status: 'done' as const, queryMs, rows: Number(timed.metadata?.rows) || 0 },
           ),
         ),
@@ -267,7 +272,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
       }
     }
   } catch (error) {
-    if (current()) await say($, `Profiling stopped: ${String(error)}`).catch(() => {})
+    if (current()) await say($, `Profiling stopped: ${await shownFailure($, String(error), null)}`).catch(() => {})
     return
   } finally {
     // The run's own end: clear what it showed, and leave a state no press can mistake for a running one.

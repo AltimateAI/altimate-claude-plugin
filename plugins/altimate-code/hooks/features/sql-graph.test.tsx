@@ -26,7 +26,7 @@ const GRAPH = {
   ],
 }
 
-type Options = { answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; yml?: string; surfaces?: string[] }
+type Options = { answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; yml?: string; surfaces?: string[]; instance?: string }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
@@ -49,6 +49,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: !options.noProject && (e.path === `${ROOT}/dbt_project.yml` || e.path === `${ROOT}/dbt_packages/pkg/dbt_project.yml` || e.path === `${ROOT}/dbt_packages/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/nested/child/dbt_project.yml`) }))
   on('fs.read', (_: unknown, e: { path: string }) => {
     reads.push(e.path)
+    if (e.path.endsWith('/.altimate/altimate.json')) return { value: JSON.stringify({ altimateInstanceName: options.instance ?? 'altimatehk', altimateApiKey: 'secret-key' }) }
     return { value: e.path === `${ROOT}/dbt_project.yml` ? (options.yml ?? "name: 'shop'\n") : (options.sql ?? 'select 1') }
   })
   const copied: string[] = []
@@ -623,5 +624,46 @@ test('terminal: at a 58-column body the table stays inside the pane, the footer 
   const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text ?? ''))
   expect(texts.some(t => /esc close/.test(t))).toBe(true)
   expect(texts.filter(t => /order_payments · CTE/.test(t)).length).toBe(1)
+  await ui.unmount()
+})
+
+const REFUSED = 'API POST /dbt/v3/sql_lineage failed with status 402'
+const DETAIL = ' {"detail":"Your current subscription limit of 0 is reached. Your subscription of 0 will renew automatically on 12 Dec. 2026. If needed, please upgrade your subscription in the [SaaS UI](https://altimatehk.app.myaltimate.com/settings/credits)."}'
+
+test('terminal: a refusal for credits is a plain message with the credits page and Retry, never the API line or a status', async ($, on) => {
+  const { clock, cli } = await start($, on, { fail: REFUSED })
+  await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: "Your Altimate workspace has no credits left, so the SQL graph can't be built." })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /API POST|402/ }).catch(() => null)).toBeFalsy()
+  const page: any = await ui.find({ key: 'sql-graph-credits-page' })
+  expect(page.props.label).toBe('Open credits page')
+  expect((await ui.find({ key: 'sql-graph-retry' }) as any).props.label).toBe('Retry')
+  await ui.press({ key: 'sql-graph-retry' })
+  await clock.settle()
+  expect(cli).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('desktop: the server\'s own detail gives the renewal date, and no key is shown', async ($, on) => {
+  const { clock } = await start($, on, { fail: REFUSED + DETAIL })
+  await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: "Your Altimate workspace has no credits left, so the SQL graph can't be built. Credits renew 12 Dec. 2026." })).toBeDefined()
+  expect((await ui.find({ key: 'sql-graph-credits-page' }) as any).props.label).toBe('Open credits page')
+  expect((await ui.find({ key: 'sql-graph-retry' }) as any).props.label).toBe('Retry')
+  expect(await ui.find({ type: 'Text', text: /secret-key|API POST|status 402/ }).catch(() => null)).toBeFalsy()
+  await ui.unmount()
+})
+
+test('a failure that is not a credits refusal is shown as before, with no credits buttons', async ($, on) => {
+  const { clock } = await start($, on, { fail: 'API POST /dbt/v3/sql_lineage failed with status 500' })
+  await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /failed with status 500/ })).toBeDefined()
+  expect(await ui.find({ key: 'sql-graph-credits-page' }).catch(() => null)).toBeFalsy()
   await ui.unmount()
 })

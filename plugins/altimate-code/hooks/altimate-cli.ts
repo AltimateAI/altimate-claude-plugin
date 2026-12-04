@@ -263,3 +263,46 @@ export async function runTool($: EngineInterface, name: string, args: Record<str
   const said = data && typeof data === 'object' ? '' : ((out.startsWith('{') ? '' : out) || String(result.stderr ?? '').trim()).split('\n')[0]!.slice(0, 500)
   return { metadata: (data?.metadata ?? null) as any, text: data?.output ?? said, ok: result.exitCode === 0 && data?.status !== 'error' }
 }
+
+/** A call the server refused because the workspace has no credits left: what to tell the person, and the page that fixes it when one is known. */
+export type CreditsRefusal = { message: string; url: string | null }
+
+const CREDITS_REFUSED = /failed with status 402\b|subscription limit/i
+const CREDITS_PAGE = /https:\/\/[A-Za-z0-9.-]+\/settings\/credits\b/
+const RENEWS_ON = /renew\w*(?: automatically)? on (\d{1,2} [A-Za-z]{3,9}\.? \d{4})/i
+const INSTANCE_NAME = /^[A-Za-z0-9][A-Za-z0-9-]*$/
+
+/** The instance name in the CLI's own config; its API key and URL are never read out. */
+async function instanceName($: EngineInterface): Promise<string | null> {
+  const home = (await $.env.get('HOME').catch(() => undefined))?.replace(/\/+$/, '')
+  if (!home) return null
+  const config = await $.fs.read(`${home}/.altimate/altimate.json`).catch(() => null)
+  const name = config === null ? null : parseJson<{ altimateInstanceName?: unknown }>(String(config))?.altimateInstanceName
+  return typeof name === 'string' && INSTANCE_NAME.test(name) ? name : null
+}
+
+/**
+ * Whether a failed call was refused for credits (status 402, or a server detail about the subscription limit), read
+ * from the CLI's text and the tool's own error. `what` finishes "so …": "the SQL graph can't be built". It names
+ * no status, endpoint or key; the page comes from the server's detail, else from the instance in the CLI's config.
+ */
+export async function creditsRefusal($: EngineInterface, said: unknown[], what: string): Promise<CreditsRefusal | null> {
+  const text = said.filter((one): one is string => typeof one === 'string').join('\n')
+  if (!CREDITS_REFUSED.test(text)) return null
+  const renews = RENEWS_ON.exec(text)?.[1]
+  const instance = CREDITS_PAGE.test(text) ? null : await instanceName($)
+  const url = CREDITS_PAGE.exec(text)?.[0] ?? (instance ? `https://${instance}.app.myaltimate.com/settings/credits` : null)
+  return { message: `Your Altimate workspace has no credits left, so ${what}.${renews ? ` Credits renew ${renews}.` : ''}`, url }
+}
+
+/** Opens a page in the person's browser; false when it could not be opened. */
+export async function openPage($: EngineInterface, url: string): Promise<boolean> {
+  const platform = await $.session.info().then(info => info.platform).catch(() => 'unknown')
+  const argv = platform === 'macos' ? ['open', url] : platform === 'linux' ? ['xdg-open', url] : platform === 'windows' ? ['cmd', '/c', 'start', '', url] : null
+  if (!argv) return false
+  try {
+    return (await $.process.run(argv, { timeoutMs: 10_000 })).exitCode === 0
+  } catch {
+    return false
+  }
+}

@@ -9,7 +9,7 @@ import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
 import type { DocsCandidate, DocsCoverageView, DocsGroup, DocsState } from '../../types'
-import { later, runTool, within } from '../altimate-cli'
+import { creditsRefusal, later, runTool, within } from '../altimate-cli'
 import { appOnly } from '../dbt-mods-core'
 import { desktopTable, type Cell } from '../desktop-table'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
@@ -493,7 +493,8 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     for (const { one, result } of answers) {
       if (now.get(`${one.model}.${one.column}`) !== one.description) continue
       if (result && (!result.ok || !result.metadata)) {
-        lines.push(`◆ docs · could not find the downstream columns of ${JSON.stringify(`${one.model}.${one.column}`)}: altimate-code did not give an answer to copy from`)
+        const credits = await creditsRefusal($, [result?.text, result?.metadata?.error], "the downstream columns can't be traced")
+        lines.push(credits ? `◆ docs · ${credits.message}` : `◆ docs · could not find the downstream columns of ${JSON.stringify(`${one.model}.${one.column}`)}: altimate-code did not give an answer to copy from`)
         continue
       }
       if (!result?.metadata) continue
