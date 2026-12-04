@@ -417,9 +417,11 @@ export function statusMark(status: string): { icon: string; tone: Tone } {
   return { icon: '✗', tone: 'error' }
 }
 
+const warnedOf = (run: RunRecord) => (run as Counted).warned ?? run.rows.filter(row => row.status === 'warn').length
+
 /** What a run came to, failures first: `✗ 1 failed`, `✓ 2 passed`, `! 1 warn`, `– 1 skipped`. */
 export function outcomeParts(run: RunRecord): { text: string; tone: Tone }[] {
-  const warned = (run as Counted).warned ?? run.rows.filter(row => row.status === 'warn').length
+  const warned = warnedOf(run)
   const passed = Math.max(0, run.passed - warned)
   const parts: { text: string; tone: Tone }[] = []
   if (run.failed > 0) parts.push({ text: `✗ ${run.failed} failed`, tone: 'error' })
@@ -732,8 +734,8 @@ export function register(on: On, context: FeatureContext) {
       const passedRows = target ? target.rows.filter(row => PASSED.has(row.status)) : []
       const latest = !!target && runs.find(one => one.project === target.project)?.id === target.id
       const skippedRows = target ? target.rows.filter(row => SKIPPED.has(row.status)) : []
-      const outcome = (run: RunRecord) => `${run.passed} passed${run.failed > 0 ? `, ${run.failed} failed` : ''}${run.skipped > 0 ? `, ${run.skipped} skipped` : ''}`
-      const tone = (run: RunRecord) => (run.failed > 0 ? ('error' as const) : ('success' as const))
+      const outcome = (run: RunRecord) => `${run.passed - warnedOf(run)} passed${run.failed > 0 ? `, ${run.failed} failed` : ''}${warnedOf(run) > 0 ? `, ${warnedOf(run)} warn` : ''}${run.skipped > 0 ? `, ${run.skipped} skipped` : ''}`
+      const tone = (run: RunRecord) => (run.failed > 0 ? ('error' as const) : warnedOf(run) > 0 ? ('warning' as const) : ('success' as const))
       const actions = target
         ? [
             latest && target.failed > 0 && target.retryLine ? <Button key="runs-retry" variant="primary" label="Re-run failed" onPress={() => fill(asked(target.retryLine))} /> : null,
@@ -766,7 +768,7 @@ export function register(on: On, context: FeatureContext) {
                   key: 'runs-table',
                   headers: ['Command', 'When', 'Time', 'Result'],
                   max: [20, 12, 8, 30],
-                  rows: runs.map(run => [{ node: <Button key={`run-${run.id}`} label={`dbt ${run.command}`} onPress={() => show(run.id)} />, text: `dbt ${run.command}` }, whenText(Date.parse(run.completedAt), now), seconds(run.elapsedSec), { node: <Text color={run.failed > 0 ? 'error' : undefined}>{outcome(run)}</Text>, text: outcome(run) }] as Cell[]),
+                  rows: runs.map(run => [{ node: <Button key={`run-${run.id}`} label={`dbt ${run.command}`} onPress={() => show(run.id)} />, text: `dbt ${run.command}` }, whenText(Date.parse(run.completedAt), now), seconds(run.elapsedSec), { node: <Text color={run.failed > 0 ? 'error' : warnedOf(run) > 0 ? 'warning' : undefined}>{outcome(run)}</Text>, text: outcome(run) }] as Cell[]),
                 },
               ),
             })}
@@ -860,7 +862,7 @@ export function register(on: On, context: FeatureContext) {
               {(() => {
                 // Plain rows with their columns lined up, the failed ones marked; a press opens the row. The newest few: older ones are a count.
                 const shown = groups.slice(0, SHOWN_RUNS)
-                const cells = shown.map(({ run, count }) => [`${statusMark(run.failed > 0 ? 'fail' : 'pass').icon} ${middleCut(shortCommand(run.commandLine), 44)}`, whenText(Date.parse(run.completedAt), now), `${run.failed > 0 ? `${run.failed} of ${run.total} failed` : `${run.passed} of ${run.total} passed`}${count > 1 ? ` ×${count}` : ''}`])
+                const cells = shown.map(({ run, count }) => [`${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} ${middleCut(shortCommand(run.commandLine), 44)}`, whenText(Date.parse(run.completedAt), now), `${run.failed > 0 ? `${run.failed} of ${run.total} failed` : warnedOf(run) > 0 ? `${warnedOf(run)} of ${run.total} warn` : `${run.passed} of ${run.total} passed`}${count > 1 ? ` ×${count}` : ''}`])
                 const widths = [0, 1].map(i => Math.max(...cells.map(row => row[i]!.length)))
                 return [
                   ...shown.map(({ run }, i) => <Button key={`run-${run.id}`} plain label={`${cells[i]![0]!.padEnd(widths[0]!)}  ${cells[i]![1]!.padEnd(widths[1]!)}  ${cells[i]![2]}`} onPress={() => show(run.id)} />),

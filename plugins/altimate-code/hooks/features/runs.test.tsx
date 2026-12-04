@@ -1259,3 +1259,14 @@ test('desktop: the summary comes before the command, which is dim and wraps at a
   expect(texts.filter(text => text.includes('cd /') || text.includes('.venv'))).toEqual([])
   await ui.unmount()
 })
+
+test('a run that only warned reads as a warning in the list on the terminal and the desktop', async ($, on) => {
+  await start($, on, () => view('inv-wl', [['model.shop.a', 'warn', null], ['model.shop.b', 'success', null]]))
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await term.find({ type: 'Button', text: /^! dbt build .* 1 of 2 warn/ })).toBeDefined()
+  await term.unmount()
+  const app = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await app.find({ type: 'Text', text: '1 passed, 1 warn' })).toBeDefined()
+  await app.unmount()
+})
