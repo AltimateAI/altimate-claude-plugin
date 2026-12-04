@@ -88,8 +88,11 @@ const reachAtom = atom({ plugin: 'altimate-code', key: 'lineageReach' } as const
 const warehouseAtom = atom({ plugin: 'altimate-code', key: 'lineageWarehouse' } as const, null, { shape: 'lineage-warehouse-1' })
 const allColumnsAtom = atom({ plugin: 'altimate-code', key: 'lineageAllColumns' } as const, false)
 // A seed or a source has no columns to trace: the tool's 'not found in manifest' reply is no warning for a model the walk reached.
-const colNote = (columns: { note?: string | null } | null | undefined, node: { resource_type?: string } | null | undefined): string | null =>
-  columns?.note && !(/not found in manifest/i.test(columns.note) && (node?.resource_type === 'seed' || node?.resource_type === 'source')) ? columns.note : null
+export const colNote = (columns: { note?: string | null } | null | undefined, node: { type?: string } | null | undefined): string | null =>
+  columns?.note && !(/not found in manifest/i.test(columns.note) && (node?.type === 'seed' || node?.type === 'source')) ? columns.note : null
+
+/** A model the graph lacks, or one only a ref() names: no manifest entry and no SQL file stand behind it. */
+const isGone = (node: { type: string; path: string | null } | undefined) => !node || (node.type === 'model' && node.path === null)
 
 // The last u or d walk: u/d re-centre the pane one step up or down, b goes back to where the walk began.
 const walkAtom = atom({ plugin: 'altimate-code', key: 'lineageWalk' } as const, null as Walk | null)
@@ -720,10 +723,10 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
     await update($, walkAtom, prev => {
       if (superseded() || !prev) return prev
       // A walk whose origin is gone has no way back: it ends. A node with no file that other models still ref() is a placeholder, not the origin. A graph cut around the model cannot say the origin is gone.
-      if (via !== 'tools' && prev.origin !== id && (!graph!.nodes[prev.origin] || graph!.nodes[prev.origin]!.path === null)) return null
+      if (via !== 'tools' && prev.origin !== id && isGone(graph!.nodes[prev.origin])) return null
       // A graph read through altimate-code is cut around the model and cannot vouch for the anchor's other neighbours: the cycle starts again from this model.
       if (via === 'tools') return graph!.nodes[prev.model] ? { ...prev, anchor: prev.model, siblings: [graph!.nodes[prev.model]!] } : null
-      const siblings = walkTargets(graph!, prev.anchor, prev.dir)
+      const siblings = walkTargets(graph!, prev.anchor, prev.dir).filter(sibling => !isGone(sibling))
       return siblings.some(sibling => sibling.id === prev.model) ? { ...prev, siblings } : null
     })
   }

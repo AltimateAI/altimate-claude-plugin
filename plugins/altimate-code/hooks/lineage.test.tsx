@@ -7,6 +7,7 @@ const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name
 import { commandDir } from './bash-edits'
 import { isApp } from './desktop-kit'
 import { buildGraph, subgraph } from './lineage-graph'
+import { colNote } from './lineage'
 import { MANIFEST } from './lineage-graph.test'
 import { nothingToReport } from './inert-features'
 
@@ -3474,6 +3475,23 @@ test('a refresh after the SQL file the walk began on is deleted leaves no way ba
   await press('lineage-refresh')
   expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
   await ui.unmount()
+})
+
+test('a refresh after the SQL file of the model a walk landed on is deleted ends the walk, though another model still refs it', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
+  await press('lineage-up')
+  expect(await ui.find({ key: 'lineage-back' })).toBeDefined()
+  delete sqlFiles['models/stg_orders.sql']
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a seed or a source is not warned about as missing from the manifest', () => {
+  const note = { note: 'Model not found in manifest' }
+  expect([colNote(note, { type: 'seed' }), colNote(note, { type: 'source' })]).toEqual([null, null])
+  expect(colNote(note, { type: 'model' })).toBe(note.note)
 })
 
 test('a back ends the walk, and the pane lands on the origin the graph shown still has', async ($, on) => {
