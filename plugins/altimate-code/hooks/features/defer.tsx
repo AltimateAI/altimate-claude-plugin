@@ -301,15 +301,50 @@ export function effective(state: DeferState | null): RewriteOptions {
   }
 }
 
-/** The status line's part: "dbt dev · defer prod" (target, then defer). */
+/** The environment the state was built from, as a person names it: the manifest's own name for it, else the state folder's name without "-state", else "state". Never a path. */
+export function deferEnvName(known: string | null | undefined, stateDir: string | null | undefined): string {
+  const clean = (text: unknown) => (typeof text === 'string' && /^[\w.-]+$/.test(text.trim()) ? text.trim() : null)
+  const given = clean(known)
+  if (given) return given
+  const folder = (stateDir ?? '').split(/[\\/]/).filter(Boolean).pop() ?? ''
+  const base = folder.replace(/[-_.]?state$/i, '')
+  return clean(base) ?? 'state'
+}
+
+const envOf = (state: DeferState) => deferEnvName(state.stateEnv, state.stateDir)
+
+/** The target the session's dbt commands use, and whether /target chose one other than the profile's default. */
+function targetOf(state: DeferState): { name: string | null; set: boolean } {
+  return { name: state.target ?? state.defaultTarget, set: !!state.target && state.target !== state.defaultTarget }
+}
+
+/** The status line's part: "target: dev · defer to prod" (the target, then defer when it is on). */
 export function statusText(state: DeferState | null): string | null {
   if (!state?.projectDir) return null
-  const target = state.target ?? state.defaultTarget
+  const { name, set } = targetOf(state)
   const on = state.override ?? state.enabled
   const parts: string[] = []
-  if (target) parts.push(`dbt ${target}${state.target ? ' (session)' : ''}`)
-  if (on && state.stateDir) parts.push(`defer ${state.stateDir.split(/[\\/]/).filter(Boolean).pop() ?? 'on'}`)
+  if (name) parts.push(`target: ${name}${set ? ' (set by /target)' : ''}`)
+  if (on && state.stateDir) parts.push(`defer to ${envOf(state)}`)
   return parts.length ? parts.join(' · ') : null
+}
+
+/** The line shown once, the first time defer is on in a session. */
+export const DEFER_ON_NOTICE = (env: string) => `Defer is on: models you haven't built in dev are read from ${env}. /defer off to stop.`
+
+/** What a dbt command's added flags do: "--defer --state prod-state (reads unbuilt models from prod)". */
+export function explainAdded(text: string, env: string): string {
+  return text.replace(/--defer --state (?:'[^']*'|"[^"]*"|[^\s;]+)(?: --favor-state)?/g, flags => `${flags} (reads unbuilt models from ${env})`)
+}
+
+/** The environment name recorded in the state folder: the manifest's metadata (env, then target), else the target of the run that wrote run_results.json; null when neither says. */
+async function readStateEnv($: EngineInterface, dir: string): Promise<string | null> {
+  const json = async (name: string) => JSON.parse((await $.fs.read(`${dir.replace(/[\\/]+$/, '')}/${name}`)) ?? 'null') as any
+  const manifest = await json('manifest.json').catch(() => null)
+  const meta = manifest?.metadata
+  for (const one of [meta?.env, meta?.target, meta?.env?.target]) if (typeof one === 'string' && one.trim()) return one.trim()
+  const results = await json('run_results.json').catch(() => null)
+  return typeof results?.args?.target === 'string' && results.args.target.trim() ? results.args.target.trim() : null
 }
 
 async function load($: EngineInterface, previous: DeferState | null): Promise<DeferState> {
@@ -320,6 +355,7 @@ async function load($: EngineInterface, previous: DeferState | null): Promise<De
     favorState: false,
     mode: 'none',
     stateDir: null,
+    stateEnv: null,
     reason: null,
     override: previous?.override ?? null,
     defaultTarget: null,
@@ -337,6 +373,7 @@ async function load($: EngineInterface, previous: DeferState | null): Promise<De
     favorState: data.favorState === true,
     mode: data.mode ?? 'none',
     stateDir: data.stateDir ?? null,
+    stateEnv: data.stateDir ? await readStateEnv($, data.stateDir) : null,
     reason: data.reason ?? null,
     defaultTarget: data.defaultTarget ?? null,
     targets: data.targets ?? [],
@@ -369,14 +406,21 @@ async function ensure($: EngineInterface): Promise<DeferState> {
   return mine === generation ? state : await ensure($)
 }
 
+// Whether this session has been told once that defer is on.
+let announced = false
+
 async function publish($: EngineInterface, state: DeferState) {
   await update($, deferAtom, () => state)
   await setStatusPart($, 'defer', statusText(state)).catch(() => {})
+  if (!announced && (state.override ?? state.enabled) && state.stateDir) {
+    announced = true
+    await Promise.resolve($.ui.toast(DEFER_ON_NOTICE(envOf(state)), { timeoutMs: 10000 })).catch(() => {})
+  }
 }
 
 /**
  * The argv of the plugin's own `dbt show` with the flags Claude's dbt commands get from /defer and /target, and
- * what was added as a line ("defer prod-state · target dev"). The argv as given when the project is not the one
+ * what was added as a line ("defer to prod · target dev"). The argv as given when the project is not the one
  * the settings were read for, the state could not be read, or defer and target are off (covered by fallback:
  * without a state folder it runs without defer).
  */
@@ -390,30 +434,26 @@ export async function deferShowArgs($: EngineInterface, root: string, args: stri
   const flags = deferFlags('show', options, { hasDefer: has(['--defer', '--no-defer']), hasState: has(['--state']), hasTarget: has(['--target', '-t']), hasFavor: has(['--favor-state', '--no-favor-state']) })
   if (flags.length === 0 || has(['--project-dir'])) return { args, note: null }
   const parts: string[] = []
-  if (flags.includes('--defer') && options.stateDir) parts.push(`defer ${options.stateDir.split(/[\\/]/).filter(Boolean).pop() ?? 'on'}`)
+  if (flags.includes('--defer') && options.stateDir) parts.push(`defer to ${deferEnvName(state.stateEnv, options.stateDir)}`)
   if (flags.includes('--target') && options.target) parts.push(`target ${options.target}`)
   return { args: [...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], note: parts.join(' · ') }
 }
 
-/** The state as a sentence for an app: "Deferral: off · target: dev". */
-function summary(state: DeferState | null): string {
-  if (!state?.projectDir) return 'No dbt project found in this folder.'
-  const on = state.override ?? state.enabled
-  return `Deferral: ${on && state.stateDir ? 'on' : 'off'} · target: ${state.target ?? state.defaultTarget ?? 'profile default'}`
-}
-
+/** The state in plain words, for both surfaces: "Defer: on, reading unbuilt models from prod (state in prod-state/). Target: dev (profile default). /defer off · /target <name>". */
 function describe(state: DeferState | null): string {
   if (!state?.projectDir) return 'No dbt project found in this folder.'
-  const on = state.override ?? state.enabled
-  const session = state.override !== null ? ' (set for this session)' : ''
-  const defer =
-    on && state.stateDir
-      ? `Defer is on${session}: comparing with ${state.stateDir}${state.favorState ? ', favoring it' : ''}.`
-      : `Defer is off${session}: ${(state.reason ?? 'no production run to compare with').replace(/[.\s]+$/, '')}.`
-  const target = `Target: ${state.target ?? state.defaultTarget ?? 'profile default'}${state.target ? ' (set for this session)' : ''}.`
-  const others = state.targets.filter(one => one !== (state.target ?? state.defaultTarget))
-  return [defer, target, others.length ? `Other targets: ${others.join(', ')}.` : null].filter(Boolean).join(' ')
+  const on = (state.override ?? state.enabled) && !!state.stateDir
+  const folder = (state.stateDir ?? '').split(/[\\/]/).filter(Boolean).pop() ?? 'state'
+  const defer = on
+    ? `Defer: on, reading unbuilt models from ${envOf(state)} (state in ${folder}/)${state.favorState ? ', favoring it' : ''}.`
+    : `Defer: off${state.override === false ? '' : ` (${(state.reason ?? 'no production run to compare with').replace(/[.\s]+$/, '')})`}.`
+  const { name, set } = targetOf(state)
+  const target = `Target: ${name ?? 'profile default'}${name ? (set ? ' (set by /target)' : ' (profile default)') : ''}.`
+  const others = state.targets.filter(one => one !== name)
+  return [defer, target, others.length ? `Other targets: ${others.join(', ')}.` : null, `${on ? '/defer off' : state.stateDir ? '/defer on' : '/defer status'} · /target <name>`].filter(Boolean).join(' ')
 }
+
+const summary = describe
 
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
@@ -431,18 +471,16 @@ export function register(on: On, context: FeatureContext) {
         state = { ...state, override: word === 'on' }
         // A session that started while the setting was read has its own state.
         if (started === generation) await publish($, state)
-        if (await appOnly($)) return { text: `Deferral ${word} for this session.` }
-        return { text: `Defer ${word} for this session. ${describe(state)}` }
+        return { text: describe(state) }
       }
       if (word === 'reset') {
         state = await load($, null)
         // A session that started before this command's reads finished has its own state.
         if (started === generation) await publish($, state)
-        if (await appOnly($)) return { text: `Deferral and target are back to the project's settings. ${summary(state)}` }
         return { text: `Defer and target are back to the project's settings. ${describe(state)}` }
       }
       if (word === '' || word === 'status') {
-        return { text: (await appOnly($)) ? summary(state) : describe(state) }
+        return { text: describe(state) }
       }
       return { text: 'Usage: /defer [status|on|off|reset]' }
     } finally {
@@ -457,15 +495,13 @@ export function register(on: On, context: FeatureContext) {
       const started = generation
       let state = await ensure($)
       if (name === '') {
-        if (await appOnly($)) return { text: summary(state) }
-        return { text: `target: ${state.target ?? state.defaultTarget ?? 'profile default'}${state.target ? ' (session)' : ''}${state.targets.length ? `\ntargets: ${state.targets.join(', ')}` : ''}` }
+        return { text: describe(state) }
       }
       if (name === 'reset') {
         state = { ...state, target: null }
         // A session that started while the setting was read has its own state.
         if (started === generation) await publish($, state)
-        if (await appOnly($)) return { text: `dbt commands use the ${state.defaultTarget ?? 'profile default'} target again.` }
-        return { text: `Target back to the profile default${state.defaultTarget ? ` (${state.defaultTarget})` : ''}.` }
+        return { text: `Target back to the profile default${state.defaultTarget ? ` (${state.defaultTarget})` : ''}. ${describe(state)}` }
       }
       if (!/^[\w.-]+$/.test(name)) return { text: `Not a target name: ${name}` }
       if (state.targets.length && !state.targets.includes(name)) {
@@ -474,8 +510,7 @@ export function register(on: On, context: FeatureContext) {
       if (!state.projectDir) return { text: 'No dbt project found in this folder, so there is no target to set.' }
       state = { ...state, target: name }
       if (started === generation) await publish($, state)
-      if (await appOnly($)) return { text: `dbt commands now use the ${name} target for this session.` }
-      return { text: `dbt commands now run with --target ${name} (this session).` }
+      return { text: `dbt commands now use target ${name}. ${describe(state)}` }
     } finally {
       await next(e).catch(() => undefined)
     }
@@ -491,6 +526,7 @@ export async function sessionStart($: EngineInterface, e: Args<'session.start'>)
   loading = null
   addedTo.clear()
   await update($, deferAtom, () => null)
+  announced = false
   await update($, ranAtom, () => null)
   // Clearing the line is cosmetic: an engine that cannot draw it does not stop the session.
   await setStatusPart($, 'defer', null).catch(() => {})
@@ -579,9 +615,13 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   addedTo.delete(callKey(e))
   // A rewrite the chain gave up on (its deadline passed) never ran: the command that ran says which did.
   if (kept.command !== e.command) return
-  const text = kept.added.join('; ')
+  const state = await read($, deferAtom)
+  const env = state ? envOf(state) : 'state'
+  const text = explainAdded(kept.added.join('; '), env)
   await update($, ranAtom, () => text)
-  return [`◆ dbt · this command ran as ${text}: /defer and /target added those flags (the command shown is as written), so its results are from that target and state`]
+  // What was added, as flags only, with what each does.
+  const flags = explainAdded(kept.added.map(part => part.replace(/^dbt\s+[\w-]+\s*/, '').trim() || part).join('; '), env)
+  return [`◆ dbt · this command ran as ${kept.added.join('; ')}: /defer and /target added ${flags} (the command shown is as written), so its results are from that target and state`]
 }
 
 /** A call a gate refused never reaches bashAfter: its flags are let go. */

@@ -1828,10 +1828,10 @@ test('/dbt-show with defer on runs dbt show --defer --state <dir> and names the 
   const { clock, runs } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
   const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
-  expect(reply.text).toBe('Opened the Query results pane: dbt show is running for orders · defer prod-state and the rows appear there.')
+  expect(reply.text).toBe('Opened the Query results pane: dbt show is running for orders · defer to prod and the rows appear there.')
   expect(showRuns(runs)).toEqual([[DBT, 'show', '--defer', '--state', '/work/prod-state', '--select', 'orders', '--indirect-selection', 'empty', '--limit', '50', '--output', 'json', '--log-format', 'json']])
   const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /your query · defer prod-state/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /your query · defer to prod/ })).toBeDefined()
   // Re-run of the same query takes the flags too.
   await ui.press({ key: 'results-rerun' })
   await clock.settle()
