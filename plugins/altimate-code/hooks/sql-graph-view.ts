@@ -278,15 +278,29 @@ const widthOf = (chars: readonly string[]) => chars.reduce((n, ch) => n + cells(
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const graphemes = (text: string): string[] => Array.from(segmenter.segment(text), part => part.segment)
 
-/** The quote a run of characters leaves open, starting from the quote already open. */
-function scanQuote(chars: readonly string[], open: string): string {
+/** The quote a run of characters leaves open, starting from the quote already open. The last `commentLen` characters are a `--` comment and open or close nothing. */
+function scanQuote(chars: readonly string[], open: string, commentLen = 0): string {
   let q = open
-  for (const ch of chars) {
+  for (let i = 0; i < chars.length - commentLen; i++) {
+    const ch = chars[i]
     if (q) {
       if (ch === q) q = ''
     } else if (ch === "'" || ch === '"') q = ch
   }
   return q
+}
+
+/** How many trailing characters are a `--` comment: from the first `--` outside a quoted string to the end of the line. */
+function commentSuffix(chars: readonly string[], open: string): number {
+  let q = open
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]
+    if (q) {
+      if (ch === q) q = ''
+    } else if (ch === "'" || ch === '"') q = ch
+    else if (ch === '-' && chars[i + 1] === '-') return chars.length - i
+  }
+  return 0
 }
 
 /** The SQL as rows that fit `columns` terminal cells: a line number on the first row of each line, a blank gutter on its continuations, which hang two columns under the line's own indent and break after a space, comma or operator outside a quoted string. A word or string longer than the row is cut where the row ends, with nothing dropped. */
@@ -302,14 +316,20 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
     const no = String(startLine + index).padStart(digits)
     const indent = line.match(/^\s*/)![0].length
     const hang = Math.min(indent + 2, Math.floor(room / 2))
-    let rest = graphemes(line.replace(/\s+$/, ''))
+    let rest = graphemes(line)
+    let commentLen = commentSuffix(rest, quote)
+    // The spaces at the end of a line are dropped, except inside a string that goes on over the next line.
+    if (!scanQuote(rest, quote, commentLen)) {
+      while (rest.length && /\s/.test(rest[rest.length - 1])) rest.pop()
+      commentLen = Math.min(commentLen, rest.length)
+    }
     let first = true
     for (;;) {
       const width = first ? room : room - hang
       const pad = first ? '' : ' '.repeat(hang)
       const label = first ? no : ' '.repeat(digits)
       if (widthOf(rest) <= width) {
-        quote = scanQuote(rest, quote)
+        quote = scanQuote(rest, quote, commentLen)
         rows.push({ no: label, text: pad + rest.join('') })
         break
       }
@@ -329,12 +349,13 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
       let cutQuote = ''
       for (let i = 0; i <= end && i < rest.length; i++) {
         const ch = rest[i]
+        const inComment = rest.length - i <= commentLen
         // The first grapheme past the row only counts when it is a space: the row then ends exactly at its edge.
         if (i === end && ch !== ' ') break
-        if (q) {
+        if (q && !inComment) {
           if (ch === q) q = ''
-        } else if (ch === "'" || ch === '"') q = ch
-        else if (i + 1 < rest.length && /[ ,(=<>+\-*/|]/.test(ch) && rest.slice(0, i + 1).join('').trim() !== '' && !(ch === ' ' && rest[i + 1] === ' ')) {
+        } else if (!q && !inComment && (ch === "'" || ch === '"')) q = ch
+        else if (!q && i + 1 < rest.length && /[ ,(=<>+\-*/|]/.test(ch) && rest.slice(0, i + 1).join('').trim() !== '' && !(ch === ' ' && rest[i + 1] === ' ')) {
           cut = i + 1
           cutQuote = q
         }

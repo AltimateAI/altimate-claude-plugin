@@ -260,3 +260,8 @@ test('wrapSql carries a quoted string across source lines, ends a row at a space
   expect(wrapSql('✌🏽'.repeat(10), 1, 13).rows.length).toBeGreaterThan(1)
   for (const row of wrapSql('x'.repeat(20), 1, 10).rows) expect(row.text.length + 3).toBeLessThanOrEqual(10)
 })
+
+test('wrapSql keeps the spaces at the end of a line inside a string that goes on, and an apostrophe in a comment opens no string', () => {
+  expect(wrapSql("select 'abc   \nhello world'", 1, 16).rows.map(row => row.text)).toContain("  'abc   ")
+  expect(wrapSql("-- don't\nselect abcdefghij from table_name", 1, 16).rows.map(row => row.text.trim())).toEqual(["-- don't", 'select', 'abcdefghij', 'from', 'table_name'])
+})
