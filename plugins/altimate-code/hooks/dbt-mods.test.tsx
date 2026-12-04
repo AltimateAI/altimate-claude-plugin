@@ -141,6 +141,8 @@ type Options = {
   ask?: { answer: () => string; asked: string[] }
   /** Holds `dbt debug` (the doctor's connection test) until it resolves. */
   holdDebug?: Promise<void>
+  /** Holds the engine's own run of a slash command until it resolves. */
+  holdRun?: Promise<void>
   /** What dbt show answers: rows, or a failure's error lines. */
   show?: { rows?: Record<string, unknown>[]; error?: string; node?: string | null; onlyName?: string; mustInclude?: string; raw?: { exitCode: number; stdout: string; stderr?: string }; writes?: string; claudeWrites?: string; invocation?: string }
   /** The node names `dbt ls` prints; the default is none. */
@@ -335,7 +337,8 @@ async function start($: any, on: any, options: Options = {}) {
     return { text: e.text }
   })
   // The plugin's own /altimate-code:altimate, as Claude Code runs a plugin's command.
-  on('command.run', (_: unknown, e: { command: string; args: string }) => {
+  on('command.run', async (_: unknown, e: { command: string; args: string }) => {
+    await options.holdRun
     // Only that command runs here; the engine's run of a command the plugin serves answers nothing.
     if (e.command === 'altimate-code:altimate') prompts.push(`/${e.command} ${e.args}`)
     return { text: '' }
@@ -5555,4 +5558,17 @@ test('/dbt-doctor and /dbt-show open and focus their pane each time they run, an
   await clock.settle()
   expect(opened.some(one => /^altimate-results:focus$/.test(one))).toBe(true)
   expect(show.text).toMatch(/^Opened the Query results pane/)
+})
+
+test('a /clear while the engine runs /dbt-show keeps its query out of the new conversation', async ($, on) => {
+  let release!: () => void
+  const { clock, runs, opened } = await start($, on, { holdRun: new Promise<void>(go => (release = go)), show: { rows: [{ order_id: 1 }] } })
+  const old = $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  await $.session.end({ reason: 'clear' } as any)
+  release()
+  await old
+  await clock.settle()
+  expect(runs.some(argv => argv[1] === 'show')).toBe(false)
+  expect(opened).not.toContain('altimate-results:focus')
 })

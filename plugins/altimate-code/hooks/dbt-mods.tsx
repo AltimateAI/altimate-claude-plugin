@@ -2429,9 +2429,9 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
 
   on('command.run', { command: SHOW_COMMAND }, async ($, e, next) => {
     // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
     // The conversation that asked, taken before the first wait: a /clear before the query runs keeps its answer out of the new one's pane.
     const asked = generation
+    await next(e).catch(() => undefined)
     const root = await sessionProject($)
     if (!root) return { text: 'No dbt project here: start Claude Code in a dbt project (a folder with dbt_project.yml).' }
     const args = e.args.trim()
@@ -2454,8 +2454,8 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
 
   on('command.run', { command: DOCTOR_COMMAND }, async ($, e, next) => {
     // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
     const asked = generation
+    await next(e).catch(() => undefined)
     const root = await sessionProject($)
     if (!root) return { text: 'No dbt project here: start Claude Code in a dbt project (a folder with dbt_project.yml).' }
     try {
