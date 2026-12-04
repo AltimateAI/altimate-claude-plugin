@@ -224,6 +224,8 @@ type Options = {
   holdManifest?: Promise<void>
   /** The dbt shows that run before the held one. */
   holdShowAfter?: number
+  /** What the CLI answers the defer settings read with; absent: defer is off. */
+  deferAnswer?: { enabled: boolean; mode?: string; stateDir?: string; defaultTarget?: string; targets?: string[] }
   /** Folders that exist but cannot be listed. */
   unreadable?: string[]
   /** Runs while Claude's shell command is running, before its result returns. */
@@ -408,6 +410,7 @@ async function start($: any, on: any, options: Options = {}) {
     }
     if (e.argv[2] === RUN_FAILURES) options.stdins?.push({ argv: [...e.argv], stdin: e.init?.stdin })
     cwds.push(e.init?.cwd ?? '')
+    if (e.argv.includes('dbt_defer_state') && options.deferAnswer) return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'success', output: '', metadata: { success: true, mode: 'local', ...options.deferAnswer } }), stderr: '' } }
     // The first dbt show waits until the test lets it go.
     if (options.holdShow && !held && e.argv.includes('show') && shows++ >= (options.holdShowAfter ?? 0)) {
       held = true
@@ -1816,6 +1819,64 @@ test('/dbt-show runs dbt show for a model, and Re-run runs it again; an error sh
   await ui.press({ key: 'results-rerun' })
   await clock.settle()
   expect(runs.filter(argv => argv[1] === 'show' && !argv.includes('--inline')).length).toBe(2)
+  await ui.unmount()
+})
+
+const showRuns = (runs: string[][]) => runs.filter(argv => argv[1] === 'show' && !argv.includes('--inline'))
+
+test('/dbt-show with defer on runs dbt show --defer --state <dir> and names the flags in the reply and the pane', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  expect(reply.text).toBe('Opened the Query results pane: dbt show is running for orders · defer prod-state and the rows appear there.')
+  expect(showRuns(runs)).toEqual([[DBT, 'show', '--defer', '--state', '/work/prod-state', '--select', 'orders', '--indirect-selection', 'empty', '--limit', '50', '--output', 'json', '--log-format', 'json']])
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /your query · defer prod-state/ })).toBeDefined()
+  // Re-run of the same query takes the flags too.
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  expect(showRuns(runs).length).toBe(2)
+  expect(showRuns(runs)[1]).toEqual(showRuns(runs)[0])
+  await ui.unmount()
+})
+
+test('/dbt-show with a session target runs dbt show --target <name>', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  await $.command.run({ command: 'target', args: 'prod' })
+  const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  expect(reply.text).toContain('dbt show is running for orders · target prod and')
+  expect(showRuns(runs)).toEqual([[DBT, 'show', '--target', 'prod', '--select', 'orders', '--indirect-selection', 'empty', '--limit', '50', '--output', 'json', '--log-format', 'json']])
+})
+
+test('/dbt-show with defer off and no session target is unchanged', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev'] } })
+  const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  expect(reply.text).toBe('Opened the Query results pane: dbt show is running for orders and the rows appear there.')
+  expect(showRuns(runs)).toEqual([[DBT, 'show', '--select', 'orders', '--indirect-selection', 'empty', '--limit', '50', '--output', 'json', '--log-format', 'json']])
+})
+
+test('Re-run of Claude\'s dbt show keeps its own --no-defer and --target, and never doubles the flags the plugin added', async ($, on) => {
+  const { runs, clock, setBash } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select orders --no-defer --target prod` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  const own = showRuns(runs).at(-1)!
+  expect(own).toContain('--no-defer')
+  expect(own.filter(word => word === '--target')).toEqual(['--target'])
+  expect(own).not.toContain('--state')
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select customers` })
+  await clock.settle()
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  const again = showRuns(runs).at(-1)!
+  expect(again.filter(word => word === '--defer')).toEqual(['--defer'])
+  expect(again.filter(word => word === '--state')).toEqual(['--state'])
   await ui.unmount()
 })
 

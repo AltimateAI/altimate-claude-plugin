@@ -13,6 +13,7 @@ import { normalize, projectName, runnerOf } from './package-runner'
 import { desktopTable, type Cell } from './desktop-table'
 import { modelContextToastText } from './model-context-copy'
 import { emptyState, isApp, notice, paneHeader, section } from './desktop-kit'
+import { deferShowArgs } from './features/defer'
 import { noteTerminal, paneTerminalColumns, paneRequest, type PaneSpec } from './pane-size'
 import {
   appOnly,
@@ -292,7 +293,7 @@ function cannotRun(run: { exitCode: number; stdout: string; stderr: string }): b
 
 /** Runs the project's dbt in the project, after any dbt this plugin already started there. */
 function runDbt($: EngineInterface, root: string, args: string[], timeoutMs = DBT_TIMEOUT_MS, wanted?: () => boolean, scratch = false, read?: () => Promise<Artifact>) {
-  return runQueued($, root, async () => [await dbtBinary($, root), ...args], { timeoutMs, wanted, scratch, read }).then(
+  return runQueued($, root, async () => [await dbtBinary($, root), ...(await deferShowArgs($, root, args)).args], { timeoutMs, wanted, scratch, read }).then(
     done => {
       if (done !== SKIPPED) {
         if (cannotRun(done)) unrunnable.add(root)
@@ -1185,7 +1186,7 @@ async function showResult($: EngineInterface, result: QueryResult, open: boolean
 }
 
 /** Runs a dbt show and puts its rows in the pane: /dbt-show's query, or a re-run of one in the history. */
-async function runShowWith($: EngineInterface, base: Omit<QueryResult, 'columns' | 'rows' | 'ms' | 'at' | 'error'>, run: () => Promise<{ exitCode: number; stdout: string; stderr: string }>, asked = generation) {
+async function runShowWith($: EngineInterface, base: Omit<QueryResult, 'columns' | 'rows' | 'ms' | 'at' | 'error'>, run: () => Promise<{ exitCode: number; stdout: string; stderr: string }>, asked = generation, flags: string | null = null) {
   await update($, resultBusyAtom, () => `Running ${base.title}…`)
   try {
     const started = await $.clock.now()
@@ -1193,7 +1194,7 @@ async function runShowWith($: EngineInterface, base: Omit<QueryResult, 'columns'
     const ms = (await $.clock.now()) - started
     const preview = done.exitCode === 0 ? showPreview(done.stdout) : null
     const error = preview ? null : scrubDbt(logErrors(done.stdout)[0] ?? (dbtTail(done, 4) || 'dbt show returned no rows'))
-    const result: QueryResult = { ...base, columns: preview?.columns ?? [], rows: preview?.rows ?? [], ms, at: await $.clock.now(), error }
+    const result: QueryResult = { ...base, columns: preview?.columns ?? [], rows: preview?.rows ?? [], ms, at: await $.clock.now(), error, flags }
     await showResult($, result, true, asked)
     return result
   } finally {
@@ -1202,9 +1203,10 @@ async function runShowWith($: EngineInterface, base: Omit<QueryResult, 'columns'
 }
 
 /** /dbt-show's query: a model or SQL, 50 rows, with the project's dbt and default target. */
-function runShow($: EngineInterface, root: string, select: string | null, inline: string | null, limit = SHOW_LIMIT, asked = generation) {
+async function runShow($: EngineInterface, root: string, select: string | null, inline: string | null, limit = SHOW_LIMIT, asked = generation) {
   const args = ['show', ...(select ? ['--select', select, '--indirect-selection', 'empty'] : ['--inline', inline ?? '']), '--limit', String(limit), '--output', 'json', '--log-format', 'json']
-  return runShowWith($, { id: queryId(root, select, inline, []), title: titleOf(select, inline), root, select, inline, options: [], argv: null, cwd: null, limit, by: 'you' }, () => runDbt($, root, args, DBT_TIMEOUT_MS, undefined, true), asked)
+  const shown = await deferShowArgs($, root, args)
+  return runShowWith($, { id: queryId(root, select, inline, []), title: titleOf(select, inline), root, select, inline, options: [], argv: null, cwd: null, limit, by: 'you' }, () => runDbt($, root, shown.args, DBT_TIMEOUT_MS, undefined, true), asked, shown.note)
 }
 
 /**
@@ -1222,7 +1224,8 @@ async function rerun($: EngineInterface, query: QueryResult, asked = generation)
   const executable = written && (await $.fs.exists(written).catch(() => false)) ? written : await dbtBinary($, query.root)
   // The profile the replayed command reads is the one its own flags name, from the folder it runs in.
   await ensureRedactions($, query.root, { dir: cwd, profilesDir: profilesDirOf(query.argv), profile: flagOf(query.argv, '--profile') })
-  return runShowWith($, query, () => runQueued($, query.root, async () => [executable, ...args], { cwd, scratch: true }), asked)
+  const shown = await deferShowArgs($, query.root, args)
+  return runShowWith($, query, () => runQueued($, query.root, async () => [executable, ...shown.args], { cwd, scratch: true }), asked, shown.note)
 }
 
 // ─── 12 · Model context, before Claude guesses ───────────────────────────────────────────────────────
@@ -2465,7 +2468,8 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       const kind = showArgument(args)
       const isSql = kind === 'sql'
       later($, () => runShow($, root, isSql ? null : showBody(args), isSql ? showBody(args) : null, SHOW_LIMIT, asked))
-      return quiet ? {} : { text: `Opened the Query results pane: dbt show is running for ${isSql ? 'your query' : args} and the rows appear there.` }
+      const added = (await deferShowArgs($, root, ['show'])).note
+      return quiet ? {} : { text: `Opened the Query results pane: dbt show is running for ${isSql ? 'your query' : args}${added ? ` · ${added}` : ''} and the rows appear there.` }
     } finally {
       await next(e).catch(() => undefined)
     }
@@ -2638,7 +2642,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
             {result && !result.error && !busy ? (
               <Text dimColor>
                 {'  '}
-                {result.rows.length} row{result.rows.length === 1 ? '' : 's'} · {shownColumns < result.columns.length ? `${shownColumns} of ${result.columns.length} columns fit · widen the pane or select fewer columns` : cut ? `${result.columns.length} columns · long values are shortened` : `${result.columns.length} columns`}{result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)}s` : ''} · {result.by === 'claude' ? "Claude's dbt show" : 'your query'}
+                {result.rows.length} row{result.rows.length === 1 ? '' : 's'} · {shownColumns < result.columns.length ? `${shownColumns} of ${result.columns.length} columns fit · widen the pane or select fewer columns` : cut ? `${result.columns.length} columns · long values are shortened` : `${result.columns.length} columns`}{result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)}s` : ''} · {result.by === 'claude' ? "Claude's dbt show" : 'your query'}{result.flags ? ` · ${result.flags}` : ''}
               </Text>
             ) : null}
           </Text>

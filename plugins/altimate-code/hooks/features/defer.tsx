@@ -55,12 +55,24 @@ export function rewriteDeferCommand(command: string, options: RewriteOptions): s
   return rewriteDefer(command, options).command
 }
 
+/** What a dbt invocation already says for itself: a flag or variable that makes the matching added flag the person's own choice. */
+export type OwnFlags = { hasDefer: boolean; hasState: boolean; hasTarget: boolean; hasFavor: boolean }
+
+/** The words `--defer --state <dir>` (and `--favor-state`) and `--target <name>` that belong after `subcommand`, unquoted; none when the options say defer and target are off. */
+export function deferFlags(subcommand: string, options: RewriteOptions, own: OwnFlags, quoteWord: (text: string) => string = text => text): string[] {
+  const { stateDir, favorState = false, target } = options
+  const flags: string[] = []
+  if (stateDir && DEFERS.has(subcommand) && !own.hasDefer && !own.hasState) flags.push('--defer', '--state', quoteWord(stateDir), ...(favorState && !own.hasFavor ? ['--favor-state'] : []))
+  if (target && !NO_TARGET.has(subcommand) && !own.hasTarget) flags.push('--target', quoteWord(target))
+  return flags
+}
+
 /**
  * rewriteDeferCommand's command, with the flags it added to each dbt invocation, first invocation first, as the
  * person reads them: the state folder named relative to `base` when it is inside it.
  */
 export function rewriteDefer(command: string, options: RewriteOptions, base?: string): { command: string; added: string[] } {
-  const { stateDir, favorState = false, target } = options
+  const { stateDir, target } = options
   const added: string[] = []
   if (!stateDir && !target) return { command, added }
   let out = command
@@ -74,14 +86,14 @@ export function rewriteDefer(command: string, options: RewriteOptions, base?: st
     // The parser cannot say what the shell passes to dbt for a word that holds an expansion, a glob or a `~`, and a flag
     // may be among them: such an invocation is left as the user wrote it, as the parser's contract asks.
     if (one.dynamic) continue
-    const flags: string[] = []
     const ownText = command.slice(segmentStart(command, one.start), one.end)
-    if (stateDir && !exportedState && DEFERS.has(one.subcommand) && !one.hasDefer && !one.hasState && !/\bDBT_(?:DEFER|DEFER_STATE)=/.test(ownText)) {
+    const flags = deferFlags(one.subcommand, options, {
+      hasDefer: one.hasDefer || exportedState || /\bDBT_(?:DEFER|DEFER_STATE)=/.test(ownText),
+      hasState: one.hasState,
+      hasTarget: one.target !== null || exportedTarget || /\bDBT_TARGET=/.test(ownText),
       // The command's own favor-state choice, in a flag or the environment, stands.
-      const own = /--(?:no-)?favor-state\b|\bDBT_FAVOR_STATE=/.test(ownText) || (/\bexport\b/.test(command) && /\bDBT_FAVOR_STATE=/.test(command))
-      flags.push('--defer', '--state', quote(stateDir), ...(favorState && !own ? ['--favor-state'] : []))
-    }
-    if (target && !NO_TARGET.has(one.subcommand) && one.target === null && !exportedTarget && !/\bDBT_TARGET=/.test(ownText)) flags.push('--target', quote(target))
+      hasFavor: /--(?:no-)?favor-state\b|\bDBT_FAVOR_STATE=/.test(ownText) || (/\bexport\b/.test(command) && /\bDBT_FAVOR_STATE=/.test(command)),
+    }, quote)
     if (flags.length === 0) continue
     out = `${out.slice(0, one.subcommandEnd)} ${flags.join(' ')}${out.slice(one.subcommandEnd)}`
     const shown = flags.map(flag => (stateDir && flag === quote(stateDir) ? quote(relativeTo(base, stateDir)) : flag))
@@ -360,6 +372,27 @@ async function ensure($: EngineInterface): Promise<DeferState> {
 async function publish($: EngineInterface, state: DeferState) {
   await update($, deferAtom, () => state)
   await setStatusPart($, 'defer', statusText(state)).catch(() => {})
+}
+
+/**
+ * The argv of the plugin's own `dbt show` with the flags Claude's dbt commands get from /defer and /target, and
+ * what was added as a line ("defer prod-state · target dev"). The argv as given when the project is not the one
+ * the settings were read for, the state could not be read, or defer and target are off (covered by fallback:
+ * without a state folder it runs without defer).
+ */
+export async function deferShowArgs($: EngineInterface, root: string, args: string[]): Promise<{ args: string[]; note: string | null }> {
+  const at = args.indexOf('show')
+  if (at < 0) return { args, note: null }
+  const state = await ensure($).catch(() => null)
+  if (!state?.projectDir || state.projectDir.replace(/[\\/]+$/, '') !== root.replace(/[\\/]+$/, '')) return { args, note: null }
+  const options = effective(state)
+  const has = (names: string[]) => args.some(word => names.some(name => word === name || word.startsWith(`${name}=`)))
+  const flags = deferFlags('show', options, { hasDefer: has(['--defer', '--no-defer']), hasState: has(['--state']), hasTarget: has(['--target', '-t']), hasFavor: has(['--favor-state', '--no-favor-state']) })
+  if (flags.length === 0 || has(['--project-dir'])) return { args, note: null }
+  const parts: string[] = []
+  if (flags.includes('--defer') && options.stateDir) parts.push(`defer ${options.stateDir.split(/[\\/]/).filter(Boolean).pop() ?? 'on'}`)
+  if (flags.includes('--target') && options.target) parts.push(`target ${options.target}`)
+  return { args: [...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], note: parts.join(' · ') }
 }
 
 /** The state as a sentence for an app: "Deferral: off · target: dev". */

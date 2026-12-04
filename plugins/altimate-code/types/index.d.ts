@@ -285,6 +285,8 @@ export type QueryResult = {
   ms: number | null
   at: number
   error: string | null
+  /** The flags the plugin added from /defer and /target to this run ("defer prod-state · target dev"); null when none. */
+  flags?: string | null
   /** Who ran it first: Claude's own `dbt show`, or the person's /dbt-show. A Re-run keeps it. */
   by: 'claude' | 'you'
 }
