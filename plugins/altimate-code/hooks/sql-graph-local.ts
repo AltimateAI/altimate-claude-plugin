@@ -41,6 +41,16 @@ const unquote = (part: string) => part.replace(/^["`[]|["`\]]$/g, '').replace(/î
 const partsOf = (target: string) => [...target.matchAll(PART_ONLY)].map(one => unquote(one[1]!))
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 
+/** Where the comma that ends the join condition starting at `from` is (its position), -1 when the condition ends some other way. */
+function commaEnding(bare: string, depth: Int32Array, from: number, level: number): number {
+  const stop = /\b(?:join|where|group|order|having|limit|union|intersect|except|window|qualify|natural|left|right|full|inner|cross)\b/gi
+  stop.lastIndex = from
+  const next = stop.exec(bare)
+  const end = next ? next.index : bare.length
+  for (let i = from; i < end; i++) if (bare[i] === ',' && depth[i] === level) return i
+  return -1
+}
+
 /** The SQL with its comments blanked and everything else as written, so a select item never carries a comment. */
 function uncommented(sql: string): string {
   return sql.replace(/'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\//g, m => (m[0] === '-' || m[0] === '/' ? m.replace(/[^\n]/g, ' ') : m))
@@ -137,7 +147,7 @@ export function analyse(source: string): Analysis {
   const sql = uncommented(source)
   const names = blanked(sql)
   // What the keywords are looked for in: a quoted name keeps its length but none of its words.
-  const bare = names.replace(/"[^"]*"|`[^`]*`/g, m => `${m[0]}${'_'.repeat(m.length - 2)}${m[m.length - 1]}`)
+  const bare = names.replace(/"[^"]*"|`[^`]*`|(?<![\w\]])\[[^\]\[\n"]*\]/g, m => `${m[0]}${'_'.repeat(m.length - 2)}${m[m.length - 1]}`)
   const depth = depths(bare)
   const reads: Read[] = []
   const nested = new Set<string>()
@@ -150,8 +160,14 @@ export function analyse(source: string): Analysis {
     const text = (group: number) => names.slice(m.indices![group]![0], m.indices![group]![1])
     reads.push({ parts: partsOf(text(4)), alias: m[5] ? unquote(text(5)) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]! })
     // `from a, b c`: the relations after the first comma are reads of the same block.
-    if (m[3]) {
+    if (m[3] || m[2]) {
       let at = index + m[0].length
+      // After a join, its ON or USING condition comes first; a comma that ends it starts the next relation.
+      if (m[2]) {
+        const stop = bare.slice(at).search(/^\s*(?:on|using)\b/i) === 0 ? commaEnding(bare, depth, at, depth[index]!) : at
+        if (stop < 0) continue
+        at = stop
+      }
       for (let next = LIST.exec(bare.slice(at)); next; next = LIST.exec(bare.slice(at))) {
         const part = (group: number) => names.slice(at + next.indices![group]![0], at + next.indices![group]![1])
         reads.push({ parts: partsOf(part(1)), alias: next[2] ? unquote(part(2)) : null, join: null, depth: depth[index]! })
@@ -173,7 +189,7 @@ export function analyse(source: string): Analysis {
   let items: Item[] | null = null
   if (select) {
     const start = select.index + select.length
-    const stop = topLevel(bare, depth, /\bfrom\b|\b(?:union|intersect|except)\b/i, start)
+    const stop = topLevel(bare, depth, /\bfrom\b|\b(?:union|intersect|except|where|having|qualify|window|limit|order\s+by|group\s+by)\b/i, start)
     const end = stop ? stop.index : bare.length
     const pieces: string[] = []
     let from = start
@@ -189,7 +205,7 @@ export function analyse(source: string): Analysis {
   }
   // `union by name` matches columns by name, not by place: the first select does not say what the result has.
   if (/\b(?:union|intersect|except)\s+(?:all\s+|distinct\s+)?by\s+name\b/i.test(bare)) items = null
-  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.has(read.parts[0]!.toLowerCase()))), group: groupText, items, derived, sets: set !== null }
+  return { reads: reads.filter(read => !(read.depth > 0 && read.parts.length === 1 && nested.has(read.parts[0]!.toLowerCase()))), group: groupText, items, derived, sets: set !== null }
 }
 
 /** A table written in the SQL, for the pane: the manifest's name for it, else as written. */

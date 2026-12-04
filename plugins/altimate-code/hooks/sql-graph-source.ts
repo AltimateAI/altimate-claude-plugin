@@ -77,7 +77,9 @@ function modelNode(loaded: Loaded, model: string, pkg: string | null, file: stri
 async function inputsChanged($: EngineInterface, root: string): Promise<number> {
   let newest = (await $.fs.stat(`${root}/dbt_project.yml`).catch(() => null))?.mtimeMs ?? 0
   let budget = 300
-  const queue = [`${root}/macros`]
+  const yml = String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))
+  const declared = /^macro-paths:\s*\[([^\]]*)\]/m.exec(yml)?.[1]?.split(',').map(one => one.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  const queue = (declared?.length ? declared : ['macros']).map(one => normalize(one.startsWith('/') ? one : `${root}/${one}`))
   while (queue.length > 0 && budget > 0) {
     const dir = queue.shift()!
     for (const entry of await $.fs.list(dir).catch(() => [])) {
@@ -137,8 +139,9 @@ export async function localGraph($: EngineInterface, model: string, file: string
   let sawModel = false
   for (const root of folders) {
     const pkg = await projectName($, root)
-    const manifest = await manifestOf($, root)
     for (let attempt = 0; attempt < 2; attempt++) {
+      // Looked for again after a compile: a custom target-path has no manifest before it.
+      const manifest = await manifestOf($, root)
       const loaded = await load($, manifest)
       const node = loaded ? modelNode(loaded, model, pkg, file) : null
       const sql = loaded && node ? await compiledOf($, loaded, root, node) : null

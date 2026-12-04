@@ -191,3 +191,15 @@ test('blocks that differ only in case are not guessed at, and a model that reads
   const graph = (await buildGraph('select id from "db"."main"."incr"', 'incr', 'model.shop.incr', loop))!
   expect(graph.nodes.map(node => node.id).sort()).toEqual(['final', 'rel:model.shop.incr'])
 })
+
+test('a nested WITH name hides only reads inside it; a bracket-quoted name hides its words; a select with no FROM stops at its trailing clause', () => {
+  const reads = analyse('select * from inner_one, (with inner_one as (select 1 as a) select a from inner_one) s').reads
+  expect(reads.map(read => [read.parts.join('.'), read.depth])).toEqual([['inner_one', 0]])
+  expect(analyse('select [from phantom] from [actual]').reads.map(read => read.parts)).toEqual([['actual']])
+  expect(analyse('select 1 as x order by x').items!.map(item => item.name)).toEqual(['x'])
+})
+
+test('a comma list that follows a join condition is read too', () => {
+  const reads = analyse('select 1 from a join b on a.id = b.id, c where c.x = 1').reads
+  expect(reads.map(read => [read.parts.join('.'), read.join])).toEqual([['a', null], ['b', 'JOIN'], ['c', null]])
+})
