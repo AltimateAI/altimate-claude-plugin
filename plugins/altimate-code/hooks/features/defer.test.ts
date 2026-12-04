@@ -251,11 +251,12 @@ test('the environment name: the manifest, else the folder without -state, else "
 })
 
 test('the flags a command got are explained, defer by what it reads from', () => {
-  expect(explainAdded('--defer --state prod-state --favor-state', 'prod')).toBe('--defer --state prod-state --favor-state (reads unbuilt models from prod)')
+  expect(explainAdded('--defer --state prod-state --favor-state', 'prod')).toBe('--defer --state prod-state --favor-state (reads unselected models from prod, even if built locally)')
   expect(explainAdded('--defer --state prod-state; --target prod', 'prod')).toBe('--defer --state prod-state (reads unbuilt models from prod); --target prod')
   expect(explainAdded('--target prod', 'prod')).toBe('--target prod')
-  expect(explainAdded("--defer --state '/my state/o'\\''k' --favor-state; --target prod", 'prod')).toBe("--defer --state '/my state/o'\\''k' --favor-state (reads unbuilt models from prod); --target prod")
+  expect(explainAdded("--defer --state '/my state/o'\\''k' --favor-state; --target prod", 'prod')).toBe("--defer --state '/my state/o'\\''k' --favor-state (reads unselected models from prod, even if built locally); --target prod")
   expect(DEFER_ON_NOTICE('prod')).toBe("Defer is on: models you haven't built in dev are read from prod. /defer off to stop.")
+  expect(DEFER_ON_NOTICE('prod', 'staging', true)).toBe('Defer is on: models outside your selection are read from prod, even ones built in staging. /defer off to stop.')
   expect(DEFER_ON_NOTICE('prod', 'staging')).toBe("Defer is on: models you haven't built in staging are read from prod. /defer off to stop.")
 })
 
@@ -361,7 +362,7 @@ test('the one-time notice waits for the first command to apply: /target as the f
   expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
   await run('target', 'prod')
   await run('defer', 'on')
-  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(["Defer is on: models you haven't built in prod are read from prod. /defer off to stop."])
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(['Defer is on: models outside your selection are read from prod, even ones built in prod. /defer off to stop.'])
 })
 
 test('a first command that answered without announcing leaves the notice to the next dbt command', async ($, on) => {
@@ -380,6 +381,16 @@ test('a first dbt command with a target of its own does not announce the session
   await $.tool.call({ tool: 'Bash', command: 'dbt run -tqa' })
   await $.tool.call({ tool: 'Bash', command: 'dbt run "--target" qa' })
   await $.tool.call({ tool: 'Bash', command: 'dbt run --target "$T"' })
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  expect(toasts.filter(text => text.startsWith('Defer is on')).length).toBe(1)
+})
+
+test('a first dbt command that turns defer off or names its own state does not announce defer', async ($, on) => {
+  start($, on, DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run --no-defer' })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run --defer --state /work/qa-state' })
   expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
   expect(toasts.filter(text => text.startsWith('Defer is on')).length).toBe(1)
@@ -525,9 +536,9 @@ test('Claude is told in the result, and the person in the band until the next pr
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const ran: any = await $.tool.call({ tool: 'Bash', command: 'dbt build -s x' })
-  expect(ran.context).toContain('◆ dbt · this command ran as dbt build --defer --state /work/prod-state --favor-state: /defer and /target added --defer --state /work/prod-state --favor-state (reads unbuilt models from prod) (the command shown is as written), so its results are from that target and state')
+  expect(ran.context).toContain('◆ dbt · this command ran as dbt build --defer --state /work/prod-state --favor-state: /defer and /target added --defer --state /work/prod-state --favor-state (reads unselected models from prod, even if built locally) (the command shown is as written), so its results are from that target and state')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: 'dbt build --defer --state /work/prod-state --favor-state (reads unbuilt models from prod)' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'dbt build --defer --state /work/prod-state --favor-state (reads unselected models from prod, even if built locally)' })).toBeDefined()
   await band.unmount()
   // A command the plugin left as written says nothing.
   const own: any = await $.tool.call({ tool: 'Bash', command: 'dbt build --state ./mine' })
@@ -545,7 +556,7 @@ test('each call gets the flags added to it: a concurrent call that wrote the sam
   const own: any = await $.tool.call({ tool: 'Bash', command: 'dbt build --defer --state /work/prod-state --favor-state -s x', tool_use_id: 'own' })
   expect((own.context ?? []).some((line: string) => line.startsWith('◆ dbt · this command ran as'))).toBe(false)
   const ran: any = await $.tool.call({ tool: 'Bash', command: 'dbt build -s x', tool_use_id: 'rewritten' })
-  expect(ran.context).toContain('◆ dbt · this command ran as dbt build --defer --state /work/prod-state --favor-state: /defer and /target added --defer --state /work/prod-state --favor-state (reads unbuilt models from prod) (the command shown is as written), so its results are from that target and state')
+  expect(ran.context).toContain('◆ dbt · this command ran as dbt build --defer --state /work/prod-state --favor-state: /defer and /target added --defer --state /work/prod-state --favor-state (reads unselected models from prod, even if built locally) (the command shown is as written), so its results are from that target and state')
 })
 
 test('a rewrite the chain gave up on, which finishes while the command runs as written, tells Claude nothing about flags it never added', async ($, on) => {
@@ -620,7 +631,7 @@ test('the first time defer is on in a session, one line says what it does, once'
   await $.command.run({ command: 'defer', args: 'status', ...composer })
   await $.command.run({ command: 'defer', args: 'off', ...composer })
   await $.command.run({ command: 'defer', args: 'on', ...composer })
-  expect(toasts).toEqual(["Defer is on: models you haven't built in dev are read from prod. /defer off to stop."])
+  expect(toasts).toEqual(['Defer is on: models outside your selection are read from prod, even ones built in dev. /defer off to stop.'])
 })
 
 test('defer off at the start says nothing until /defer on', async ($, on) => {
