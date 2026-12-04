@@ -703,32 +703,35 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      // `/integrations restore` brings the offers back without opening the pane, and says what is offered.
-      if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
-        await saveDismissed($, {})
-        await update($, isBandHidden, () => false)
-        if (!(await readStatus($))) return { text: 'Still looking for integrations on this machine: the offers will show when it finishes.' }
-        const offered = await foundOffers($)
-        return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')} · answer the offer above` }
-      }
-      // `/integrations dismiss` is the band's Dismiss from the keyboard.
-      if (/^\s*dismiss\s*$/i.test(String(e.args ?? ''))) {
-        const offered = await foundOffers($)
-        if (offered.length === 0) return { text: 'Nothing is offered to dismiss.' }
-        await dismissOffers($, offered)
-        return { text: `Dismissed the offer to connect ${offered.map(one => one.name).join(', ')}. /integrations restore brings it back.` }
-      }
-      await openPane($)
-      void refresh($, 'detect')
+      try {
+        // `/integrations restore` brings the offers back without opening the pane, and says what is offered.
+        if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
+          await saveDismissed($, {})
+          await update($, isBandHidden, () => false)
+          if (!(await readStatus($))) return { text: 'Still looking for integrations on this machine: the offers will show when it finishes.' }
+          const offered = await foundOffers($)
+          return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')} · answer the offer above` }
+        }
+        // `/integrations dismiss` is the band's Dismiss from the keyboard.
+        if (/^\s*dismiss\s*$/i.test(String(e.args ?? ''))) {
+          const offered = await foundOffers($)
+          if (offered.length === 0) return { text: 'Nothing is offered to dismiss.' }
+          await dismissOffers($, offered)
+          return { text: `Dismissed the offer to connect ${offered.map(one => one.name).join(', ')}. /integrations restore brings it back.` }
+        }
+        await openPane($)
+        void refresh($, 'detect')
 
-      // On an app the pane opening is the feedback; the terminal keeps its line.
-      const surfaces = await $.session.surfaces().catch(() => [] as readonly string[])
-      return surfaces.length > 0 && !surfaces.includes('terminal') ? {} : { text: 'Altimate integrations opened in the side pane.' }
-    } catch (error) {
-      return { text: `Could not open Altimate integrations: ${String(error)}` }
+        // On an app the pane opening is the feedback; the terminal keeps its line.
+        const surfaces = await $.session.surfaces().catch(() => [] as readonly string[])
+        return surfaces.length > 0 && !surfaces.includes('terminal') ? {} : { text: 'Altimate integrations opened in the side pane.' }
+      } catch (error) {
+        return { text: `Could not open Altimate integrations: ${String(error)}` }
+      }
+    } finally {
+      await next(e).catch(() => undefined)
     }
   })
 

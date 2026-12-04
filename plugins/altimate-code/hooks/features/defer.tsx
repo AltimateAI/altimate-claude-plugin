@@ -385,61 +385,67 @@ function describe(state: DeferState | null): string {
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: 'defer' }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
-    const word = e.args.trim().toLowerCase()
-    const started = generation
-    let state = await ensure($)
-    if (word === 'on' || word === 'off') {
-      if (word === 'on' && !state.stateDir) {
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
+    try {
+      const word = e.args.trim().toLowerCase()
+      const started = generation
+      let state = await ensure($)
+      if (word === 'on' || word === 'off') {
+        if (word === 'on' && !state.stateDir) {
+          if (started === generation) await publish($, state)
+          return { text: `Defer cannot be turned on: ${state.reason ?? 'no state directory is configured for this project (dbt.deferConfigPerProject).'}` }
+        }
+        state = { ...state, override: word === 'on' }
+        // A session that started while the setting was read has its own state.
         if (started === generation) await publish($, state)
-        return { text: `Defer cannot be turned on: ${state.reason ?? 'no state directory is configured for this project (dbt.deferConfigPerProject).'}` }
+        if (await appOnly($)) return { text: `Deferral ${word} for this session.` }
+        return { text: `Defer ${word} for this session. ${describe(state)}` }
       }
-      state = { ...state, override: word === 'on' }
-      // A session that started while the setting was read has its own state.
-      if (started === generation) await publish($, state)
-      if (await appOnly($)) return { text: `Deferral ${word} for this session.` }
-      return { text: `Defer ${word} for this session. ${describe(state)}` }
+      if (word === 'reset') {
+        state = await load($, null)
+        // A session that started before this command's reads finished has its own state.
+        if (started === generation) await publish($, state)
+        if (await appOnly($)) return { text: `Deferral and target are back to the project's settings. ${summary(state)}` }
+        return { text: `Defer and target are back to the project's settings. ${describe(state)}` }
+      }
+      if (word === '' || word === 'status') {
+        return { text: (await appOnly($)) ? summary(state) : describe(state) }
+      }
+      return { text: 'Usage: /defer [status|on|off|reset]' }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    if (word === 'reset') {
-      state = await load($, null)
-      // A session that started before this command's reads finished has its own state.
-      if (started === generation) await publish($, state)
-      if (await appOnly($)) return { text: `Deferral and target are back to the project's settings. ${summary(state)}` }
-      return { text: `Defer and target are back to the project's settings. ${describe(state)}` }
-    }
-    if (word === '' || word === 'status') {
-      return { text: (await appOnly($)) ? summary(state) : describe(state) }
-    }
-    return { text: 'Usage: /defer [status|on|off|reset]' }
   })
 
   on('command.run', { command: 'target' }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
-    const name = e.args.trim()
-    const started = generation
-    let state = await ensure($)
-    if (name === '') {
-      if (await appOnly($)) return { text: summary(state) }
-      return { text: `target: ${state.target ?? state.defaultTarget ?? 'profile default'}${state.target ? ' (session)' : ''}${state.targets.length ? `\ntargets: ${state.targets.join(', ')}` : ''}` }
-    }
-    if (name === 'reset') {
-      state = { ...state, target: null }
-      // A session that started while the setting was read has its own state.
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
+    try {
+      const name = e.args.trim()
+      const started = generation
+      let state = await ensure($)
+      if (name === '') {
+        if (await appOnly($)) return { text: summary(state) }
+        return { text: `target: ${state.target ?? state.defaultTarget ?? 'profile default'}${state.target ? ' (session)' : ''}${state.targets.length ? `\ntargets: ${state.targets.join(', ')}` : ''}` }
+      }
+      if (name === 'reset') {
+        state = { ...state, target: null }
+        // A session that started while the setting was read has its own state.
+        if (started === generation) await publish($, state)
+        if (await appOnly($)) return { text: `dbt commands use the ${state.defaultTarget ?? 'profile default'} target again.` }
+        return { text: `Target back to the profile default${state.defaultTarget ? ` (${state.defaultTarget})` : ''}.` }
+      }
+      if (!/^[\w.-]+$/.test(name)) return { text: `Not a target name: ${name}` }
+      if (state.targets.length && !state.targets.includes(name)) {
+        return { text: `No target "${name}" in the profile. Targets: ${state.targets.join(', ')}` }
+      }
+      if (!state.projectDir) return { text: 'No dbt project found in this folder, so there is no target to set.' }
+      state = { ...state, target: name }
       if (started === generation) await publish($, state)
-      if (await appOnly($)) return { text: `dbt commands use the ${state.defaultTarget ?? 'profile default'} target again.` }
-      return { text: `Target back to the profile default${state.defaultTarget ? ` (${state.defaultTarget})` : ''}.` }
+      if (await appOnly($)) return { text: `dbt commands now use the ${name} target for this session.` }
+      return { text: `dbt commands now run with --target ${name} (this session).` }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    if (!/^[\w.-]+$/.test(name)) return { text: `Not a target name: ${name}` }
-    if (state.targets.length && !state.targets.includes(name)) {
-      return { text: `No target "${name}" in the profile. Targets: ${state.targets.join(', ')}` }
-    }
-    if (!state.projectDir) return { text: 'No dbt project found in this folder, so there is no target to set.' }
-    state = { ...state, target: name }
-    if (started === generation) await publish($, state)
-    if (await appOnly($)) return { text: `dbt commands now use the ${name} target for this session.` }
-    return { text: `dbt commands now run with --target ${name} (this session).` }
   })
 }
 

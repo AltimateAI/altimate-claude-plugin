@@ -5560,15 +5560,18 @@ test('/dbt-doctor and /dbt-show open and focus their pane each time they run, an
   expect(show.text).toMatch(/^Opened the Query results pane/)
 })
 
-test('a /clear while the engine runs /dbt-show keeps its query out of the new conversation', async ($, on) => {
+test('/dbt-show and /dbt-doctor do their own work before the engine run, so a /clear during that run changes nothing they did', async ($, on) => {
   let release!: () => void
   const { clock, runs, opened } = await start($, on, { holdRun: new Promise<void>(go => (release = go)), show: { rows: [{ order_id: 1 }] } })
-  const old = $.command.run({ command: 'dbt-show', args: 'orders' })
+  const shown = $.command.run({ command: 'dbt-show', args: 'orders' })
+  const checked = $.command.run({ command: 'dbt-doctor', args: '' })
   await clock.settle()
+  // The engine's run is still held: the panes are already open and the query already runs.
+  expect(opened).toContain('altimate-results:focus')
+  expect(opened).toContain('altimate-doctor:focus')
+  expect(runs.some(argv => argv[1] === 'show')).toBe(true)
   await $.session.end({ reason: 'clear' } as any)
   release()
-  await old
+  await Promise.all([shown, checked])
   await clock.settle()
-  expect(runs.some(argv => argv[1] === 'show')).toBe(false)
-  expect(opened).not.toContain('altimate-results:focus')
 })

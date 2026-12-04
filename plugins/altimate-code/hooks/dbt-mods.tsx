@@ -2428,46 +2428,54 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
   })
 
   on('command.run', { command: SHOW_COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    // The conversation that asked, taken before the first wait: a /clear before the query runs keeps its answer out of the new one's pane.
-    const asked = generation
-    await next(e).catch(() => undefined)
-    const root = await sessionProject($)
-    if (!root) return { text: 'No dbt project here: start Claude Code in a dbt project (a folder with dbt_project.yml).' }
-    const args = e.args.trim()
-    noteTerminal(e.presentation?.columns)
-    const request = paneRequest(RESULTS_SIZES)
-    // A /clear while the project or the size was being read ended the conversation that asked: open nothing in the new one.
-    if (asked !== generation) return { text: 'The conversation was cleared before the query started; run /dbt-show again.' }
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      await openTracked($, 'dbt_show', () => $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, focus: true, closeOnEscape: true }))
-    } catch (error) {
-      return { text: `Could not open the Query results pane: ${String(error)}` }
+      // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+      // The conversation that asked, taken before the first wait: a /clear before the query runs keeps its answer out of the new one's pane.
+      const asked = generation
+      const root = await sessionProject($)
+      if (!root) return { text: 'No dbt project here: start Claude Code in a dbt project (a folder with dbt_project.yml).' }
+      const args = e.args.trim()
+      noteTerminal(e.presentation?.columns)
+      const request = paneRequest(RESULTS_SIZES)
+      // A /clear while the project or the size was being read ended the conversation that asked: open nothing in the new one.
+      if (asked !== generation) return { text: 'The conversation was cleared before the query started; run /dbt-show again.' }
+      try {
+        await openTracked($, 'dbt_show', () => $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, focus: true, closeOnEscape: true }))
+      } catch (error) {
+        return { text: `Could not open the Query results pane: ${String(error)}` }
+      }
+      // On an app the pane opening is the feedback; the terminal keeps its line.
+      const quiet = await appOnly($)
+      if (!args) return quiet ? {} : { text: 'Query results are open. Run /dbt-show <model> or /dbt-show select … to query.' }
+      const isSql = /\s/.test(args) || /^(select|with)\b/i.test(args)
+      later($, () => runShow($, root, isSql ? null : args, isSql ? args : null, SHOW_LIMIT, asked))
+      return quiet ? {} : { text: `Opened the Query results pane: dbt show is running for ${isSql ? 'your query' : args} and the rows appear there.` }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    // On an app the pane opening is the feedback; the terminal keeps its line.
-    const quiet = await appOnly($)
-    if (!args) return quiet ? {} : { text: 'Query results are open. Run /dbt-show <model> or /dbt-show select … to query.' }
-    const isSql = /\s/.test(args) || /^(select|with)\b/i.test(args)
-    later($, () => runShow($, root, isSql ? null : args, isSql ? args : null, SHOW_LIMIT, asked))
-    return quiet ? {} : { text: `Opened the Query results pane: dbt show is running for ${isSql ? 'your query' : args} and the rows appear there.` }
   })
 
   on('command.run', { command: DOCTOR_COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    const asked = generation
-    await next(e).catch(() => undefined)
-    const root = await sessionProject($)
-    if (!root) return { text: 'No dbt project here: start Claude Code in a dbt project (a folder with dbt_project.yml).' }
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      await openDoctor($)
-    } catch (error) {
-      return { text: `Could not open the dbt doctor: ${String(error)}` }
+      // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
+      const asked = generation
+      const root = await sessionProject($)
+      if (!root) return { text: 'No dbt project here: start Claude Code in a dbt project (a folder with dbt_project.yml).' }
+      try {
+        await openDoctor($)
+      } catch (error) {
+        return { text: `Could not open the dbt doctor: ${String(error)}` }
+      }
+      later($, async () => {
+        const view = await runDoctor($, root, true)
+        noteDoctor(root, view, asked)
+      })
+      return (await appOnly($)) ? {} : { text: 'Opened the dbt doctor pane: it is checking the environment, the warehouse connection included.' }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    later($, async () => {
-      const view = await runDoctor($, root, true)
-      noteDoctor(root, view, asked)
-    })
-    return (await appOnly($)) ? {} : { text: 'Opened the dbt doctor pane: it is checking the environment, the warehouse connection included.' }
   })
 
   on('ui.render', { component: 'Pane', requestId: RESULTS_PANE }, async ($, e) => {

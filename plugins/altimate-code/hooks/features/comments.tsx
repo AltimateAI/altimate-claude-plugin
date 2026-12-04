@@ -100,16 +100,19 @@ export function register(on: On, context: FeatureContext) {
   inContext = settings.inContext
 
   on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      await openCommentsPane($)
-      // Running the command again is how a missing tool is looked for again, after an update.
-      await change($, current => ({ ...current, needs: null, note: null }))
-      later($, () => open($))
-      return { text: 'Team comments opened in the side pane.' }
-    } catch (error) {
-      return { text: `Could not open team comments: ${String(error)}` }
+      try {
+        await openCommentsPane($)
+        // Running the command again is how a missing tool is looked for again, after an update.
+        await change($, current => ({ ...current, needs: null, note: null }))
+        later($, () => open($))
+        return { text: 'Team comments opened in the side pane.' }
+      } catch (error) {
+        return { text: `Could not open team comments: ${String(error)}` }
+      }
+    } finally {
+      await next(e).catch(() => undefined)
     }
   })
 

@@ -186,45 +186,48 @@ function summary(rows: RelationRow[]): string {
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
-    const parsed = parseArgs(e.args)
-    if ('error' in parsed) return { text: parsed.error }
-    const got = await sqlOf($, parsed.path)
-    if ('error' in got) return { text: got.error }
-
-    // The CLI's --json carries the whole metadata, which is where the mapping is.
-    const args = got.projectDir ? { sql: got.sql, project_dir: got.projectDir } : { sql: got.sql }
-    const result = await runTool($, TOOL, args, { cliOnly: true }).catch((error: unknown) => ({ ok: false, metadata: null, text: String(error), failed: true }))
-    const rows = result.ok ? readRows(result.metadata) : null
-    if (!rows) {
-      if ('failed' in result && MISSING_BINARY.test(result.text)) return { text: NO_CLI }
-      if (result.ok) return { text: UNREADABLE }
-      // A CLI without the tool answers "unknown tool": one line naming the version needed, no retry.
-      if (/unknown tool/i.test(result.text)) return { text: UPGRADE }
-      return { text: `/${COMMAND} could not map the tables: ${result.text.split('\n')[0] || 'no answer from altimate-code'}` }
-    }
-    if (rows.length === 0) return { text: 'No tables found in that SQL: nothing to map to ref() or source().' }
-
-    const dialect = typeof (result.metadata as { dialect?: unknown } | null)?.dialect === 'string' ? (result.metadata as { dialect: string }).dialect : null
-    // When the CLI picked the project itself, the models folder is the one of the manifest it used.
-    const used = (result.metadata as { manifest_path?: unknown } | null)?.manifest_path
-    let modelsDir = got.modelsDir
-    if (!modelsDir && typeof used === 'string') {
-      const root = await $.session.root().catch(() => null)
-      const full = isAbsolute(used) || !root ? used : `${root.replace(/[\\/]$/, '')}/${used}`
-      modelsDir = (await projectNear($, full, root)).modelsDir
-    }
-    const view: ToModelState = { name: parsed.name, source: got.source, dialect, rows: sortRows(rows), sql: got.sql, modelsDir }
-    await update($, stateAtom, () => view)
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      await openTracked($, 'to_model', () => $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true }))
-    } catch {
-      // No surface to draw on: the prompt below still carries the whole mapping.
+      const parsed = parseArgs(e.args)
+      if ('error' in parsed) return { text: parsed.error }
+      const got = await sqlOf($, parsed.path)
+      if ('error' in got) return { text: got.error }
+
+      // The CLI's --json carries the whole metadata, which is where the mapping is.
+      const args = got.projectDir ? { sql: got.sql, project_dir: got.projectDir } : { sql: got.sql }
+      const result = await runTool($, TOOL, args, { cliOnly: true }).catch((error: unknown) => ({ ok: false, metadata: null, text: String(error), failed: true }))
+      const rows = result.ok ? readRows(result.metadata) : null
+      if (!rows) {
+        if ('failed' in result && MISSING_BINARY.test(result.text)) return { text: NO_CLI }
+        if (result.ok) return { text: UNREADABLE }
+        // A CLI without the tool answers "unknown tool": one line naming the version needed, no retry.
+        if (/unknown tool/i.test(result.text)) return { text: UPGRADE }
+        return { text: `/${COMMAND} could not map the tables: ${result.text.split('\n')[0] || 'no answer from altimate-code'}` }
+      }
+      if (rows.length === 0) return { text: 'No tables found in that SQL: nothing to map to ref() or source().' }
+
+      const dialect = typeof (result.metadata as { dialect?: unknown } | null)?.dialect === 'string' ? (result.metadata as { dialect: string }).dialect : null
+      // When the CLI picked the project itself, the models folder is the one of the manifest it used.
+      const used = (result.metadata as { manifest_path?: unknown } | null)?.manifest_path
+      let modelsDir = got.modelsDir
+      if (!modelsDir && typeof used === 'string') {
+        const root = await $.session.root().catch(() => null)
+        const full = isAbsolute(used) || !root ? used : `${root.replace(/[\\/]$/, '')}/${used}`
+        modelsDir = (await projectNear($, full, root)).modelsDir
+      }
+      const view: ToModelState = { name: parsed.name, source: got.source, dialect, rows: sortRows(rows), sql: got.sql, modelsDir }
+      await update($, stateAtom, () => view)
+      try {
+        await openTracked($, 'to_model', () => $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true }))
+      } catch {
+        // No surface to draw on: the prompt below still carries the whole mapping.
+      }
+      // The host refuses a submit made inside a command's own hook, so it goes out right after this one returns.
+      later($, () => $.prompt.submit({ text: buildPrompt(view) }))
+      return { text: `${summary(view.rows)}. Asked Claude to write ${modelsDir ?? 'models'}/<layer>/${parsed.name}.sql.` }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    // The host refuses a submit made inside a command's own hook, so it goes out right after this one returns.
-    later($, () => $.prompt.submit({ text: buildPrompt(view) }))
-    return { text: `${summary(view.rows)}. Asked Claude to write ${modelsDir ?? 'models'}/<layer>/${parsed.name}.sql.` }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

@@ -683,22 +683,25 @@ async function wantsCheck($: EngineInterface, retry = false): Promise<boolean> {
 export function register(on: On, context: FeatureContext) {
   options = context.options
   on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
-    featureUsed($, 'health', 'opened')
-    await clearStart($)
-    const state = await read($, healthAtom)
-    if (!state || !enabled) return { text: 'Project health checks dbt projects: this session has none open yet.' }
-    // Asking again retries a first check that failed, and checks changes not yet checked.
-    if (await wantsCheck($, true)) {
-      const done = kick($)
-      await within($, COMMAND_WAIT_MS, done)
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
+    try {
+      featureUsed($, 'health', 'opened')
+      await clearStart($)
+      const state = await read($, healthAtom)
+      if (!state || !enabled) return { text: 'Project health checks dbt projects: this session has none open yet.' }
+      // Asking again retries a first check that failed, and checks changes not yet checked.
+      if (await wantsCheck($, true)) {
+        const done = kick($)
+        await within($, COMMAND_WAIT_MS, done)
+      }
+      const now = await read($, healthAtom)
+      if (!now) return { text: 'Project health is not set up in this session yet.' }
+      if (now.problem) return { text: now.problem }
+      if (now.baseline === null || now.running) return { text: 'Project health is still checking: ask again in a minute.' }
+      return { text: now.issues.length ? `${bandText(now.issues)}\n${reportText(now.issues)}` : 'No new health issues in the models changed this session.' }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    const now = await read($, healthAtom)
-    if (!now) return { text: 'Project health is not set up in this session yet.' }
-    if (now.problem) return { text: now.problem }
-    if (now.baseline === null || now.running) return { text: 'Project health is still checking: ask again in a minute.' }
-    return { text: now.issues.length ? `${bandText(now.issues)}\n${reportText(now.issues)}` : 'No new health issues in the models changed this session.' }
   })
 }
 

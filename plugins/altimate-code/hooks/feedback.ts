@@ -556,9 +556,12 @@ export async function answer($: EngineInterface, args: string): Promise<string> 
 export function registerFeedback(on: On, context: { options: PluginOptions }) {
   settings = context.options ?? {}
   on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
-    return { text: await answer($, e.args ?? '') }
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
+    try {
+      return { text: await answer($, e.args ?? '') }
+    } finally {
+      await next(e).catch(() => undefined)
+    }
   })
 }
 

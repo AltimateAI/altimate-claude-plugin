@@ -231,24 +231,27 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
-    const asked = e.args.trim()
-    const model = asked || (await read($, stateAtom))?.lastModel || ''
-    if (!model) return { text: 'Read or edit a dbt model, or run /sql-graph <model>.' }
-    const shownModel = plain(model)
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      await openTracked($, 'sql_graph', () => $.ui.open({ id: PANE, title: PANE_TITLE, ...PANE_SIZE, focus: true, closeOnEscape: true }))
-    } catch (error) {
-      return { text: plain(`Could not open the SQL graph: ${String(error)}`) }
+      const asked = e.args.trim()
+      const model = asked || (await read($, stateAtom))?.lastModel || ''
+      if (!model) return { text: 'Read or edit a dbt model, or run /sql-graph <model>.' }
+      const shownModel = plain(model)
+      try {
+        await openTracked($, 'sql_graph', () => $.ui.open({ id: PANE, title: PANE_TITLE, ...PANE_SIZE, focus: true, closeOnEscape: true }))
+      } catch (error) {
+        return { text: plain(`Could not open the SQL graph: ${String(error)}`) }
+      }
+      // One backend call and one warehouse metadata read, per command, never per edit.
+      const landed = await within($, COMMAND_WAIT_MS, load($, model))
+      // On an app the pane shows the graph itself, so only the "opened" line is dropped.
+      if (landed === 'shown' && (await appOnly($))) return {}
+      if (landed === null) return { text: `The SQL graph for ${shownModel} is loading; the pane shows it when it is ready.` }
+      if (landed === 'replaced') return { text: `The SQL graph for ${shownModel} was replaced by a newer /sql-graph.` }
+      return { text: landed === 'shown' ? `The SQL graph for ${shownModel} is open.` : ((await read($, stateAtom))?.shown?.message ?? `No SQL graph for ${shownModel}.`) }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    // One backend call and one warehouse metadata read, per command, never per edit.
-    const landed = await within($, COMMAND_WAIT_MS, load($, model))
-    // On an app the pane shows the graph itself, so only the "opened" line is dropped.
-    if (landed === 'shown' && (await appOnly($))) return {}
-    if (landed === null) return { text: `The SQL graph for ${shownModel} is loading; the pane shows it when it is ready.` }
-    if (landed === 'replaced') return { text: `The SQL graph for ${shownModel} was replaced by a newer /sql-graph.` }
-    return { text: landed === 'shown' ? `The SQL graph for ${shownModel} is open.` : ((await read($, stateAtom))?.shown?.message ?? `No SQL graph for ${shownModel}.`) }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

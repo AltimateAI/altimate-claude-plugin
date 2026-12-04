@@ -1420,37 +1420,40 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
   })
 
   on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
-    const model = e.args.trim()
-    noteTerminal(e.presentation?.columns)
-    const current = await read($, focusAtom)
-    if (!model && !current) {
-      await update($, messageAtom, () => 'Read or edit a dbt model, or run /lineage <model>[.column].')
-    }
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      await openPane($)
-    } catch (error) {
-      return { text: `Could not open Altimate lineage: ${String(error)}` }
+      const model = e.args.trim()
+      noteTerminal(e.presentation?.columns)
+      const current = await read($, focusAtom)
+      if (!model && !current) {
+        await update($, messageAtom, () => 'Read or edit a dbt model, or run /lineage <model>[.column].')
+      }
+      try {
+        await openPane($)
+      } catch (error) {
+        return { text: `Could not open Altimate lineage: ${String(error)}` }
+      }
+      // Fullscreen docks the pane beside the chat from 110 columns; otherwise it sits above the prompt.
+      const where = e.presentation?.isFullscreen && e.presentation.columns >= DOCK_COLUMNS ? 'beside the chat' : 'above the prompt'
+      if (model) {
+        lastAsked = model
+        // The reply says what the lookup found, when it lands in time; a slow one (a manifest read through
+        // altimate-code) goes on, and the pane shows its answer. A message left from before is not this one's.
+        await update($, messageAtom, () => null)
+        const landed = await within($, COMMAND_WAIT_MS, follow($, { model, dottedColumn: true, open: true }))
+        // It did not land: the pane's message says why (no such model), else a newer lookup took the pane.
+        if (landed === false) return { text: (await read($, messageAtom)) ?? `Altimate lineage did not open ${model}: a newer lookup took the pane.` }
+        return { text: landed === null ? `Altimate lineage is looking up ${model}; the pane is ${where}.` : `Altimate lineage for ${model} is open ${where}.` }
+      }
+      if (current) {
+        // Bare /lineage is the person asking for the model shown.
+        askedFor = `${current.model}\u0000${current.manifest}`
+        later($, () => loadDetails($, null, false))
+      }
+      return { text: `Altimate lineage is open ${where}.` }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    // Fullscreen docks the pane beside the chat from 110 columns; otherwise it sits above the prompt.
-    const where = e.presentation?.isFullscreen && e.presentation.columns >= DOCK_COLUMNS ? 'beside the chat' : 'above the prompt'
-    if (model) {
-      lastAsked = model
-      // The reply says what the lookup found, when it lands in time; a slow one (a manifest read through
-      // altimate-code) goes on, and the pane shows its answer. A message left from before is not this one's.
-      await update($, messageAtom, () => null)
-      const landed = await within($, COMMAND_WAIT_MS, follow($, { model, dottedColumn: true, open: true }))
-      // It did not land: the pane's message says why (no such model), else a newer lookup took the pane.
-      if (landed === false) return { text: (await read($, messageAtom)) ?? `Altimate lineage did not open ${model}: a newer lookup took the pane.` }
-      return { text: landed === null ? `Altimate lineage is looking up ${model}; the pane is ${where}.` : `Altimate lineage for ${model} is open ${where}.` }
-    }
-    if (current) {
-      // Bare /lineage is the person asking for the model shown.
-      askedFor = `${current.model}\u0000${current.manifest}`
-      later($, () => loadDetails($, null, false))
-    }
-    return { text: `Altimate lineage is open ${where}.` }
   })
 
   // Follow the model Claude reads or edits; before an edit lands, look up what it reaches.

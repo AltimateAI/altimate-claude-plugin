@@ -609,19 +609,22 @@ async function record($: EngineInterface, e: BashCall, result?: ToolCallResult):
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      // A list that cannot be read is a pane that could not open: counted as failed too.
-      await openTracked($, 'runs', async () => {
-        await load($, await $.session.root())
-        return $.ui.open({ id: PANE, title: PANE_TAB, ...PANE_SIZE, focus: true, closeOnEscape: true })
-      })
-    } catch (error) {
-      return { text: `Could not open the dbt runs: ${String(error)}` }
+      try {
+        // A list that cannot be read is a pane that could not open: counted as failed too.
+        await openTracked($, 'runs', async () => {
+          await load($, await $.session.root())
+          return $.ui.open({ id: PANE, title: PANE_TAB, ...PANE_SIZE, focus: true, closeOnEscape: true })
+        })
+      } catch (error) {
+        return { text: `Could not open the dbt runs: ${String(error)}` }
+      }
+      // On an app the pane opening is the feedback.
+      return (await appOnly($)) ? {} : { text: 'The dbt runs are open.' }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    // On an app the pane opening is the feedback.
-    return (await appOnly($)) ? {} : { text: 'The dbt runs are open.' }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
