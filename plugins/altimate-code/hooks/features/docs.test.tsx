@@ -967,3 +967,14 @@ test('a trace that missed the edit round goes on in the background and offers th
   expect(await band.find({ type: 'Text', text: /2 downstream columns can take this description/ })).toBeDefined()
   await band.unmount()
 })
+
+test('a trace that is still running when the conversation is cleared does not offer anything in the new one', async ($, on) => {
+  const clear = playsClear($, on)
+  const { clock } = await start($, on, { reachFailsOnce: true })
+  await $.tool.call(EDIT)
+  await clear()
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' } as any)
+  expect(await band.find({ type: 'Text', text: /can take this description/ })).toBeUndefined()
+  await band.unmount()
+})

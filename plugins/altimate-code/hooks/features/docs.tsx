@@ -52,6 +52,9 @@ const applied = new Map<string, string>()
 let copiedThisSession = 0
 // The conversation an Apply was pressed in: a /clear starts another, whose count starts at 0.
 let conversation = 0
+// The latest edit of each schema file: a trace that goes on in the background belongs to one edit, and a later edit replaces it.
+const latestEdit = new Map<string, number>()
+let editSeq = 0
 // An Apply whose request is still being sent; a second press is ignored.
 let applying = false
 /** Whether this feature has put a part in the status line, so a session start clears it only then. */
@@ -417,6 +420,9 @@ async function projectOf($: EngineInterface, file: string): Promise<Project | nu
 const MISSING_TOOL = /unknown tool|no such tool|invalid tool|dbt_docs_coverage[^\n]*not (?:an? )?(?:exposed|available|found|registered)/i
 
 async function schemaEdited($: EngineInterface, file: EditedFile, created: boolean): Promise<string[]> {
+  const mine = ++editSeq
+  const heldIn = conversation
+  latestEdit.set(file.path, mine)
   const project = await projectOf($, file.path)
   if (!project) return []
   const after = await $.fs.read(file.path).catch(() => null)
@@ -510,7 +516,11 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   const late = traced.filter(one => one.result === null).map(one => one.one)
   if (late.length) {
     later($, async () => {
-      const done = await build(await trace(late, (await $.clock.now()) + LATE_MS))
+      const answers = await trace(late, (await $.clock.now()) + LATE_MS)
+      // A /clear or a later edit of the file since: this answer is about what is no longer there.
+      if (heldIn !== conversation || latestEdit.get(file.path) !== mine) return
+      const done = await build(answers)
+      if (heldIn !== conversation || latestEdit.get(file.path) !== mine) return
       await publish(done.groups)
     })
   }
