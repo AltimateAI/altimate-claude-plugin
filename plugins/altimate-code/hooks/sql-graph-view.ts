@@ -188,9 +188,9 @@ function blanked(sql: string): string {
   const blank = (m: string) => m.replace(/[^\n]/g, ' ')
   return sql
     .replace(/\{%-?\s*(set\s+\w+(?:\s*\|[^%=]*)?|macro\s[^%]*|call\b[^%]*?)\s*-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
-    // The rest of the jinja tags (if, for, set with a value) hold no SQL of their own: their strings and parentheses stay out of the way.
-    .replace(/\{%[\s\S]*?%\}/g, blank)
-    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|\$(\w*)\$[\s\S]*?\$\1\$/g, m => (m[0] === '"' || m[0] === '`' ? m.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')) : blank(m)))
+    // The rest of the jinja tags (if, for, set with a value) and its expressions hold no SQL of their own: their strings and parentheses stay out of the way.
+    .replace(/\{%[\s\S]*?%\}|\{\{[\s\S]*?\}\}/g, blank)
+    .replace(/'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|\$(\w*)\$[\s\S]*?\$\1\$/g, m => (m[0] === '"' || m[0] === '`' ? m.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')) : blank(m)))
 }
 
 const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

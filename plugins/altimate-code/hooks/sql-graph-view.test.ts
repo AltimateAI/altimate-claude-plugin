@@ -166,3 +166,8 @@ test('cteSpan: jinja control tags around a CTE and escaped quotes inside a tag d
   const tagged = "{% set label = 'customer\\'s orders' %}\nwith orders as (select * from {{ ref('stg_orders') }}) select 1"
   expect(cteSpan(tagged, 'orders')?.start).toBe(2)
 })
+
+test('cteSpan: a backslash-escaped apostrophe and a jinja expression holding a quote or paren do not end the CTE early', () => {
+  expect(cteSpan("with orders as (\n  select 'It\\'s done :-)' as label\n  from {{ ref('stg') }}\n)\nselect 1", 'orders')).toEqual({ start: 1, end: 4, text: "orders as (\n  select 'It\\'s done :-)' as label\n  from {{ ref('stg') }}\n)" })
+  expect(cteSpan("with orders as (select '{{ var('suffix', ')') }}' as s) select 1", 'orders')?.text).toBe("orders as (select '{{ var('suffix', ')') }}' as s)")
+})
