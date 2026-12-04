@@ -1893,9 +1893,9 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // A dbt command run from the pane, then the reload r does.
     const runThenReload = (sub: 'compile' | 'parse') =>
       later($, async () => {
-        if (await runDbtSubcommand($, focus.root, sub)) await follow($, { model: focus.model, refresh: true })
+        if (await runDbtSubcommand($, focus.root, sub)) await follow($, { model: focus.model, refresh: true, walk: true })
       })
-    const reload = () => later($, async () => void (await follow($, { model: focus.model, refresh: true })))
+    const reload = () => later($, async () => void (await follow($, { model: focus.model, refresh: true, walk: true })))
     const dbtBusy = await dbtBusyNow($)
     // The desktop's note: a short line, and the command it asks for as a button.
     const noteLine = (text: string, key: string, mark = '', built?: ReturnType<typeof desktopNote>) => {
@@ -1927,6 +1927,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
               },
             )
           )}
+          {expanded[side] && rows.length > DESKTOP_LIST_ROWS && <Button key={`${key}-fold`} plain label="Show fewer" onPress={() => update($, expandedAtom, current => ({ ...current, [side]: false }))} />}
           {rows.length > shown.length && <Button key={`${key}-more`} plain label={`+ ${rows.length - shown.length} more`} onPress={() => update($, expandedAtom, current => ({ ...current, [side]: true }))} />}
         </Box>
       )
@@ -1964,11 +1965,11 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         const live = last && last.model === now.model ? last : null
         const next = nextWalk(g, now.model, dir, live)
         if (!next) return
-        const walk: Walk = { origin: live?.origin ?? now.model, dir, anchor: next.anchor, model: next.target.id, siblings: next.siblings }
+        const walk: Walk = { origin: live?.origin ?? now.model, originName: live?.originName ?? g.nodes[now.model]?.name ?? now.model, dir, anchor: next.anchor, model: next.target.id, siblings: next.siblings }
         await update($, walkAtom, () => walk)
         if (!(await follow($, { model: next.target.id, walk: true }))) await update($, walkAtom, prev => (prev === walk ? live : prev))
       })
-    const backTo = walkLive && walkLive.origin !== focus.model ? (graph.nodes[walkLive.origin] ?? null) : null
+    const backTo = walkLive && walkLive.origin !== focus.model ? { name: walkLive.originName } : null
     const goBack = () =>
       later($, async () => {
         const last = await read($, walkAtom)
@@ -1977,12 +1978,13 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         await follow($, { model: last.origin, walk: true })
       })
     // A side folds only when it has more than BOX_CAP models to hide (or is unfolded and can fold back).
-    const foldable = (side: 'up' | 'down') =>
-      (view === 'ends' || view === 'list') &&
-      expanded[side] ||
-      (view === 'ends'
-        ? (drawn?.folded[side].length ?? 0) > 0
-        : view === 'list' && (graph[side === 'up' ? 'parents' : 'children'][focus.model] ?? []).filter(one => !isTest(graph.nodes[one], one)).length > BOX_CAP)
+    const foldable = (side: 'up' | 'down') => {
+      if (view !== 'ends' && view !== 'list') return false
+      if (expanded[side]) return true
+      if (view === 'ends') return (drawn?.folded[side].length ?? 0) > 0
+      const rows = side === 'up' ? upstreamArt(graph, focus.model, false, width - 4) : downstreamArt(graph, focus.model, false)
+      return rows.some(row => row.some(cell => /\d+ more/.test(cell.text)))
+    }
     if (onDesktop) {
       const fromText = focus.via === 'tools' ? 'From Altimate column lineage' : focus.via === 'sql' ? 'From SQL files' : 'From dbt manifest'
       const cut = [graph.upTruncated && 'upstream', graph.truncated && 'downstream'].filter(Boolean).join(' and ')
@@ -2428,7 +2430,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             hotkey="r"
             label="refresh"
             onPress={() =>
-              later($, async () => void (await follow($, { model: focus.model, refresh: true })))
+              later($, async () => void (await follow($, { model: focus.model, refresh: true, walk: true })))
             }
           />
           <Button

@@ -267,6 +267,7 @@ export function findModel(graph: LineageGraph, wanted: string, pkg?: string | nu
 export type Walk = {
   /** The model the walk began on: b goes back to it. */
   origin: string
+  originName: string
   dir: 'up' | 'down'
   /** The model whose neighbours the same key cycles through. */
   anchor: string
@@ -887,7 +888,7 @@ export function upstreamArt(graph: LineageGraph, id: string, expanded = false, w
     row.push({ text: `${isParent ? ' ─' : '  '}${mark}${g === middle ? '─▶ ' : ''}`, dim: true })
     if (g === middle) row.push({ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true })
   })
-  if (all.length > shown.length) rows.push([{ text: `+${all.length - shown.length} more upstream · [u] to show`, dim: true }])
+  if (all.length > shown.length) rows.push([{ text: `+${all.length - shown.length} more upstream · [ to show`, dim: true }])
   return rows
 }
 
