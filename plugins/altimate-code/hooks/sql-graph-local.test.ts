@@ -234,3 +234,12 @@ test('SQL the reader cannot read with confidence keeps the blocks it is sure of 
   const plain = await buildGraph('with a as (select * from "db"."main"."stg_orders") select * from a', 'm', undefined, catalog)
   expect(plain?.incomplete).toBeUndefined()
 })
+
+test('a lateral function and a nested recursive WITH add no table edge and mark the graph incomplete', async () => {
+  const flat = await buildGraph('select * from "db"."main"."stg_orders" a, lateral flatten(input => a.payload) f', 'm', undefined, catalog)
+  expect(flat?.incomplete).toBe(true)
+  expect(flat?.nodes.map(node => node.id)).not.toContain('rel:lateral')
+  const rec = await buildGraph('with a as (with recursive t as (select 1 as n union all select n + 1 from t) select * from t) select * from a', 'm', undefined, catalog)
+  expect(rec?.incomplete).toBe(true)
+  expect(rec?.nodes.map(node => node.id)).not.toContain('rel:t')
+})

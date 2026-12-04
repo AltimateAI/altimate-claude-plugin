@@ -160,7 +160,9 @@ export function analyse(source: string): Analysis {
   const nested: { names: Map<string, number>; start: number; end: number }[] = []
   for (const m of bare.matchAll(/\bwith\b/gi)) {
     // A name is a block's from the end of its own definition, not inside it.
-    const names = new Map((parseStatement(sql.slice(m.index!))?.ctes ?? []).map(cte => [cte.name.toLowerCase(), m.index! + (cte.end ?? 0)] as const))
+    // A recursive block's own name is in scope inside its definition too.
+    const recursive = /^with\s+recursive\b/i.test(bare.slice(m.index!))
+    const names = new Map((parseStatement(sql.slice(m.index!))?.ctes ?? []).map(cte => [cte.name.toLowerCase(), recursive ? m.index! : m.index! + (cte.end ?? 0)] as const))
     if (names.size > 0) nested.push({ names, start: m.index!, end: clauseEndOfParen(depth, m.index!) })
   }
   // `from a, (select ...) s, b c`: every comma of the FROM clause, at its own level, starts another relation of the same block.
@@ -191,6 +193,14 @@ export function analyse(source: string): Analysis {
     let close = m.index! + m[0].length + 1
     while (close < bare.length && depth[close]! > depth[m.index!]!) close++
     commas(close, depth[m.index!]!)
+  }
+  // `lateral flatten(...)`, `lateral view`: a function or lateral item is not a table; it is dropped and the graph says it may be incomplete.
+  let lateral = false
+  for (let i = reads.length - 1; i >= 0; i--) {
+    if (reads[i]!.parts.length === 1 && reads[i]!.parts[0]!.toLowerCase() === 'lateral') {
+      reads.splice(i, 1)
+      lateral = true
+    }
   }
   reads.sort((x, y) => x.at - y.at)
   const set = topLevel(bare, depth, /\b(?:union|intersect|except)\b/i)
@@ -224,7 +234,7 @@ export function analyse(source: string): Analysis {
   // `union by name` matches columns by name, not by place: the first select does not say what the result has.
   const byName = /\b(?:union|intersect|except)\s+(?:all\s+|distinct\s+)?by\s+name\b/i.test(bare)
   if (byName) items = null
-  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.some(scope => read.at >= (scope.names.get(read.parts[0]!.toLowerCase()) ?? Infinity) && read.at < scope.end))), group: groupText, items, derived, sets: set !== null, uncertain: nested.length > 0 || byName }
+  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.some(scope => read.at >= (scope.names.get(read.parts[0]!.toLowerCase()) ?? Infinity) && read.at < scope.end))), group: groupText, items, derived, sets: set !== null, uncertain: nested.length > 0 || byName || lateral }
 }
 
 /** A table written in the SQL, for the pane: the manifest's name for it, else as written. */
