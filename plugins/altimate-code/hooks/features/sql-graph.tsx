@@ -297,6 +297,9 @@ function retryButton($: EngineInterface, ui: { Box: any; Button: any }, shown: N
   )
 }
 
+/** Shown when the local reader met SQL it cannot read with confidence. */
+const INCOMPLETE = 'Some parts of this SQL could not be read; the graph may be incomplete'
+
 /** The model's file name for the header, else the model. */
 const fileName = (shown: NonNullable<SqlGraphState['shown']>) => (shown.file ? shortPath(shown.file).split('/').pop()! : `${plain(shown.model)}.sql`)
 
@@ -357,6 +360,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
           {body && Code ? <Code key="sql-code" source={body} language="sql" startLine={span ? span.start : 1} wrap="wrap" /> : <Text key="sql-text">{body || '(no SQL)'}</Text>}
         </Box>
       ) : null}
+      {graph.incomplete ? <Text key="incomplete" dimColor>{INCOMPLETE}</Text> : null}
       {shown.note ? <Text key="note" color="success">{shown.note}</Text> : null}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
         <Text dimColor>esc close · ↑↓ select · enter show SQL ·</Text>
@@ -436,6 +440,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
         title: chosen ? `SQL · ${plain(nodeLabel(graph, chosen))}` : 'SQL',
         children: chosen ? (chosen.sql && Code ? <Code key="text" source={sqlText(chosen.sql)} language="sql" /> : <Text key="text">{chosen.sql ? sqlText(chosen.sql) : '(no SQL)'}</Text>) : <Text dimColor>Select a CTE to see its SQL.</Text>,
       })}
+      {graph.incomplete ? <Text key="incomplete" dimColor>{INCOMPLETE}</Text> : null}
     </Box>
   )
 }

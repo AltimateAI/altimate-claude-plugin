@@ -224,3 +224,13 @@ test('a nested WITH name is a block only after its own definition; distinct on a
   expect(await sels('with s as (select 1 as id, 2 as val) select distinct on (id) * from s')).toEqual(['id', 'val'])
   expect(await sels('with a as (select 1 as id) select * from a cross join lateral (select 2 as val) s')).toEqual([])
 })
+
+test('SQL the reader cannot read with confidence keeps the blocks it is sure of and marks the graph incomplete', async () => {
+  const odd = 'with a as (select * from "db"."main"."stg_orders"), b as (with x as (select 1 as n) select n from x union all by name select 2 as n) select * from b, a'
+  const graph = await buildGraph(odd, 'm', undefined, catalog)
+  expect(graph?.incomplete).toBe(true)
+  expect(graph?.nodes.map(node => node.id)).toContain('cte:a')
+  expect(graph?.edges).toContainEqual(['rel:model.shop.stg_orders', 'cte:a'])
+  const plain = await buildGraph('with a as (select * from "db"."main"."stg_orders") select * from a', 'm', undefined, catalog)
+  expect(plain?.incomplete).toBeUndefined()
+})

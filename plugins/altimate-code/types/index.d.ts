@@ -599,6 +599,8 @@ export interface SqlGraphState {
 export interface SqlGraphView {
   nodes: { id: string; name: string; type: string; nodeId?: string; sql: string; columns: { name: string; datatype?: string; expression?: string }[] }[]
   edges: [string, string][]
+  /** The local reader met SQL it cannot read with confidence: the blocks shown are the ones it is sure of. */
+  incomplete?: boolean
 }
 
 // ---------------------------------------------------------------------------------------------------

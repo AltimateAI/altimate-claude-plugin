@@ -121,7 +121,7 @@ export function parseStatement(sql: string): Parsed | null {
 
 export type Read = { parts: string[]; alias: string | null; join: string | null; depth: number; at: number }
 type Item = { star: string | null; modified: boolean; name: string; expression: string | null }
-export type Analysis = { reads: Read[]; group: string | null; items: Item[] | null; derived: boolean; sets: boolean }
+export type Analysis = { reads: Read[]; group: string | null; items: Item[] | null; derived: boolean; sets: boolean; uncertain: boolean }
 
 /** The first top-level occurrence of a pattern in blanked SQL, as its index and length. */
 function topLevel(bare: string, depth: Int32Array, pattern: RegExp, from = 0): { index: number; length: number } | null {
@@ -222,8 +222,9 @@ export function analyse(source: string): Analysis {
     if (items.length === 0) items = null
   }
   // `union by name` matches columns by name, not by place: the first select does not say what the result has.
-  if (/\b(?:union|intersect|except)\s+(?:all\s+|distinct\s+)?by\s+name\b/i.test(bare)) items = null
-  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.some(scope => read.at >= (scope.names.get(read.parts[0]!.toLowerCase()) ?? Infinity) && read.at < scope.end))), group: groupText, items, derived, sets: set !== null }
+  const byName = /\b(?:union|intersect|except)\s+(?:all\s+|distinct\s+)?by\s+name\b/i.test(bare)
+  if (byName) items = null
+  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.some(scope => read.at >= (scope.names.get(read.parts[0]!.toLowerCase()) ?? Infinity) && read.at < scope.end))), group: groupText, items, derived, sets: set !== null, uncertain: nested.length > 0 || byName }
 }
 
 /** A table written in the SQL, for the pane: the manifest's name for it, else as written. */
@@ -360,5 +361,6 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
   }
   add({ id: 'final', name: model, type: 'model', ...(nodeId ? { nodeId } : {}), sql: parsed.final, columns: done.final ?? [] })
   await wire('final', done.finalAnalysis, cteNames)
-  return { nodes, edges }
+  const incomplete = done.blocks.some(block => block.analysis.uncertain) || done.finalAnalysis.uncertain
+  return incomplete ? { nodes, edges, incomplete } : { nodes, edges }
 }
