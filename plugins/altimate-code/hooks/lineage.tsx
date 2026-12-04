@@ -1980,8 +1980,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // A side folds only when it has more than BOX_CAP models to hide (or is unfolded and can fold back).
     const foldable = (side: 'up' | 'down') => {
       if (view !== 'ends' && view !== 'list') return false
-      if (expanded[side]) return true
-      if (view === 'ends') return (drawn?.folded[side].length ?? 0) > 0
+      if (view === 'ends') return expanded[side] || (drawn?.folded[side].length ?? 0) > 0
       const art = (open: boolean) => JSON.stringify((side === 'up' ? upstreamArt(graph, focus.model, open, width - 4) : downstreamArt(graph, focus.model, open)).map(row => row.map(cell => cell.text)))
       return art(false) !== art(true)
     }
@@ -2410,7 +2409,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           {/* U and D fold a side's long list; the graph and folders draw everything, so there is nothing to fold there. */}
           {foldable('up') && <Button key="lineage-fold-up" plain hotkey="[" label={expanded.up ? 'fold upstream' : 'all upstream'} onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
           {foldable('down') && <Button key="lineage-fold-down" plain hotkey="]" label={expanded.down ? 'fold downstream' : 'all downstream'} onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
-          {columnNames.length > 0 && <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />}
+          {(columnNames.length > 1 || (columnNames.length === 1 && column !== columnNames[0])) && <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />}
           {(
             <Button
               key="lineage-view"

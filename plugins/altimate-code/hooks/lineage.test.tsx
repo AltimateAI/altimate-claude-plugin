@@ -3348,6 +3348,7 @@ test('[ and ] fold the side that has more than four models, and fold it back', a
   await press('lineage-view')
   expect(await ui.find({ key: 'lineage-fold-up' })).toBeUndefined()
   expect(await label('lineage-fold-down')).toMatch(/all downstream/)
+  expect((await ui.find({ key: 'lineage-fold-down' }))?.props?.hotkey).toBe(']')
   expect(await ui.find({ type: 'Button', text: /\+3 more/ })).toBeDefined()
   await press('lineage-fold-down')
   expect(await ui.find({ type: 'Button', text: /\+\d+ more/ })).toBeUndefined()
