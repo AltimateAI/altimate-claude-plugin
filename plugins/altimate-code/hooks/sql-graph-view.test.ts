@@ -231,3 +231,10 @@ test('wrapSql counts a wide emoji as two cells and breaks after an opening paren
   const paren = wrapSql('coalesce(abcdefghij)', 1, 21).rows.map(row => row.text.trim())
   expect(paren).toEqual(['coalesce(', 'abcdefghij)'])
 })
+
+test('wrapSql counts a symbol with the emoji selector, mahjong and card emoji as two cells and a combining half mark as none', () => {
+  for (const unit of ['❤️', '🀄', '🃏']) {
+    for (const row of wrapSql(`select ${unit.repeat(8)}`, 1, 20).rows) expect(Array.from(row.text).reduce((n, ch, i, a) => n + (ch === '️' ? 0 : ch.codePointAt(0)! > 0x2000 && (a[i + 1] === '️' || ch.codePointAt(0)! >= 0x1f000) ? 2 : 1), 0) + 3).toBeLessThanOrEqual(20)
+  }
+  expect(wrapSql(`ab${'︠'.repeat(10)}`, 1, 13).rows.length).toBe(1)
+})
