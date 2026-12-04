@@ -497,6 +497,11 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
         lines.push(credits ? `◆ docs · ${credits.message}` : `◆ docs · could not find the downstream columns of ${JSON.stringify(`${one.model}.${one.column}`)}: altimate-code did not give an answer to copy from`)
         continue
       }
+      const partial = await creditsRefusal($, [result?.metadata?.column_reach_error], "the downstream columns can't be traced")
+      if (partial) {
+        lines.push(`◆ docs · ${partial.message}`)
+        continue
+      }
       if (!result?.metadata) continue
       const found = candidatesFrom(result.metadata)
       const { unrated } = found
@@ -828,22 +833,25 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      await openPane($)
-    } catch (error) {
-      return { text: `Could not open Altimate docs: ${String(error)}` }
+      try {
+        await openPane($)
+      } catch (error) {
+        return { text: `Could not open Altimate docs: ${String(error)}` }
+      }
+      // On an app the pane opening is the feedback.
+      if (await appOnly($)) return {}
+      const state = await read($, docsAtom)
+      const text = state?.groups.length
+        ? 'Opened the side pane with the descriptions to copy.'
+        : copiedThisSession > 0
+          ? `Nothing left to copy: Apply sent ${plural(copiedThisSession, 'downstream column')} to Claude this session. The pane shows each new description Claude writes, with the downstream columns that can take it.`
+          : 'No column description has been written yet; the pane shows each one Claude writes, with the downstream columns that can take it.'
+      return { text }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    // On an app the pane opening is the feedback.
-    if (await appOnly($)) return {}
-    const state = await read($, docsAtom)
-    const text = state?.groups.length
-      ? 'Opened the side pane with the descriptions to copy.'
-      : copiedThisSession > 0
-        ? `Nothing left to copy: Apply sent ${plural(copiedThisSession, 'downstream column')} to Claude this session. The pane shows each new description Claude writes, with the downstream columns that can take it.`
-        : 'No column description has been written yet; the pane shows each one Claude writes, with the downstream columns that can take it.'
-    return { text }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

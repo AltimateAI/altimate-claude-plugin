@@ -206,7 +206,8 @@ async function profile($: EngineInterface, model: string, generation: number) {
     const list = Array.isArray(listed.metadata?.ctes) ? (listed.metadata.ctes as { name: string; line: number; clause: number; position: number; reads?: unknown }[]) : null
     if (!listed.ok || !list) {
       // An altimate-code too old for `tool run` prints nothing at all.
-      await say($, missingTool(listed.text) ? NEEDS_NEWER : listed.text.trim() === '' ? NO_ANSWER : await shownFailure($, listed.text, listed.metadata))
+      const refusal = missingTool(listed.text) ? '' : await shownFailure($, listed.text, listed.metadata)
+      await say($, missingTool(listed.text) ? NEEDS_NEWER : refusal !== listed.text ? refusal : listed.text.trim() === '' ? NO_ANSWER : listed.text)
       return
     }
     if (list.length === 0) {
@@ -309,28 +310,31 @@ async function settle($: EngineInterface, current: () => boolean) {
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // Through the engine's own run first: a command answered without it is recorded in the history without its arguments.
-    await next(e).catch(() => undefined)
-    // Claimed before anything is awaited: two commands in a row cannot both start a run.
-    if (active) {
-      await openPane($).catch(() => {})
-      return (await appOnly($)) ? {} : { text: 'A CTE profile is already running; the pane has a Stop button.' }
-    }
-    const model = modelFor(e.args)
-    if (!model) return { text: 'Name a model: /profile-ctes <model>, or read or edit one first.' }
-    active = true
-    const generation = sessionGeneration
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      await update($, stateAtom, (): CteProfileState => ({ model, status: 'listing', rows: [] }))
-      await openPane($)
-    } catch (error) {
-      active = false
-      await say($, `Could not open the pane: ${String(error)}`)
-      return { text: `Could not open Profile CTEs: ${String(error)}` }
+      // Claimed before anything is awaited: two commands in a row cannot both start a run.
+      if (active) {
+        await openPane($).catch(() => {})
+        return (await appOnly($)) ? {} : { text: 'A CTE profile is already running; the pane has a Stop button.' }
+      }
+      const model = modelFor(e.args)
+      if (!model) return { text: 'Name a model: /profile-ctes <model>, or read or edit one first.' }
+      active = true
+      const generation = sessionGeneration
+      try {
+        await update($, stateAtom, (): CteProfileState => ({ model, status: 'listing', rows: [] }))
+        await openPane($)
+      } catch (error) {
+        active = false
+        await say($, `Could not open the pane: ${String(error)}`)
+        return { text: `Could not open Profile CTEs: ${String(error)}` }
+      }
+      // The command answers now; the queries go on and the pane fills in.
+      later($, () => profile($, model, generation))
+      return (await appOnly($)) ? {} : { text: `Profiling the CTEs of ${model}: each one is a warehouse query, the pane shows them as they finish.` }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    // The command answers now; the queries go on and the pane fills in.
-    later($, () => profile($, model, generation))
-    return (await appOnly($)) ? {} : { text: `Profiling the CTEs of ${model}: each one is a warehouse query, the pane shows them as they finish.` }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

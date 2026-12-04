@@ -58,6 +58,8 @@ async function start($: any, on: any, options: Options = {}) {
   on('ui.copy', (_: unknown, e: { text: string }) => (copied.push(e.text), { value: { isCopied: true } }))
   on('prompt.submit', (_: unknown, e: { text: string }) => (asked.push(e.text), { text: e.text } as any))
   on('ui.focus', () => ({ value: {} }))
+  on('session.info', () => ({ value: { platform: 'macos', isHosted: false } }))
+  on('env.get', (_: unknown, e: any) => ({ value: (e.name ?? e.key) === 'HOME' ? '/Users/test' : undefined }))
   on('tool.list', () => ({ value: [] }))
   on('mcp.connect', () => ({ value: { isConnected: false, reason: 'not_connected', message: 'off' } }))
   on('process.run', async (_: unknown, e: { argv: readonly string[] }) => {

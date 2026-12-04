@@ -298,7 +298,7 @@ export async function creditsRefusal($: EngineInterface, said: unknown[], what: 
 /** Opens a page in the person's browser; false when it could not be opened. */
 export async function openPage($: EngineInterface, url: string): Promise<boolean> {
   const platform = await $.session.info().then(info => info.platform).catch(() => 'unknown')
-  const argv = platform === 'macos' ? ['open', url] : platform === 'linux' ? ['xdg-open', url] : platform === 'windows' ? ['cmd', '/c', 'start', '', url] : null
+  const argv = platform === 'macos' ? ['open', url] : platform === 'linux' ? ['xdg-open', url] : platform === 'windows' ? ['cmd', '/c', 'start', '', url] : platform === 'wsl' ? ['cmd.exe', '/c', 'start', '', url] : null
   if (!argv) return false
   try {
     return (await $.process.run(argv, { timeoutMs: 10_000 })).exitCode === 0
