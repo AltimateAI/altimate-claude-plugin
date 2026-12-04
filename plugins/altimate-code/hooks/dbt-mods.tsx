@@ -13,7 +13,7 @@ import { normalize, projectName, runnerOf } from './package-runner'
 import { desktopTable, type Cell } from './desktop-table'
 import { modelContextToastText } from './model-context-copy'
 import { emptyState, isApp, notice, paneHeader, section } from './desktop-kit'
-import { loadPaneSizesOnce, noteTerminal, paneTerminalColumns, paneRequest, sizeControls, type PaneSpec } from './pane-size'
+import { noteTerminal, paneTerminalColumns, paneRequest, type PaneSpec } from './pane-size'
 import {
   appOnly,
   causeLine,
@@ -1167,7 +1167,7 @@ async function showResult($: EngineInterface, result: QueryResult, open: boolean
   if (generation === asked) await update($, resultAtom, () => result)
   await remember($, result)
   if (!open || generation !== asked) return
-  const request = await paneRequest($, RESULTS_PANE, RESULTS_SIZES)
+  const request = paneRequest(RESULTS_SIZES)
   // The conversation may have ended while the saved size was read.
   if (generation === asked) await $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, closeOnEscape: true }).catch(() => null)
 }
@@ -1876,7 +1876,6 @@ export async function startDbtMods($: EngineInterface, isInteractive: boolean) {
   await loadHistory($)
   await $.command.register({ name: SHOW_COMMAND, description: 'Run dbt show for a model or a SQL query and open the rows in the Query results pane', argumentHint: '<model> | <select …>' })
   await $.command.register({ name: DOCTOR_COMMAND, description: 'Check the dbt environment: Python, dbt, adapter, packages, manifest freshness and the warehouse connection' })
-  await loadPaneSizesOnce($)
   // The doctor at session start: a -p run or the SDK has nobody to show the band to, and no dbt to wait on.
   if (!isInteractive) return
   later($, async () => {
@@ -2435,7 +2434,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     if (!root) return { text: 'No dbt project here: start Claude Code in a dbt project (a folder with dbt_project.yml).' }
     const args = e.args.trim()
     noteTerminal(e.presentation?.columns)
-    const request = await paneRequest($, RESULTS_PANE, RESULTS_SIZES)
+    const request = paneRequest(RESULTS_SIZES)
     // A /clear while the project or the size was being read ended the conversation that asked: open nothing in the new one.
     if (asked !== generation) return { text: 'The conversation was cleared before the query started; run /dbt-show again.' }
     try {
@@ -2481,8 +2480,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     const recent = history.filter(one => !one.bookmarked && one.id !== result?.id).slice(0, HISTORY_SHOWN)
     // Clear history is offered while any query that is not bookmarked is kept, the one shown included.
     const clearable = history.some(one => !one.bookmarked)
-    // Desktop seats and resizes the pane itself (its own expand control and drag), and a pane's `columns` request is in terminal cells.
-    const sizes = onDesktop ? null : await sizeControls($, { Box, Button, Text }, { id: RESULTS_PANE, title: RESULTS_TAB, spec: RESULTS_SIZES, keyPrefix: 'results', terminal: paneTerminalColumns(e), placement: (e.props as { placement?: string } | undefined)?.placement }, work => later($, work))
+    noteTerminal(paneTerminalColumns(e))
 
     if (onDesktop) {
       const Code = (($.ui.resolve(e) as any).Code ?? null) as any
@@ -2627,7 +2625,6 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
             </Box>
           ) : null}
         </Box>
-        {sizes}
         {table}
         {marks.length ? (
           <Box flexDirection="column">

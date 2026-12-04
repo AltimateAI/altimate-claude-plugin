@@ -20,7 +20,7 @@ import { traceLog } from './trace-log'
 import { dbtBusyNow, runDbtSubcommand } from './dbt-mods'
 import { desktopTable, type Cell } from './desktop-table'
 import { emptyState, facts, isApp, notice, paneHeader, section, type Tone } from './desktop-kit'
-import { forgetPaneSizes, loadPaneSizesOnce, noteTerminal, paneTerminalColumns, paneRequest, sizeControls, type PaneSpec } from './pane-size'
+import { forgetTerminal, noteTerminal, paneTerminalColumns, paneRequest, type PaneSpec } from './pane-size'
 import { columnOf, drawingSize, drawLayered, drawStack, endsView, foldersView, graphView, sliceRows, type Layered, type ViewKind } from './lineage-layout'
 import {
   FOLLOWABLE,
@@ -724,7 +724,7 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   // While the pane waits on a narrow terminal each follow asks again: it may have been widened.
   if (input.open || (!paneOpened && input.auto) || (input.auto && (await read($, narrowAtom)))) {
     paneOpened = true
-    const opened = await $.ui.open({ id: PANE, title: PANE_TITLE, ...(await paneRequest($, PANE, PANE_SIZES)), ...(input.open ? { focus: true as const } : {}), closeOnEscape: true }).catch(() => null)
+    const opened = await $.ui.open({ id: PANE, title: PANE_TITLE, ...(paneRequest(PANE_SIZES)), ...(input.open ? { focus: true as const } : {}), closeOnEscape: true }).catch(() => null)
     if (opened && opened.isPlaced === false && !input.open) await narrowHint($, opened.reason)
     else if (opened) await update($, narrowAtom, () => null)
   }
@@ -943,7 +943,7 @@ export async function narrowBand($: EngineInterface, ui: { Box: any; Button: any
 export async function openPane($: EngineInterface) {
   paneOpened = true
   await update($, narrowAtom, () => null)
-  const request = await paneRequest($, PANE, PANE_SIZES)
+  const request = paneRequest(PANE_SIZES)
   await openTracked($, 'lineage', () => $.ui.open({ id: PANE, title: PANE_TITLE, ...request, focus: true, closeOnEscape: true }))
 }
 
@@ -1262,7 +1262,7 @@ export async function startLineage($: EngineInterface) {
   drawnCache = null
   contextGiven.clear()
   newConversation()
-  forgetPaneSizes()
+  forgetTerminal()
   // A new conversation's answers start empty.
   await update($, answerAtom, () => [])
   await $.command.register({
@@ -1270,7 +1270,6 @@ export async function startLineage($: EngineInterface) {
     description: 'Show dbt lineage for a model beside the chat: upstream, downstream, columns and column reach',
     argumentHint: '<model>[.column]',
   })
-  await loadPaneSizesOnce($)
 }
 
 type Ui = { Box: any; Button: any; Text: any }
@@ -1865,10 +1864,9 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           </Box>
         </Box>
       ) : null
+    noteTerminal(paneTerminalColumns(e))
     const relationNames = new Map(Object.values(graph.nodes).filter(one => one.relation).map(one => [one.relation!.toLowerCase(), one]))
 
-    // Desktop seats and resizes the pane itself (its own expand control and drag), and a pane's `columns` request is in terminal cells.
-    const sizes = onDesktop ? null : await sizeControls($, { Box, Button, Text }, { id: PANE, title: PANE_TITLE, spec: PANE_SIZES, keyPrefix: 'lineage', terminal: paneTerminalColumns(e), placement: (e.props as { placement?: string } | undefined)?.placement }, work => later($, work))
     // A dbt command run from the pane, then the reload r does.
     const runThenReload = (sub: 'compile' | 'parse') =>
       later($, async () => {
@@ -2182,7 +2180,6 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           )}
           {/* altimate-code's "No compiled SQL found" says what to run, not why or what then: a `dbt parse` manifest, and the reload. */}
           {columns?.note && <Text color="warning">⚠ {/no compiled sql/i.test(columns.note) ? `No compiled SQL for ${node.name}: run \`dbt compile\` to see its columns.` : columns.note}</Text>}
-          {sizes}
         </Box>
 
         {view !== 'list' && foldedList('up')}

@@ -1824,33 +1824,32 @@ test('terminal: results wider than the pane say how many columns fit, never prom
   await ui.unmount()
 })
 
-test('the pane is titled Query results, opens wide, and Min / Default / Max resize it and are remembered', async ($, on) => {
-  const { clock, sizes, store } = await start($, on, { stored: { 'pane-sizes': { 'altimate-results': 'bogus' } } })
+test('the pane is titled Query results, opens wide, and an old stored size is ignored', async ($, on) => {
+  const { clock, sizes } = await start($, on, { stored: { 'pane-sizes': { 'altimate-results': 'min' } } })
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
-  // The default is the widest dock (a request the surface caps); a stored value that is no size is ignored.
+  // The request is the widest dock (a request the surface caps); the value an older version stored changes nothing.
   expect(sizes.filter(one => one.id === 'altimate-results').at(-1)).toEqual({ id: 'altimate-results', title: 'Query', columns: 240, rows: 30 })
 
   const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^Query results$|^orders$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Button', text: /● Default/ })).toBeDefined()
-  await ui.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect(sizes.at(-1)).toEqual({ id: 'altimate-results', title: 'Query', columns: 240, rows: 60 })
-  expect(await ui.find({ type: 'Button', text: /● Max/ })).toBeDefined()
-  expect(store.get('pane-sizes')).toEqual({ 'altimate-results': 'max' })
-  await ui.press({ key: 'results-size-min' })
-  await clock.settle()
-  expect(sizes.at(-1)).toEqual({ id: 'altimate-results', title: 'Query', columns: 60, rows: 14 })
   await ui.unmount()
-
-  // A later query opens at the size chosen, not the default.
-  await $.command.run({ command: 'dbt-show', args: 'orders' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 60, rows: 14 })
 })
 
-test('with the terminal width known, Default is the widest dock, Min a quarter and Max is taller; Default does not change when the width becomes known', async ($, on) => {
+test('the Query results pane draws no Size row on the terminal, inline or on Desktop', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  for (const surface of ['terminal', 'desktop', 'inline'] as const) {
+    const ui = await $.ui.mount(surface === 'inline' ? { ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, placement: 'inline' }, viewport: { columns: 100, rows: 42, isFullscreen: false } } : { ...RESULTS, surface })
+    expect(await ui.find({ type: 'Text', text: /^Size$/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Button', text: /Min|Default|Max/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /Min, Default and Max/ })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('with the terminal width known the request is the widest dock; it does not change when the width becomes known', async ($, on) => {
   const { clock, sizes, setBash } = await start($, on)
   setBash({ stdout: showLog([{ id: 1 }], 'orders') })
   const results = () => sizes.filter(one => one.id === 'altimate-results')
@@ -1867,15 +1866,6 @@ test('with the terminal width known, Default is the widest dock, Min a quarter a
   await clock.settle()
   expect(results().at(-1)).toMatchObject({ columns: 90, rows: 30 })
 
-  const terminal = { plugin: 'altimate-code', surface: 'terminal', viewport: { columns: 200, rows: 50, isFullscreen: true } } as const
-  const ui = await $.ui.mount({ ...RESULTS, ...terminal })
-  await ui.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 90, rows: 60 })
-  await ui.press({ key: 'results-size-min' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 50, rows: 14 })
-  await ui.unmount()
 })
 
 test('a pane drawn on another surface does not change the recorded terminal width', async ($, on) => {
@@ -1884,17 +1874,15 @@ test('a pane drawn on another surface does not change the recorded terminal widt
   await clock.settle()
   // The desktop app reports the pane's own width.
   const desktop = await $.ui.mount({ ...RESULTS, plugin: 'altimate-code', surface: 'desktop', viewport: { columns: 50, rows: 30 } })
-  // Desktop seats and resizes the pane itself: no Size control, so nothing is requested from it.
-  expect(await desktop.find({ key: 'results-size-max' })).toBeUndefined()
-  expect(sizes.at(-1)).not.toMatchObject({ rows: 60 })
+  expect(sizes.at(-1)).toMatchObject({ columns: 90 })
   await desktop.unmount()
 })
 
-test('a saved Max size opens the pane wide again in the next session, and a wide grid keeps long values whole', async ($, on) => {
-  const { clock, sizes } = await start($, on, { stored: { 'pane-sizes': { 'altimate-results': 'max' } }, show: { rows: [{ order_id: 1, note: 'n'.repeat(70) }] } })
+test('a wide grid keeps long values whole', async ($, on) => {
+  const { clock, sizes } = await start($, on, { show: { rows: [{ order_id: 1, note: 'n'.repeat(70) }] } })
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 240, rows: 60 })
+  expect(sizes.at(-1)).toMatchObject({ columns: 240, rows: 30 })
   const wide = columnWidths({ columns: ['id', 'note'], rows: [['1', 'n'.repeat(70)]] }, 120)
   expect(wide[1]).toBe(70)
   const narrow = columnWidths({ columns: ['id', 'note'], rows: [['1', 'n'.repeat(70)]] }, 30)
@@ -3560,31 +3548,6 @@ test('Bookmark after Clear history puts the shown result back in the history, bo
   await ui.unmount()
 })
 
-test('a failed store read keeps the sizes already chosen: the next choice saves both panes', async ($, on) => {
-  let failing = false
-  const { clock, store } = await start($, on, { stored: { 'pane-sizes': { 'altimate-results': 'max', 'altimate-lineage': 'min' } }, storeGetFails: () => failing })
-  await $.command.run({ command: 'dbt-show', args: 'orders' })
-  await clock.settle()
-  // The next session reads the store again, and it fails.
-  failing = true
-  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: false })
-  await clock.settle()
-  failing = false
-  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
-  expect(await ui.find({ type: 'Button', text: /● Max/ })).toBeDefined()
-  await ui.press({ key: 'results-size-default' })
-  await clock.settle()
-  expect(store.get('pane-sizes')).toEqual({ 'altimate-results': 'default', 'altimate-lineage': 'min' })
-  await ui.unmount()
-})
-
-test('a failing store read still registers /lineage, and the saved sizes are read once for both halves', async ($, on) => {
-  const { registered, storeGets } = await start($, on, { storeGetFails: () => true })
-  expect(registered).toContain('lineage')
-  expect(registered).toContain('dbt-show')
-  expect(storeGets.filter(key => key === 'pane-sizes').length).toBe(1)
-})
-
 test('Re-run of a bookmarked /dbt-show query keeps one bookmark', async ($, on) => {
   const { clock, store } = await start($, on)
   await $.command.run({ command: 'dbt-show', args: 'orders' })
@@ -3604,59 +3567,19 @@ test('a docked pane reports the transcript\'s width, which never sets the next d
   const { clock, sizes } = await start($, on)
   await $.command.run({ command: 'dbt-show', args: 'orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
   await clock.settle()
-  const docked = await $.ui.mount({ ...RESULTS, surface: 'terminal', viewport: { columns: 110, rows: 50, isFullscreen: true } })
-  await docked.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 90, rows: 60 })
-  await docked.press({ key: 'results-size-default' })
-  await clock.settle()
   expect(sizes.at(-1)).toMatchObject({ columns: 90 })
+  const docked = await $.ui.mount({ ...RESULTS, surface: 'terminal', viewport: { columns: 110, rows: 50, isFullscreen: true } })
   await docked.unmount()
-  // Opened again by a query finishing: still the widest dock, equal to Default.
+  // Opened again by a query finishing: still the widest dock of the terminal, not of the transcript.
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
   expect(sizes.at(-1)).toMatchObject({ columns: 90 })
   const inline = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, placement: 'inline' }, viewport: { columns: 100, rows: 50, isFullscreen: false } })
   await inline.unmount()
   // The inline drawing gave the terminal's width: the next dock is sized from it.
-  const again = await $.ui.mount({ ...RESULTS, surface: 'terminal', viewport: { columns: 55, rows: 50, isFullscreen: true } })
-  await again.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 45, rows: 60 })
-  await again.unmount()
-})
-
-test('seated inline above the prompt, where Claude Code gives the pane the same height whatever it asks for, the pane has no Min / Default / Max that would do nothing, and says why', async ($, on) => {
-  const { clock } = await start($, on)
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
-  const inline = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, placement: 'inline' }, viewport: { columns: 100, rows: 42, isFullscreen: false } })
-  for (const size of ['min', 'default', 'max']) expect(await inline.find({ type: 'Button', key: `results-size-${size}` })).toBeUndefined()
-  expect(await inline.find({ type: 'Text', text: /Above the prompt the pane is as tall as Claude Code lets it be/ })).toBeDefined()
-  await inline.unmount()
-  // Docked, the three are there.
-  const docked = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
-  expect(await docked.find({ type: 'Button', key: 'results-size-max' })).toBeDefined()
-  await docked.unmount()
-})
-
-test('Max asks for the width Default asks for, Min for less, and the first open asks as Default does', async ($, on) => {
-  const { clock, sizes } = await start($, on)
-  await $.command.run({ command: 'dbt-show', args: 'orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
-  await clock.settle()
-  const first = sizes.at(-1)!
-  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', viewport: { columns: 110, rows: 50, isFullscreen: true } })
-  const asked: Record<string, any> = {}
-  for (const size of ['min', 'default', 'max']) {
-    await ui.press({ key: `results-size-${size}` })
-    await clock.settle()
-    asked[size] = sizes.at(-1)
-  }
-  expect(asked.default.columns).toBe(first.columns)
-  expect(asked.max.columns).toBe(asked.default.columns)
-  expect(asked.max.rows).toBeGreaterThan(asked.default.rows)
-  expect(asked.min.columns).toBeLessThan(asked.default.columns)
-  await ui.unmount()
+  expect(sizes.at(-1)).toMatchObject({ columns: 45 })
 })
 
 test('table rows are clipped to the pane, never wrapped, and a value that fits is not cut', async ($, on) => {
@@ -4325,28 +4248,19 @@ test('bookmarks are capped at 50: the newest keep their rows, an older one is pl
   await ui.unmount()
 })
 
-test('a refused history write drops the oldest plain entries and tries once more; bookmarks and pane sizes are kept', async ($, on) => {
+test('a refused history write drops the oldest plain entries and tries once more; bookmarks are kept', async ($, on) => {
   const cell = 'y'.repeat(150)
   const plain = Array.from({ length: 16 }, (_, i) => savedQuery(`plain${i}`, false, cell))
   const mark = savedQuery('marked', true, cell)
   const bytes = (list: unknown[]) => JSON.stringify(list).length
   // Room for what is stored and a little more: one more query does not fit until older ones go.
   const { clock, store } = await start($, on, { stored: { 'dbt-results-history': [...plain, mark] }, storeLimit: bytes([...plain, mark]) + 100 })
-  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
-  await ui.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect((store.get('pane-sizes') as any)['altimate-results']).toBe('max')
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
   const history = store.get('dbt-results-history') as any[]
   expect(history.some(one => one.title === 'orders')).toBe(true)
   expect(history.some(one => one.title === 'marked' && one.bookmarked)).toBe(true)
   expect(history.length).toBeLessThan(18)
-  // The sizes were written too, and a later choice still saves.
-  await ui.press({ key: 'results-size-min' })
-  await clock.settle()
-  expect((store.get('pane-sizes') as any)['altimate-results']).toBe('min')
-  await ui.unmount()
 })
 
 test('a /dbt-show queued before a /clear is kept in the history but does not fill the new conversation\'s pane', async ($, on) => {

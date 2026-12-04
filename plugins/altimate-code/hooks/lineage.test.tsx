@@ -265,28 +265,26 @@ async function start($: any, on: any, options: Options = {}) {
   return { clock, calls, toasts, notes, logs, debug, lists, opens, kept, stats: () => manifestStats }
 }
 
-test('the lineage pane keeps its default size and Min / Default / Max resize it', async ($, on) => {
-  const { clock, opens, kept } = await start($, on)
+test('the lineage pane opens at its default size', async ($, on) => {
+  const { clock, opens } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await $.command.run({ command: 'lineage', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
   await clock.settle()
-  // Opened from a 200-column terminal: Default is the widest dock, 45% of it.
+  // Opened from a 200-column terminal: the widest dock, 45% of it.
   expect(opens.at(-1)).toEqual({ id: 'altimate-lineage', columns: 90, rows: 34 })
+})
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Button', text: /● Default/ })).toBeDefined()
-  await ui.press({ key: 'lineage-size-max' })
+test('the lineage pane draws no Size row on the terminal or on Desktop', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
-  expect(opens.at(-1)).toMatchObject({ id: 'altimate-lineage', columns: 90, rows: 60 })
-  expect(await ui.find({ type: 'Button', text: /● Max/ })).toBeDefined()
-  expect(kept.get('pane-sizes')).toEqual({ 'altimate-lineage': 'max' })
-  await ui.press({ key: 'lineage-size-min' })
-  await clock.settle()
-  expect(opens.at(-1)).toMatchObject({ columns: 50, rows: 14 })
-  await ui.press({ key: 'lineage-size-default' })
-  await clock.settle()
-  expect(opens.at(-1)).toMatchObject({ columns: 90, rows: 34 })
-  await ui.unmount()
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: /^Size$/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Button', text: /Min|Default|Max/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /Min, Default and Max/ })).toBeUndefined()
+    await ui.unmount()
+  }
 })
 
 test('a package repo with no target/ of its own: the pane and the per-edit note read the manifest integration_tests writes', async ($, on) => {
