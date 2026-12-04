@@ -168,7 +168,7 @@ export function nodeLabel(graph: SqlGraphView, node: SqlGraphView['nodes'][numbe
     const into = graph.nodes.find(one => one.id === target)
     return `${kind} in ${into ? nodeLabel(graph, into, new Set([...seen, node.id])) : 'the final select'}`
   }
-  const twin = type !== 'cte' && graph.nodes.some(one => one.id !== node.id && one.type.toLowerCase() === 'cte' && one.name === node.name)
+  const twin = type !== 'cte' && !['source', 'seed', 'snapshot'].includes(type) && !graph.edges.some(([from]) => from === node.id) && graph.nodes.some(one => one.id !== node.id && one.type.toLowerCase() === 'cte' && one.name === node.name)
   return twin ? `${node.name} (final select)` : node.name
 }
 

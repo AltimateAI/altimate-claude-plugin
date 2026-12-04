@@ -514,3 +514,16 @@ test('a node label never loops on a clause that feeds itself, and a model that i
   expect(nodeLabel(graph, graph.nodes[0])).toBe('where in WHERE x')
   expect(nodeLabel(graph, graph.nodes[1])).toBe('window')
 })
+
+test('only a node that feeds nothing is the final select of a CTE that shares its name; a source of that name is not', () => {
+  const graph: any = {
+    nodes: [
+      { id: 's', name: 'orders', type: 'source' },
+      { id: 'c', name: 'orders', type: 'cte' },
+      { id: 'f', name: 'orders', type: 'select' },
+    ],
+    edges: [['s', 'c'], ['c', 'f']],
+  }
+  expect(nodeLabel(graph, graph.nodes[0])).toBe('orders')
+  expect(nodeLabel(graph, graph.nodes[2])).toBe('orders (final select)')
+})
