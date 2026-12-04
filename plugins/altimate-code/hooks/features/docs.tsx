@@ -575,7 +575,7 @@ async function projectOf($: EngineInterface, file: string): Promise<Project | nu
         return path.startsWith(`${dir}/${name}/`)
       })
       const pkg = /^name:\s*['"]?([A-Za-z0-9_]+)['"]?\s*(?:#.*)?$/m.exec(text ?? '')?.[1]
-      return under ? { root: dir, manifest: `${dir}/target/manifest.json`, models: folders, ...(pkg && { package: pkg }) } : null
+      return under ? { root: dir, manifest: `${dir}/target/manifest.json`, models: folders, docs: docsPaths(text ?? ''), ...(pkg && { package: pkg }) } : null
     }
     const up = dir.slice(0, dir.lastIndexOf('/'))
     if (up === dir) break
@@ -1065,7 +1065,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       const key = groupKey(manifestPath, m, c)
       const groups = state.groups.filter(g => groupKey(g.manifest, g.model, g.column) !== key)
       return { ...state, groups, skipped: state.skipped.filter(k => groups.some(g => k.startsWith(groupPrefix(g)))) }
-    })
+    }).then(() => showStatus($))
   const models = Object.values(manifest.nodes).filter(node => node.resource_type === 'model' && (!project.package || node.package_name === project.package))
   const node = models.find(one => one.name === model) ?? models.find(one => sameName(one.name ?? '', model))
   if (!node) {
@@ -1079,14 +1079,18 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const known = columnOf(node, column)
   const word = new RegExp(`(?<![\\w])${column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'i')
   const code = node.raw_code ?? node.raw_sql ?? ''
-  if (!known && !written && !word.test(code) && !/(?:^|[\s,])(?:\w+\.)?\*\s*(?:,|\bfrom\b|$)/im.test(code)) {
+  const listed = yamlText != null && new RegExp(`^\\s*-\\s+name:\\s*['"]?${column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]?\\s*(?:#.*)?$`, 'im').test(yamlText)
+  if (!known && !written && !listed && !word.test(code) && !/(?:^|[\s,])(?:\w+\.)?\*\s*(?:,|\bfrom\b|$)/im.test(code)) {
     const names = [...Object.values(node.columns ?? {}).map(one => one.name ?? ''), ...(yamlText ? describedColumns(yamlText).filter(one => sameName(one.model, ownName)).map(one => one.column) : [])].filter(Boolean)
     const near = closest(column, names)
     return `No column ${ownName}.${column}${near ? `; did you mean ${ownName}.${near}?` : ''}`
   }
   const column2 = written?.column ?? known?.name ?? column
   const raw = yamlText != null ? (written?.description ?? '') : collapse(known?.description ?? '')
-  if (!raw) return `${ownName}.${column2} has no description to copy.`
+  if (!raw) {
+    await dropGroup(ownName, column2, project.manifest)
+    return `${ownName}.${column2} has no description to copy.`
+  }
   const wanted = await resolveDescription($, project, manifest, raw)
   const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: node.unique_id ?? (await modelRef($, project, ownName)), column: column2, change_type: 'modify' }, { until: (await $.clock.now()) + 20_000, cliOnly: true }).catch(() => null)
   const label = `${ownName}.${column2}`
