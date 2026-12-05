@@ -631,7 +631,8 @@ async function loop($: EngineInterface, mine: number) {
         if (base.baseline !== null && base.touched.some(f => /\.ya?ml$/i.test(f) && !matched.has(real(f)))) for (const i of run.insights) edited.add(i.uniqueId)
         // A model dropped from a schema file that still documents others shows its new issues with no properties file: they are not found by that file either.
         if (base.baseline !== null && base.touched.some(f => /\.ya?ml$/i.test(f))) for (const i of run.insights) if (!i.properties && i.file) edited.add(i.uniqueId)
-        const baseline = base.baseline ?? run.insights.filter(i => !edited.has(i.uniqueId)).map(pairKey)
+        // A baseline that lands after the edits cannot tell an inconsistency between same-named columns of several models from one the edit made: the check names it on whichever model it lists first, so it is held as already there.
+        const baseline = base.baseline ?? run.insights.filter(i => !edited.has(i.uniqueId) || i.name.toLowerCase() === 'column_name_inconsistent_desc').map(pairKey)
         const issues = newIssues(run.insights, baseline, edited)
         return { ...base, baseline, issues, running: false, problem: null }
       })

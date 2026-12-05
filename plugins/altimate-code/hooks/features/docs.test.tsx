@@ -5,7 +5,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
-import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, modelPaths, sentGroups } from './docs'
+import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, modelPaths, plainText, sentGroups } from './docs'
 import { nothingToReport } from '../inert-features'
 import { playsClear, statusRowShows } from '../clear-state.testkit'
 
@@ -1207,4 +1207,74 @@ test('an older /propagate request still finding its project when a newer one fin
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await pane.find({ type: 'Button', text: /fct_orders\.customer_id/ })).toBeUndefined()
   await pane.unmount()
+})
+
+// ---------------------------------------------------------------------------------------------------
+// /propagate from either end of a column chain
+// ---------------------------------------------------------------------------------------------------
+
+const TABLE_DOC = 'Orders can be one of the following statuses:\n\n| status | description |\n|--------|-------------|\n| placed | Order is placed |'
+const NO_REACH = { column_reach: { models: [], untraced: [], exposures: [] } }
+const CHAIN = (up: string, down: string) => ({
+  'model.shop.stg_orders': node('stg_orders', { status: up }),
+  'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders'] } }),
+})
+const ORDERS_DOCS = { 'doc.shop.orders_status': { name: 'orders_status', package_name: 'shop', block_contents: TABLE_DOC } }
+const ASK = `description: '{{ doc("orders_status") }}'`
+
+test('a description is previewed as its first plain sentence, without table rows', () => {
+  expect(plainText(TABLE_DOC.replace(/\n/g, ' '))).toBe('Orders can be one of the following statuses…')
+  expect(plainText('| a | b | |---|---|')).toBe('a table…')
+  expect(plainText('The key of a customer.')).toBe('The key of a customer.')
+  expect(plainText('First sentence. | a | b |')).toBe('First sentence…')
+})
+
+test('/propagate at the end of a chain says where the column comes from, with a plain preview, when both descriptions are the same', async ($, on) => {
+  await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, manifest: CHAIN(TABLE_DOC, TABLE_DOC) })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('orders.status: "Orders can be one of the following statuses…"')
+  expect(out.text).not.toContain('|')
+  expect(out.text).toContain('orders.status is the end of its chain: it comes from stg_orders.status (same description). Nothing below it to copy to.')
+  expect(out.text).not.toContain('carries')
+})
+
+test('/propagate on a column nothing reads says no column below it uses it', async ($, on) => {
+  await start($, on, { reach: NO_REACH, manifest: { 'model.shop.orders': node('orders', { status: 'Paid.' }) } })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('No column below orders.status uses it.')
+})
+
+test('/propagate at the end of a chain with another upstream description offers the copy either way, and a button sends the one chosen', async ($, on) => {
+  const { clock, submitted } = await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, manifest: CHAIN('Status of the order.', TABLE_DOC) })
+  const out: any = await propagate($, 'orders.status')
+  await clock.settle()
+  expect(out.text).toContain('comes from stg_orders.status, which says "Status of the order."')
+  expect(out.text).toContain("[ Copy stg_orders.status's description to orders.status ]")
+  expect(out.text).toContain("[ Copy orders.status's description to stg_orders.status ]")
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: "Copy stg_orders.status's description to orders.status" })).toBeDefined()
+  expect(await pane.find({ type: 'Button', text: "Copy orders.status's description to stg_orders.status" })).toBeDefined()
+  await pane.press({ key: `docs-copy-${MANIFEST_PATH}|stg_orders.status>model.shop.orders.status` })
+  await clock.settle()
+  await pane.unmount()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('"orders.status"')
+  expect(submitted[0]).not.toContain('"stg_orders.status" (')
+  expect(submitted[0]).toContain('the person chose this copy')
+})
+
+test('/propagate at the end of a chain whose upstream has no description offers it upstream only', async ($, on) => {
+  await start($, on, { reach: NO_REACH, manifest: CHAIN('', 'Status of the order.') })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('comes from stg_orders.status, which has no description')
+  expect(out.text).toContain("[ Copy orders.status's description to stg_orders.status ]")
+  expect(out.text).not.toContain("Copy stg_orders.status's description to orders.status")
+})
+
+test('/propagate on an undescribed column offers what it comes from, here', async ($, on) => {
+  await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, manifest: CHAIN(TABLE_DOC, '') })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('orders.status has no description.')
+  expect(out.text).toContain('It comes from stg_orders.status, which says "Orders can be one of the following statuses…"')
+  expect(out.text).not.toContain('|')
 })
