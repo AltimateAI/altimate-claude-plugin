@@ -2712,11 +2712,11 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     const moveCol = (by: number) => setView({ col: by < 0 ? (atCol <= 1 ? lastCol : atCol - 1) : atCol >= lastCol ? 1 : atCol + 1 })
     const moveRow = (by: number) => setView({ row: by < 0 ? (pickedRow <= 0 ? rowCount - 1 : pickedRow - 1) : pickedRow >= rowCount - 1 ? 0 : pickedRow + 1 })
     const keys = wide ? (
-      <Box columnGap={2} flexWrap="wrap">
-        {!recording && <Button key="results-left" plain hotkey="h" label={atCol <= 1 ? 'last columns' : '← columns'} onPress={() => moveCol(-1)} />}
-        {!recording && <Button key="results-right" plain hotkey="l" label={atCol >= lastCol ? 'first columns' : 'columns →'} onPress={() => moveCol(1)} />}
-        {rowCount > 1 && <Button key="results-up" plain hotkey="k" label={pickedRow <= 0 ? 'last row' : '↑ rows'} onPress={() => moveRow(-1)} />}
-        {rowCount > 1 && <Button key="results-down" plain hotkey="j" label={pickedRow >= rowCount - 1 ? 'first row' : '↓ rows'} onPress={() => moveRow(1)} />}
+      <Box columnGap={1} flexWrap="wrap">
+        {!recording && <Button key="results-left" plain hotkey="h" label="← columns" onPress={() => moveCol(-1)} />}
+        {!recording && <Button key="results-right" plain hotkey="l" label="→ columns" onPress={() => moveCol(1)} />}
+        {rowCount > 1 && <Button key="results-up" plain hotkey="k" label="↑ row" onPress={() => moveRow(-1)} />}
+        {rowCount > 1 && <Button key="results-down" plain hotkey="j" label="↓ row" onPress={() => moveRow(1)} />}
         <Button key="results-record" plain hotkey="t" label={recording ? 'table view' : 'record view'} onPress={() => setView({ record: !view.record })} />
       </Box>
     ) : null

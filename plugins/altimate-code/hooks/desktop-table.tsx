@@ -1,3 +1,5 @@
+import { cells, cellFit } from './query-wide'
+
 type Ui = { Box: any; Text: any }
 
 /** A cell is plain text, or an element (a Button) with the text it stands for, which sets the column's width. */
@@ -7,7 +9,6 @@ const MAX_CELL = 40
 const BUTTON_CHROME = 4
 
 const textOf = (cell: Cell) => (typeof cell === 'string' ? cell : cell.text)
-const cut = (text: string, width: number) => (text.length > width ? `${text.slice(0, Math.max(0, width - 1))}…` : text)
 
 /**
  * A table for an app surface: each column a fixed-width cell, so rows line up in the app's proportional font, a
@@ -19,7 +20,7 @@ export function desktopTable(ui: Ui, table: { key: string; headers: string[]; ro
   const { key, headers, rows } = table
   const widths = headers.map((header, i) => {
     const cap = Array.isArray(table.max) ? (table.max[i] ?? MAX_CELL) : (table.max ?? MAX_CELL)
-    const room = Math.max(1, Math.min(cap, Math.max(header.length, ...rows.map(row => textOf(row[i] ?? '').length))))
+    const room = Math.max(1, Math.min(cap, Math.max(cells(header), ...rows.map(row => cells(textOf(row[i] ?? ''))))))
     // A button's chrome is wider than its label.
     return rows.some(row => typeof row[i] === 'object') ? room + BUTTON_CHROME : room
   })
@@ -40,7 +41,7 @@ export function desktopTable(ui: Ui, table: { key: string; headers: string[]; ro
             const cell = row[i] ?? ''
             return (
               <Box key={`${key}-r-${r}-${i}`} width={width} justifyContent={table.right?.[i] ? 'flex-end' : undefined}>
-                {typeof cell === 'string' ? <Text wrap="truncate-end">{cut(cell, width)}</Text> : cell.node}
+                {typeof cell === 'string' ? <Text wrap="truncate-end">{cellFit(cell, width)}</Text> : cell.node}
               </Box>
             )
           })}
