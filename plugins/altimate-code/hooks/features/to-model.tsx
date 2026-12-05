@@ -557,8 +557,8 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // A model written from the shell (a redirect, tee, cp, mv, sed -i) is a written model like a Write or an Edit.
   if (view.phase !== 'done') {
     const written = shellWrite(e.command, view.name, view.modelsDir)
-    // A command that failed wrote the model only when the file is there (a failed compile after a good write; not a failed cp).
-    if (written && (!result.isError || (await $.fs.exists(await fullPath($, written)).catch(() => false)))) {
+    // A command that failed wrote the model only when it also ran dbt (a failed compile after a good write) and the file is there; a failed cp wrote nothing.
+    if (written && (!result.isError || (/\bdbt\b/.test(e.command) && (await $.fs.exists(await fullPath($, written)).catch(() => false))))) {
       const file = written
       view = { ...view, file, phase: 'mapping', error: undefined }
       await update($, stateAtom, prev => (prev ? { ...prev, file, phase: 'mapping', error: undefined } : prev))
@@ -632,10 +632,18 @@ export function shellWrite(command: string, name: string, modelsDir?: string): s
   const file = `${name}.sql`
   const inside = (path: string) => !folder || `/${path}`.includes(`/${folder}/`)
   let cwd = ''
-  for (const part of splitCommand(command)) {
+  for (const part of splitCommand(withoutHeredocs(command))) {
     // A trailing comment is not an argument.
     const segment = part.replace(/(^|\s)#.*$/, '')
-    const tokens = (segment.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []).map(t => t.replace(/['"]/g, ''))
+    // An unquoted word with a redirection stuck to it (`cat>f`, `x 2>log`) is split at the operator.
+    const tokens = (segment.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []).flatMap(t =>
+      (t.match(/'[^']*'|"[^"]*"|[^'"]+/g) ?? [])
+        .map(p => (/^['"]/.test(p) ? p.slice(1, -1).replace(/\s/g, '\u0001') : p.replace(/(\d?>>?|&>>?)/g, ' $1 ')))
+        .join('')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(w => w.replace(/\u0001/g, ' ')),
+    )
     const head = tokens.find(t => !/^\w+=/.test(t) && t !== 'sudo') ?? ''
     if (head === 'cd' && tokens.length > 1) {
       const to = tokens[tokens.indexOf('cd') + 1]!
@@ -655,7 +663,7 @@ export function shellWrite(command: string, name: string, modelsDir?: string): s
     const copies = /^(cp|mv|install)$/.test(head)
     for (let i = 0; i < tokens.length; i++) {
       const redirect = /^\d?>>?\|?/.exec(tokens[i]!)
-      const path = tokens[i]!.replace(/^\d?>>?\|?/, '').replace(/^of=/, '').replace(/(?<=.)\d?>.*$/, '')
+      const path = tokens[i]!.replace(/^\d?>>?\|?/, '').replace(/^of=/, '')
       const after = /^\d?>>?\|?$/.test(tokens[i - 1] ?? '')
       // `cp /tmp/<name>.sql models/marts/`: the destination is a folder the file lands in.
       if (copies && i < last && (path === file || path.endsWith(`/${file}`)) && !tokens[last]!.endsWith('.sql')) {
@@ -666,6 +674,12 @@ export function shellWrite(command: string, name: string, modelsDir?: string): s
       const writes = !!redirect || after || tokens[i]!.startsWith('of=') || head === 'tee' || (copies && i === last) || (/^(sed|perl)$/.test(head) && tokens.some(t => /^-[A-Za-z]*i/.test(t)))
       if (writes && inside(at(path))) return at(path)
     }
+  }
+  // A python or node script fed through a heredoc: its body is the script, read whole, not as shell lines.
+  for (const doc of command.matchAll(/<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_][A-Za-z0-9_]*))[^\n]*\n([\s\S]*?)\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g)) {
+    const scripted = /python|node/.test(command.slice(0, doc.index)) ? scriptWrite(doc[4]!, name) : null
+    const placed = scripted && cwd && !isAbsolute(scripted) ? `${cwd.replace(/\/$/, '')}/${scripted}` : scripted
+    if (placed && inside(placed)) return placed
   }
   return null
 }
