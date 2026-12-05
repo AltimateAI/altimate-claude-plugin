@@ -1,7 +1,8 @@
-// For tests: what core's savings rules return, captured from core's compiled binding (`databricksSavings`)
-// called with the synthetic facts below. It has every finding kind Databricks has, a cluster with no
-// auto-termination setting and a warehouse with no size (core sends null for both), and what-if rows for one
-// warehouse id in two workspaces. Regenerate by passing the facts, as JSON, to the binding the CLI ships.
+// For tests: what core's savings rules return, captured from core's compiled binding (`databricksSavings` and
+// `snowflakeSavings`) called with the synthetic facts below. It has every finding kind each platform has,
+// Snowflake's Underutilized Cluster among them with no dollar estimate; a cluster with no auto-termination
+// setting and a warehouse with no size (core sends null for both); and what-if rows for one warehouse id in
+// two workspaces. Regenerate by passing the facts, as JSON, to the binding the CLI ships.
 
 /** The `DatabricksSavingsInput` core was given. */
 export const DATABRICKS_FACTS = {
@@ -148,6 +149,34 @@ export const DATABRICKS_FACTS = {
       "host_cluster_billed_hours": 60,
       "jobs_rate_per_dbu": null
     }
+  ],
+  "submit_runs": [
+    {
+      "orchestrator": "ADF",
+      "workspace_id": "1001",
+      "run_name": "pl_synth_orders",
+      "host_cluster_id": "cl-synth-shared",
+      "host_cluster_name": "synth_shared",
+      "submit_runs": 40,
+      "run_hours": 20,
+      "host_cluster_cost": 800,
+      "host_cluster_dbus": 1200,
+      "host_cluster_billed_hours": 200,
+      "jobs_rate_per_dbu": 0.15
+    },
+    {
+      "orchestrator": "API_SUBMIT",
+      "workspace_id": "1002",
+      "run_name": "nightly_synth_export",
+      "host_cluster_id": "cl-synth-shared2",
+      "host_cluster_name": "synth_shared2",
+      "submit_runs": 10,
+      "run_hours": 10,
+      "host_cluster_cost": 300,
+      "host_cluster_dbus": 400,
+      "host_cluster_billed_hours": 60,
+      "jobs_rate_per_dbu": null
+    }
   ]
 } as const
 
@@ -282,6 +311,32 @@ export const DATABRICKS_REPORT = {
       "workspace_id": "1001"
     },
     {
+      "check_id": "submit_run_on_all_purpose_compute",
+      "daily_max": 7.97,
+      "daily_min": 5.31,
+      "evidence": {
+        "all_purpose_rate_per_dbu": 0.6666666666666666,
+        "estimated_dbus": 120,
+        "host_cluster_id": "cl-synth-shared",
+        "host_cluster_name": "synth_shared",
+        "jobs_rate_estimated": false,
+        "jobs_rate_per_dbu": 0.15,
+        "kind": "submit_run_on_all_purpose",
+        "orchestrator": "ADF",
+        "run_hours": 20,
+        "submit_runs": 40,
+        "wasted_cost": 61.99999999999999
+      },
+      "monthly_max": 239.1,
+      "monthly_min": 159.29999999999998,
+      "resource_id": "ADF:pl_synth_orders",
+      "resource_name": "pl_synth_orders",
+      "resource_type": "workload",
+      "severity": "medium",
+      "title": "Repeated Submitted Runs on All-Purpose Compute",
+      "workspace_id": "1001"
+    },
+    {
       "check_id": "jobs_on_all_purpose_compute",
       "daily_max": 7.71,
       "daily_min": 5.14,
@@ -412,13 +467,39 @@ export const DATABRICKS_REPORT = {
       "severity": "high",
       "title": "Over-Sized Warehouse",
       "workspace_id": "1002"
+    },
+    {
+      "check_id": "submit_run_on_all_purpose_compute",
+      "daily_max": 2.57,
+      "daily_min": 1.71,
+      "evidence": {
+        "all_purpose_rate_per_dbu": 0.75,
+        "estimated_dbus": 66.66666666666667,
+        "host_cluster_id": "cl-synth-shared2",
+        "host_cluster_name": "synth_shared2",
+        "jobs_rate_estimated": true,
+        "jobs_rate_per_dbu": 0.44999999999999996,
+        "kind": "submit_run_on_all_purpose",
+        "orchestrator": "API_SUBMIT",
+        "run_hours": 10,
+        "submit_runs": 10,
+        "wasted_cost": 20.000000000000004
+      },
+      "monthly_max": 77.1,
+      "monthly_min": 51.3,
+      "resource_id": "API_SUBMIT:nightly_synth_export",
+      "resource_name": "nightly_synth_export",
+      "resource_type": "workload",
+      "severity": "medium",
+      "title": "Repeated Submitted Runs on All-Purpose Compute",
+      "workspace_id": "1002"
     }
   ],
   "lookback_days": 7,
   "total": {
-    "monthly_max": 14560.37142857143,
-    "monthly_min": 8417.665714285713,
-    "resources": 8
+    "monthly_max": 14876.571428571431,
+    "monthly_min": 8628.265714285712,
+    "resources": 10
   },
   "what_if": [
     {
@@ -554,4 +635,463 @@ export const DATABRICKS_REPORT = {
       "workspace_id": "1001"
     }
   ]
+} as const
+
+/** The `SnowflakeSavingsInput` core was given. */
+export const SNOWFLAKE_FACTS = {
+  "lookback_days": 7,
+  "price_per_credit": 3,
+  "warehouses": [
+    {
+      "warehouse_id": "sf-synth-idle",
+      "warehouse_name": "SYNTH_IDLE",
+      "warehouse_size": "Medium",
+      "warehouse_type": "STANDARD",
+      "min_cluster_count": 1,
+      "max_cluster_count": 1,
+      "query_count": 500,
+      "sub_five_second_queries": 480,
+      "sub_five_second_credits": 30,
+      "usage_days": [
+        {
+          "day": "2026-11-10",
+          "credits_used": 40,
+          "active_periods": 10,
+          "short_periods": 1
+        },
+        {
+          "day": "2026-11-11",
+          "credits_used": 40,
+          "active_periods": 10,
+          "short_periods": 1
+        },
+        {
+          "day": "2026-11-12",
+          "credits_used": 40,
+          "active_periods": 10,
+          "short_periods": 1
+        },
+        {
+          "day": "2026-11-13",
+          "credits_used": 40,
+          "active_periods": 10,
+          "short_periods": 1
+        },
+        {
+          "day": "2026-11-14",
+          "credits_used": 40,
+          "active_periods": 10,
+          "short_periods": 1
+        },
+        {
+          "day": "2026-11-15",
+          "credits_used": 40,
+          "active_periods": 10,
+          "short_periods": 1
+        },
+        {
+          "day": "2026-11-16",
+          "credits_used": 40,
+          "active_periods": 10,
+          "short_periods": 1
+        }
+      ],
+      "idle_days": [
+        {
+          "day": "2026-11-10",
+          "active_seconds": 33000,
+          "idle_seconds": 30000,
+          "credits_used": 40
+        },
+        {
+          "day": "2026-11-11",
+          "active_seconds": 33000,
+          "idle_seconds": 30000,
+          "credits_used": 40
+        },
+        {
+          "day": "2026-11-12",
+          "active_seconds": 33000,
+          "idle_seconds": 30000,
+          "credits_used": 40
+        },
+        {
+          "day": "2026-11-13",
+          "active_seconds": 33000,
+          "idle_seconds": 30000,
+          "credits_used": 40
+        },
+        {
+          "day": "2026-11-14",
+          "active_seconds": 33000,
+          "idle_seconds": 30000,
+          "credits_used": 40
+        },
+        {
+          "day": "2026-11-15",
+          "active_seconds": 33000,
+          "idle_seconds": 30000,
+          "credits_used": 40
+        },
+        {
+          "day": "2026-11-16",
+          "active_seconds": 33000,
+          "idle_seconds": 30000,
+          "credits_used": 40
+        }
+      ]
+    },
+    {
+      "warehouse_id": "sf-synth-multi",
+      "warehouse_name": "SYNTH_MULTI",
+      "warehouse_size": "Large",
+      "warehouse_type": "STANDARD",
+      "min_cluster_count": 1,
+      "max_cluster_count": 2,
+      "query_count": 4000,
+      "sub_five_second_queries": 100,
+      "sub_five_second_credits": 5,
+      "usage_days": [
+        {
+          "day": "2026-11-10",
+          "credits_used": 60,
+          "active_periods": 40,
+          "short_periods": 30
+        },
+        {
+          "day": "2026-11-11",
+          "credits_used": 60,
+          "active_periods": 40,
+          "short_periods": 30
+        },
+        {
+          "day": "2026-11-12",
+          "credits_used": 60,
+          "active_periods": 40,
+          "short_periods": 30
+        },
+        {
+          "day": "2026-11-13",
+          "credits_used": 60,
+          "active_periods": 40,
+          "short_periods": 30
+        },
+        {
+          "day": "2026-11-14",
+          "credits_used": 60,
+          "active_periods": 40,
+          "short_periods": 30
+        },
+        {
+          "day": "2026-11-15",
+          "credits_used": 60,
+          "active_periods": 40,
+          "short_periods": 30
+        },
+        {
+          "day": "2026-11-16",
+          "credits_used": 60,
+          "active_periods": 40,
+          "short_periods": 30
+        }
+      ],
+      "cluster_days": [
+        {
+          "day": "2026-11-10",
+          "clusters": [
+            {
+              "cluster_number": 1,
+              "idle_seconds": 100,
+              "busy_seconds": 30000
+            },
+            {
+              "cluster_number": 2,
+              "idle_seconds": 200,
+              "busy_seconds": 50
+            }
+          ]
+        },
+        {
+          "day": "2026-11-11",
+          "clusters": [
+            {
+              "cluster_number": 1,
+              "idle_seconds": 100,
+              "busy_seconds": 30000
+            },
+            {
+              "cluster_number": 2,
+              "idle_seconds": 200,
+              "busy_seconds": 50
+            }
+          ]
+        },
+        {
+          "day": "2026-11-12",
+          "clusters": [
+            {
+              "cluster_number": 1,
+              "idle_seconds": 100,
+              "busy_seconds": 30000
+            },
+            {
+              "cluster_number": 2,
+              "idle_seconds": 200,
+              "busy_seconds": 50
+            }
+          ]
+        },
+        {
+          "day": "2026-11-13",
+          "clusters": [
+            {
+              "cluster_number": 1,
+              "idle_seconds": 100,
+              "busy_seconds": 30000
+            },
+            {
+              "cluster_number": 2,
+              "idle_seconds": 200,
+              "busy_seconds": 50
+            }
+          ]
+        },
+        {
+          "day": "2026-11-14",
+          "clusters": [
+            {
+              "cluster_number": 1,
+              "idle_seconds": 100,
+              "busy_seconds": 30000
+            },
+            {
+              "cluster_number": 2,
+              "idle_seconds": 200,
+              "busy_seconds": 50
+            }
+          ]
+        },
+        {
+          "day": "2026-11-15",
+          "clusters": [
+            {
+              "cluster_number": 1,
+              "idle_seconds": 100,
+              "busy_seconds": 30000
+            },
+            {
+              "cluster_number": 2,
+              "idle_seconds": 200,
+              "busy_seconds": 50
+            }
+          ]
+        },
+        {
+          "day": "2026-11-16",
+          "clusters": [
+            {
+              "cluster_number": 1,
+              "idle_seconds": 100,
+              "busy_seconds": 30000
+            },
+            {
+              "cluster_number": 2,
+              "idle_seconds": 200,
+              "busy_seconds": 50
+            }
+          ]
+        }
+      ],
+      "restart_days": [
+        {
+          "day": "2026-11-10",
+          "gaps": [
+            {
+              "gap_seconds": 20,
+              "bounces": 40
+            }
+          ]
+        },
+        {
+          "day": "2026-11-11",
+          "gaps": [
+            {
+              "gap_seconds": 20,
+              "bounces": 40
+            }
+          ]
+        },
+        {
+          "day": "2026-11-12",
+          "gaps": [
+            {
+              "gap_seconds": 20,
+              "bounces": 40
+            }
+          ]
+        },
+        {
+          "day": "2026-11-13",
+          "gaps": [
+            {
+              "gap_seconds": 20,
+              "bounces": 40
+            }
+          ]
+        },
+        {
+          "day": "2026-11-14",
+          "gaps": [
+            {
+              "gap_seconds": 20,
+              "bounces": 40
+            }
+          ]
+        },
+        {
+          "day": "2026-11-15",
+          "gaps": [
+            {
+              "gap_seconds": 20,
+              "bounces": 40
+            }
+          ]
+        },
+        {
+          "day": "2026-11-16",
+          "gaps": [
+            {
+              "gap_seconds": 20,
+              "bounces": 40
+            }
+          ]
+        }
+      ]
+    }
+  ]
+} as const
+
+/** Core's `SnowflakeSavingsReport` for those facts. */
+export const SNOWFLAKE_REPORT = {
+  "findings": [
+    {
+      "check_id": "high_idle_time",
+      "daily_max": 109.09090909090911,
+      "daily_min": 76.36363636363637,
+      "evidence": {
+        "active_seconds": 231000,
+        "credits_used": 280,
+        "flagged_days": [
+          "2026-11-10",
+          "2026-11-11",
+          "2026-11-12",
+          "2026-11-13",
+          "2026-11-14",
+          "2026-11-15",
+          "2026-11-16"
+        ],
+        "idle_ratio": 0.9090909090909091,
+        "idle_seconds": 210000,
+        "kind": "high_idle_time",
+        "price_per_credit": 3,
+        "wasted_cost": 763.6363636363637
+      },
+      "monthly_max": 3272.7272727272734,
+      "monthly_min": 2290.909090909091,
+      "resource_id": "sf-synth-idle",
+      "resource_name": "SYNTH_IDLE",
+      "resource_type": "sql_warehouse",
+      "severity": "critical",
+      "title": "High Idle Time",
+      "workspace_id": null
+    },
+    {
+      "check_id": "frequent_restart_overcharge",
+      "daily_max": 16,
+      "daily_min": 10.67,
+      "evidence": {
+        "bounces": 280,
+        "credits_per_hour": 8,
+        "double_billed_seconds": 11200,
+        "flagged_days": [
+          "2026-11-10",
+          "2026-11-11",
+          "2026-11-12",
+          "2026-11-13",
+          "2026-11-14",
+          "2026-11-15",
+          "2026-11-16"
+        ],
+        "kind": "frequent_restart",
+        "price_per_credit": 3
+      },
+      "monthly_max": 480,
+      "monthly_min": 320.1,
+      "resource_id": "sf-synth-multi",
+      "resource_name": "SYNTH_MULTI",
+      "resource_type": "sql_warehouse",
+      "severity": "low",
+      "title": "Frequent Restart Overcharge",
+      "workspace_id": null
+    },
+    {
+      "check_id": "downsize_warehouse",
+      "daily_max": 6.428571428571429,
+      "daily_min": 3.857142857142857,
+      "evidence": {
+        "cost_basis": 90,
+        "current_size": "Medium",
+        "kind": "downsize_warehouse",
+        "price_per_credit": 3,
+        "query_count": 500,
+        "recommended_size": "Small",
+        "short_period_percent": null,
+        "sub_five_second_percent": 96
+      },
+      "monthly_max": 192.85714285714286,
+      "monthly_min": 115.71428571428572,
+      "resource_id": "sf-synth-idle",
+      "resource_name": "SYNTH_IDLE",
+      "resource_type": "sql_warehouse",
+      "severity": "medium",
+      "title": "Downsize Warehouse",
+      "workspace_id": null
+    },
+    {
+      "check_id": "underutilized_cluster",
+      "daily_max": 0,
+      "daily_min": 0,
+      "evidence": {
+        "flagged_days": [
+          "2026-11-10",
+          "2026-11-11",
+          "2026-11-12",
+          "2026-11-13",
+          "2026-11-14",
+          "2026-11-15",
+          "2026-11-16"
+        ],
+        "highest_idle_percent": 80,
+        "kind": "underutilized_cluster",
+        "max_cluster_count": 2,
+        "recommended_max_cluster_count": 1
+      },
+      "monthly_max": 0,
+      "monthly_min": 0,
+      "resource_id": "sf-synth-multi",
+      "resource_name": "SYNTH_MULTI",
+      "resource_type": "sql_warehouse",
+      "severity": "low",
+      "title": "Underutilized Cluster",
+      "workspace_id": null
+    }
+  ],
+  "lookback_days": 7,
+  "price_per_credit": 3,
+  "total": {
+    "monthly_max": 3752.7272727272734,
+    "monthly_min": 2611.009090909091,
+    "resources": 2
+  },
+  "what_if": []
 } as const
