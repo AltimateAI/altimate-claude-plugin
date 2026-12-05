@@ -1,0 +1,65 @@
+import { expect, test } from 'claude-code/testing'
+
+import { clampOffset, columnsLabel, drawRow, lastOffset, recordLines, scrollsByColumn, visibleColumns, wideWidths } from './query-wide'
+
+const wide = (n: number, value = 'v') => ({
+  columns: Array.from({ length: n }, (_, i) => `column_${i + 1}`),
+  rows: [Array.from({ length: n }, (_, i) => `${value}${i + 1}`), Array.from({ length: n }, (_, i) => `${value}${i + 1}b`)],
+})
+
+test('3 columns fit at 80 and 160, 12 six-wide columns fit only at 160; 50 fit at neither', () => {
+  const narrow = (n: number) => ({ columns: Array.from({ length: n }, (_, i) => `c${i}`), rows: [Array.from({ length: n }, () => 'x')] })
+  for (const room of [80, 160]) {
+    expect(scrollsByColumn(narrow(3), room)).toBe(false)
+    expect(scrollsByColumn(narrow(12), room)).toBe(room === 80)
+    expect(scrollsByColumn(wide(3), room)).toBe(false)
+    expect(scrollsByColumn(wide(50), room)).toBe(true)
+  }
+  expect(scrollsByColumn(wide(12), 80)).toBe(true)
+  expect(scrollsByColumn(wide(12), 160)).toBe(false)
+})
+
+test('a column is never narrower than 6 or wider than 24', () => {
+  const result = { columns: ['a', 'a_very_long_column_name_indeed_yes', 'mid_col'], rows: [['x', 'y'.repeat(80), 'z']] }
+  expect(wideWidths(result)).toEqual([6, 24, 7])
+})
+
+test('at 80 the first column stays and the rest start where the offset says, never past the end', () => {
+  const widths = wideWidths(wide(50))
+  expect(visibleColumns(widths, 80, 1)).toEqual([0, 1, 2, 3, 4, 5, 6])
+  expect(visibleColumns(widths, 80, 10)).toEqual([0, 10, 11, 12, 13, 14, 15])
+  expect(visibleColumns(widths, 80, 0)[1]).toBe(1)
+  const last = lastOffset(widths, 80)
+  expect(visibleColumns(widths, 80, 999).at(-1)).toBe(49)
+  expect(visibleColumns(widths, 80, last).at(-1)).toBe(49)
+  expect(clampOffset(999, widths, 80)).toBe(last)
+  expect(clampOffset(-5, widths, 80)).toBe(1)
+  expect(visibleColumns(widths, 80, last - 1).at(-1)).toBeLessThan(49)
+})
+
+test('at 160 more columns show, and a pane narrower than one column still shows the first and one more', () => {
+  const widths = wideWidths(wide(50))
+  expect(visibleColumns(widths, 160, 1).length).toBeGreaterThan(visibleColumns(widths, 80, 1).length)
+  expect(visibleColumns(widths, 5, 1)).toEqual([0, 1])
+})
+
+test('the header says which columns are shown', () => {
+  expect(columnsLabel([0, 1, 2, 3, 4, 5, 6, 7], 50)).toBe('columns 1–8 of 50')
+  expect(columnsLabel([0, 10, 11, 12], 50)).toBe('columns 1, 11–13 of 50')
+  expect(columnsLabel([0, 49], 50)).toBe('columns 1, 50 of 50')
+})
+
+test('a long value or header is cut with … and a row is as wide as its columns, never wrapped', () => {
+  const widths = [6, 8]
+  const line = drawRow(['id', 'x'.repeat(40)], widths, [0, 1])
+  expect(line).toBe(`id     │ ${'x'.repeat(7)}…`)
+  expect(line.includes('\n')).toBe(false)
+  expect(drawRow(['a_long_header', 'b'], [6, 6], [0, 1])).toBe('a_lon… │ b     ')
+})
+
+test('the record view is one `column · value` line per column, values cut to the width', () => {
+  const result = { columns: ['id', 'name', 'notes'], rows: [[1, 'ann', 'z'.repeat(100)], [2, 'bob', null]] }
+  expect(recordLines(result, 0, 40)).toEqual(['id    · 1', 'name  · ann', `notes · ${'z'.repeat(31)}…`])
+  expect(recordLines(result, 1, 40)[2]).toBe('notes · NULL')
+  expect(recordLines(wide(50), 0, 60)).toHaveLength(50)
+})
