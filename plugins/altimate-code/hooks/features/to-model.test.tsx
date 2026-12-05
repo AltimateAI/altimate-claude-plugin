@@ -911,3 +911,15 @@ test('a failed shell command counts as writing the model only when the file is t
   expect(await ui.find({ type: 'Text', text: '● Writing order_totals.sql…' })).toBeDefined()
   await ui.unmount()
 })
+
+test('a failed copy chained to a compile is not a write, even over a model that already exists', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, exists: [MODEL_FILE], bash: { stdout: 'cp: /tmp/missing.sql: No such file or directory', isError: true } })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Bash', command: 'cp /tmp/missing.sql models/marts/order_totals.sql && dbt compile -s order_totals' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: '● Writing order_totals.sql…' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Compile failed/ })).toBeUndefined()
+  await ui.unmount()
+})

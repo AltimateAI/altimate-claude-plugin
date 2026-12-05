@@ -554,11 +554,14 @@ export async function bashGate($: EngineInterface, e: BashCall): Promise<{ deny:
 export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCallResult): Promise<ContextLines> {
   let view = await read($, stateAtom)
   if (!view) return
+  const raw = (result as { result?: { stdout?: unknown; stderr?: unknown } }).result
+  const output = typeof raw?.stdout === 'string' ? `${raw.stdout}\n${typeof raw.stderr === 'string' ? raw.stderr : ''}` : String((result as { text?: unknown }).text ?? '')
   // A model written from the shell (a redirect, tee, cp, mv, sed -i) is a written model like a Write or an Edit.
   if (view.phase !== 'done') {
     const written = shellWrite(e.command, view.name, view.modelsDir)
-    // A command that failed wrote the model only when it also ran dbt (a failed compile after a good write) and the file is there; a failed cp wrote nothing.
-    if (written && (!result.isError || (/\bdbt\b/.test(e.command) && (await $.fs.exists(await fullPath($, written)).catch(() => false))))) {
+    // A command that failed wrote the model only when the output shows dbt ran (a failed compile after a good write) and the file is there; a failed cp wrote nothing.
+    const dbtRan = /Running with dbt=/.test(output) || dbtVerdict(output, parseDbtCommand(withoutHeredocs(e.command)).map(one => one.subcommand ?? '')).failed
+    if (written && (!result.isError || (dbtRan && (await $.fs.exists(await fullPath($, written)).catch(() => false))))) {
       const file = written
       view = { ...view, file, phase: 'mapping', error: undefined }
       await update($, stateAtom, prev => (prev ? { ...prev, file, phase: 'mapping', error: undefined } : prev))
@@ -573,8 +576,6 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // Only a command that asks for this model (or the whole project) says anything about it.
   const names = (one: (typeof runs)[number]) => one.select.some(sel => sel.split(/[\s,]+/).some(part => part.replace(/^\+\d*|\+\d*$/g, '').replace(/^.*[\\/]/, '').replace(/\.sql$/, '') === view.name))
   const asks = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one))
-  const raw = (result as { result?: { stdout?: unknown; stderr?: unknown } }).result
-  const output = typeof raw?.stdout === 'string' ? `${raw.stdout}\n${typeof raw.stderr === 'string' ? raw.stderr : ''}` : String((result as { text?: unknown }).text ?? '')
   const verdict = dbtVerdict(output, parseDbtCommand(command).map(one => one.subcommand ?? ''))
   const failed = verdict.failed || (!(verdict.mapped && verdict.passed) && !!result.isError)
   // A command that leaves models out can fail the model, but its success proves nothing about it.
