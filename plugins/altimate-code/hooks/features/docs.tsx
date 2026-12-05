@@ -420,13 +420,14 @@ const clip = (text: string, size = 80) => (text.length > size ? `${text.slice(0,
 export function plainText(text: string, size = 80): string {
   const flat = collapse(text)
   const bar = flat.indexOf('|')
-  if (bar < 0) return clip(flat, size)
-  const head = flat.slice(0, bar).replace(/[*_`#>]+/g, '').trim()
+  // Plain text is shown as written; a doc block's markdown (a table, emphasis, code, a heading) is read down to its first sentence.
+  if (bar < 0 && !/\*\*|__|`|(?:^|\s)#{1,6}\s/.test(flat)) return clip(flat, size)
+  const head = (bar >= 0 ? flat.slice(0, bar) : flat).replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim()
   const stop = /[.!?](?=\s|$)/.exec(head)
   const sentence = stop ? head.slice(0, stop.index + 1) : head
-  // The rows of a table follow: the preview says so.
   if (!sentence) return 'a table…'
-  return clip(`${sentence.replace(/[:;,.]$/, '')}…`, size)
+  const more = bar >= 0 || sentence.length < head.length
+  return clip(more ? `${sentence.replace(/[:;,.]$/, '')}…` : sentence, size)
 }
 const docNote = (docs: string[]) => (docs.length ? ` (doc ${docs.join(', ')})` : '')
 
@@ -1149,15 +1150,27 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       const groups = state.groups.filter(g => groupKey(g.manifest, g.model, g.column) !== key)
       return { ...state, groups, skipped: state.skipped.filter(k => groups.some(g => k.startsWith(groupPrefix(g)))) }
     }).then(() => showStatus($))
+  // An offer to copy between a column and the one it comes from is withdrawn when the descriptions no longer differ.
+  const dropChosen = (m: string, c: string) =>
+    update($, docsAtom, prev => {
+      if (!current()) return prev
+      const state = prev ?? empty()
+      const key = groupKey(project.manifest, m, c)
+      const groups = state.groups.filter(g => groupKey(g.manifest, g.model, g.column) !== key || !g.candidates.every(one => chosen.has(candidateKey(g, one))))
+      return { ...state, groups, skipped: state.skipped.filter(k => groups.some(g => k.startsWith(groupPrefix(g)))) }
+    })
   // Copies between a column and the column it comes from: each is chosen with its own button, never ticked on its own.
   const offerChain = async (pairs: { source: { model: string; column: string; raw: string; file: string }; target: { model: string; column: string; id?: string } }[]) => {
     const made: DocsGroup[] = []
     for (const { source, target } of pairs) {
       const said = await resolveDescription($, project, manifest, source.raw)
       shownText.set(`${project.manifest}|${source.raw}`, clip(plainText(said.text, MAX_SHOWN) + docNote(said.docs), MAX_SHOWN))
-      const group: DocsGroup = { model: source.model, column: source.column, description: source.raw, manifest: project.manifest, file: source.file, candidates: [{ model: target.model, ...(target.id && { id: target.id }), column: target.column, lens: UNSURE }] }
-      chosen.set(candidateKey(group, group.candidates[0]!), `Copy ${source.model}.${source.column}'s description to ${target.model}.${target.column}`)
-      made.push(group)
+      const one: DocsCandidate = { model: target.model, ...(target.id && { id: target.id }), column: target.column, lens: UNSURE }
+      // Copies from one column to several are one offer: a group is told by its source.
+      const group = made.find(g => g.model === source.model && g.column === source.column) ?? { model: source.model, column: source.column, description: source.raw, manifest: project.manifest, file: source.file, candidates: [] as DocsCandidate[] }
+      if (!made.includes(group)) made.push(group)
+      group.candidates.push(one)
+      chosen.set(candidateKey(group, one), `Copy ${source.model}.${source.column}'s description to ${target.model}.${target.column}`)
     }
     if (!current()) return
     await update($, docsAtom, prev => {
@@ -1203,7 +1216,9 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const raw = yamlText != null ? (written?.description ?? '') : collapse(known?.description ?? '')
   if (!raw) {
     if (!current()) return `${ownName}.${column2}: a newer /propagate request replaced this one.`
-    const above = (await upstreamOf($, project, manifest, node, column2)).filter(one => one.raw)
+    const parents = await upstreamOf($, project, manifest, node, column2)
+    const above = parents.filter(one => one.raw)
+    for (const one of parents) if (!one.raw) await dropChosen(one.model, one.column)
     if (above.length && current()) {
       const lines: string[] = [`${ownName}.${column2} has no description.`]
       for (const one of above) {
@@ -1245,6 +1260,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     const above = await upstreamOf($, project, manifest, node, column2)
     if (above.length) {
       // The end of a chain: what it has is compared with what it comes from, and a copy either way is a button in the pane.
+      for (const one of above) await dropChosen(one.model, one.column)
       const lines: string[] = []
       const pairs: Parameters<typeof offerChain>[0] = []
       const here = { model: ownName, column: column2, id: node.unique_id }

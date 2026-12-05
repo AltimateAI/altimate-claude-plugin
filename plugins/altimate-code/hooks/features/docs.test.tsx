@@ -1278,3 +1278,36 @@ test('/propagate on an undescribed column offers what it comes from, here', asyn
   expect(out.text).toContain('It comes from stg_orders.status, which says "Orders can be one of the following statuses…"')
   expect(out.text).not.toContain('|')
 })
+
+test('a markdown description without a table is read down to its first sentence too', () => {
+  expect(plainText('**Order status.** More detail follows.')).toBe('Order status…')
+  expect(plainText('Plain text. With two sentences.')).toBe('Plain text. With two sentences.')
+})
+
+test('/propagate at the end of a chain with two parents offers each as one copy of this column, and the descriptions agreeing withdraws it', async ($, on) => {
+  const two = (up: string) => ({
+    'model.shop.stg_orders': node('stg_orders', { status: up }),
+    'model.shop.stg_payments': node('stg_payments', { status: up }),
+    'model.shop.orders': node('orders', { status: 'Paid.' }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] } }),
+  })
+  const { clock } = await start($, on, { reach: NO_REACH, manifest: two('Other.') })
+  const out: any = await propagate($, 'orders.status')
+  await clock.settle()
+  expect(out.text).toContain("[ Copy orders.status's description to stg_orders.status ]")
+  expect(out.text).toContain("[ Copy orders.status's description to stg_payments.status ]")
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: "Copy orders.status's description to stg_payments.status" })).toBeDefined()
+  await pane.unmount()
+})
+
+test('an offer to copy from the parent is withdrawn when the descriptions then agree', async ($, on) => {
+  let up = 'Other.'
+  await start($, on, { reach: NO_REACH, manifest: new Proxy({}, { get: (_t, k) => (CHAIN(up, 'Paid.') as any)[k], ownKeys: () => Object.keys(CHAIN(up, '')), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (CHAIN(up, 'Paid.') as any)[k] }) }) as any })
+  await propagate($, 'orders.status')
+  up = 'Paid.'
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('(same description)')
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: /Copy stg_orders.status's description/ })).toBeUndefined()
+  await pane.unmount()
+})
