@@ -26,12 +26,18 @@ const JOB_CHECK = 'Job Running on All-Purpose Compute'
  * Databricks only: a Snowflake entry can cover several checks, or be about warehouses.
  */
 export function skippedChecks(view: Pick<SavingsView, 'skipped'>): number {
-  const names = view.skipped.map(one => one.replace(/ \(.*$/s, '')).map(name => (name === PART_OF_JOB_CHECK ? JOB_CHECK : name))
+  const names = skippedNames(view).map(name => (name === PART_OF_JOB_CHECK ? JOB_CHECK : name))
   return Math.min(LOCAL_CHECK_COUNT, new Set(names).size)
 }
 
-/** No local check ran, so nothing was checked: a verdict must not read as "nothing found". */
-export const nothingRan = (view: Pick<SavingsView, 'platform' | 'skipped'>) => view.platform === 'databricks' && skippedChecks(view) >= LOCAL_CHECK_COUNT
+const skippedNames = (view: Pick<SavingsView, 'skipped'>) => view.skipped.map(one => one.replace(/ \(.*$/s, ''))
+
+/**
+ * No local check ran, so nothing was checked: a verdict must not read as "nothing found". Each check's own query
+ * must have been skipped: a job check that lost only its submitted runs still read the jobs.
+ */
+export const nothingRan = (view: Pick<SavingsView, 'platform' | 'skipped'>) =>
+  view.platform === 'databricks' && new Set(skippedNames(view).filter(name => name !== PART_OF_JOB_CHECK)).size >= LOCAL_CHECK_COUNT
 
 type Facts = { warehouses: number; billedNothing: number | null; clusters: number | null; jobs: number | null; queries: number | null; queriesOn: string | null; days: number }
 type Check = { id: string; name: string; reads: (facts: Facts) => string }

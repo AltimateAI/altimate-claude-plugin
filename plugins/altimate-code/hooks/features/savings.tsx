@@ -892,7 +892,10 @@ function nothingFound(view: SavingsView): string {
   if (view.skipped.length === 0) return `No savings found by these ${LOCAL_CHECK_COUNT} checks.`
   if (nothingRan(view)) return `None of the ${LOCAL_CHECK_COUNT} checks could run, so nothing was checked.`
   // A Snowflake entry can cover several checks, or be about warehouses, so only Databricks counts them.
-  return view.platform === 'databricks' ? `No savings found by the ${LOCAL_CHECK_COUNT - skippedChecks(view)} of ${LOCAL_CHECK_COUNT} checks that ran.` : 'No savings found by the checks that ran.'
+  if (view.platform !== 'databricks') return 'No savings found by the checks that ran.'
+  const ran = LOCAL_CHECK_COUNT - skippedChecks(view)
+  // Every check is short, yet something was checked: the job check read its jobs without the submitted runs.
+  return ran > 0 ? `No savings found by the ${ran} of ${LOCAL_CHECK_COUNT} checks that ran.` : 'No savings found by the part of the job check that ran.'
 }
 
 function summary(view: SavingsView): string {

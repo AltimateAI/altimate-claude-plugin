@@ -3195,6 +3195,20 @@ test('when only the submitted runs were skipped, the job check is not counted as
   await ui.unmount()
 })
 
+test('when the job check lost only its submitted runs and the rest were skipped, something was still checked', async ($, on) => {
+  const answer = JSON.parse(JSON.stringify(ANSWER))
+  answer.metadata.skipped = ['Migrate Classic/Pro to Serverless', 'Over-Sized Warehouse', 'Idle Cluster Detection', 'Repeated Submitted Runs on All-Purpose Compute'].map(check => ({ check, reason: 'INSUFFICIENT_PERMISSIONS' }))
+  answer.metadata.report = { lookback_days: 7, findings: [], total: { monthly_min: 0, monthly_max: 0, resources: 0 }, what_if: [] }
+  const { clock, toasts } = await start($, on, { answer })
+  await savings($)
+  await clock.settle()
+  expect(toasts.at(-1)).toMatch(/: no savings found on .*; 4 of the 4 checks could not run\.$/)
+  const ui = await mountFull($)
+  expect(await ui.find({ type: 'Text', text: /^No savings found by the part of the job check that ran\.$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /could run, so nothing was checked/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('a check listed for two reasons counts once in the verdict', () => {
   expect(skippedChecks({ skipped: ['Idle Cluster Detection (refused)', 'Idle Cluster Detection (time limit)'] })).toBe(1)
 })
