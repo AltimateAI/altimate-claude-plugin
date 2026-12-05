@@ -17,7 +17,7 @@ import { INSTALL, MISSING_BINARY, compareVersions, isPreviewBuild, later, runAlt
 import type { DbtInvocation } from '../dbt-command'
 import { openReport } from '../open-report'
 import { changedSettings, comparable, configLabel, configOf, covers, fillUnknown, learns, loadConfig } from '../savings-config'
-import { checksNotRun, HOSTED_CHECK_COUNT, LOCAL_CHECK_COUNT, nothingRan, skippedChecks } from '../savings-checks'
+import { checksNotRun, HOSTED_CHECK_COUNT, jobCheckRanInPart, LOCAL_CHECK_COUNT, nothingRan, skippedChecks } from '../savings-checks'
 import { FIX_PREFIX, fixChanged, fixConfig, fixKey, fixProgress, isFixRecord, readsAllKnown, sameWorkspace, severalWorkspaces, type FixRecord } from '../savings-fixes'
 import { amount, cleanText, cleanTree, combinedTotal, compared, count, DAY_MS, distinctFindingCount, dollars, findingKey, findingsTotal, known, limitedText, OBSERVED_NOTE, oneLine, PLATFORM_NAME, PLATFORMS, range, resourceKey, size, windowDays } from '../savings-format'
 import { savingsReportHtml } from '../savings-report'
@@ -903,7 +903,8 @@ function summary(view: SavingsView): string {
   if (view.total.resources === 0) {
     if (view.findings.length > 0) return `${name} savings check: ${findingCount(view.findings.length)}.`
     if (nothingRan(view)) return `${name} savings check: none of the ${LOCAL_CHECK_COUNT} checks could run, so nothing was checked.`
-    const notRun = view.skipped.length ? (view.platform === 'databricks' ? `; ${skippedChecks(view)} of the ${LOCAL_CHECK_COUNT} checks could not run` : '; some checks could not run') : ''
+    const inFull = jobCheckRanInPart(view) ? ' in full' : ''
+    const notRun = view.skipped.length ? (view.platform === 'databricks' ? `; ${skippedChecks(view)} of the ${LOCAL_CHECK_COUNT} checks could not run${inFull}` : '; some checks could not run') : ''
     return `${name} savings check: no savings found on ${checkedText(view)}${notRun}.`
   }
   return `${name} savings check: ${range(view.total.min, view.total.max)} a month on ${view.total.resources} resource${view.total.resources === 1 ? '' : 's'}.`

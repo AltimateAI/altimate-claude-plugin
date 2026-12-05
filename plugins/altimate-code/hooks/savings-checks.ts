@@ -32,6 +32,12 @@ export function skippedChecks(view: Pick<SavingsView, 'skipped'>): number {
 
 const skippedNames = (view: Pick<SavingsView, 'skipped'>) => view.skipped.map(one => one.replace(/ \(.*$/s, ''))
 
+/** The job check read its jobs but not the submitted runs: it ran, but not in full. */
+export function jobCheckRanInPart(view: Pick<SavingsView, 'skipped'>): boolean {
+  const names = skippedNames(view)
+  return names.includes(PART_OF_JOB_CHECK) && !names.includes(JOB_CHECK)
+}
+
 /**
  * No local check ran, so nothing was checked: a verdict must not read as "nothing found". Each check's own query
  * must have been skipped: a job check that lost only its submitted runs still read the jobs.
