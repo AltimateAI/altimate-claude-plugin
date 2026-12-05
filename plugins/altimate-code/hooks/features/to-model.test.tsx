@@ -853,6 +853,10 @@ test('shellWrite: what counts as writing models/**/<name>.sql from the shell, an
   expect(w('cd models && cat > marts/order_totals.sql')).toBe('models/marts/order_totals.sql')
   expect(w("python3 -c \"open('models/marts/order_totals.sql', 'w').write('select 1')\"")).toBe('models/marts/order_totals.sql')
   expect(w("python3 -c \"from pathlib import Path; Path('models/marts/order_totals.sql').write_text('select 1')\"")).toBe('models/marts/order_totals.sql')
+  expect(w("sed -i 's/foo/bar/g; s/baz/qux/g' models/marts/order_totals.sql")).toBe('models/marts/order_totals.sql')
+  expect(w('cp /tmp/draft.sql models/marts/order_totals.sql 2>/tmp/cp.log')).toBe('models/marts/order_totals.sql')
+  expect(w('cp /tmp/draft.sql models/marts/order_totals.sql 2>&1 >/dev/null')).toBe('models/marts/order_totals.sql')
+  expect(w("cd models/marts && python3 -c \"open('order_totals.sql', 'w').write('x')\"")).toBe('models/marts/order_totals.sql')
   // Reads, other files, other folders and look-alike names are not writes.
   expect(w("python3 -c \"print(open('models/marts/order_totals.sql').read())\"")).toBeNull()
   expect(w("python3 -c \"open('models/marts/not_order_totals.sql', 'w').write('x')\"")).toBeNull()
@@ -863,7 +867,7 @@ test('shellWrite: what counts as writing models/**/<name>.sql from the shell, an
 })
 
 test('a shell write followed by a compile that fails in the same command shows Compile failed, not Writing', async ($, on) => {
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: FAILED, isError: true } })
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [MODEL_FILE], bash: { stdout: FAILED, isError: true } })
   await run($, 'order_totals q.sql')
   await clock.settle()
   await $.tool.call({ tool: 'Bash', command: `cat > models/marts/order_totals.sql <<'EOF'\n${MODEL_TEXT}EOF\ndbt compile -s order_totals` })
@@ -884,5 +888,16 @@ test('column names: a quoted alias with spaces keeps them, a "--" inside a strin
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^ {2}Order ID, marker \+2$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a failed shell command counts as writing the model only when the file is there', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, bash: { stdout: 'cp: /tmp/missing.sql: No such file or directory', isError: true } })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Bash', command: 'cp /tmp/missing.sql models/marts/order_totals.sql' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: '● Writing order_totals.sql…' })).toBeDefined()
   await ui.unmount()
 })

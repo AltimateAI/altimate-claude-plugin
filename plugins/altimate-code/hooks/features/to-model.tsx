@@ -557,7 +557,8 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // A model written from the shell (a redirect, tee, cp, mv, sed -i) is a written model like a Write or an Edit.
   if (view.phase !== 'done') {
     const written = shellWrite(e.command, view.name, view.modelsDir)
-    if (written) {
+    // A command that failed wrote the model only when the file is there (a failed compile after a good write; not a failed cp).
+    if (written && (!result.isError || (await $.fs.exists(await fullPath($, written)).catch(() => false)))) {
       const file = written
       view = { ...view, file, phase: 'mapping', error: undefined }
       await update($, stateAtom, prev => (prev ? { ...prev, file, phase: 'mapping', error: undefined } : prev))
@@ -593,6 +594,26 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   await update($, stateAtom, prev => (prev ? { ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]] }, sourceKept: kept } : prev))
 }
 
+/** The parts of a command between `&&`, `||`, `;`, `|` and newlines that are not inside quotes. */
+function splitCommand(command: string): string[] {
+  const parts: string[] = []
+  let quote = ''
+  let from = 0
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!
+    if (quote) {
+      if (ch === quote) quote = ''
+    } else if (ch === "'" || ch === '"') quote = ch
+    else if (/[;|\n]/.test(ch) || (ch === '&' && command[i + 1] === '&')) {
+      parts.push(command.slice(from, i))
+      if (ch === '&' || (ch === '|' && command[i + 1] === '|')) i++
+      from = i + 1
+    }
+  }
+  parts.push(command.slice(from))
+  return parts
+}
+
 /** A command without the bodies of its heredocs (`cat > f <<'EOF' ... EOF`): the dbt command after one is still read. */
 function withoutHeredocs(command: string): string {
   return command.replace(/<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_][A-Za-z0-9_]*))([^\n]*)\n[\s\S]*?\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g, '$4')
@@ -604,7 +625,7 @@ export function shellWrite(command: string, name: string, modelsDir?: string): s
   const file = `${name}.sql`
   const inside = (path: string) => !folder || `/${path}`.includes(`/${folder}/`)
   let cwd = ''
-  for (const part of command.split(/&&|\|\||[;|\n]/)) {
+  for (const part of splitCommand(command)) {
     // A trailing comment is not an argument.
     const segment = part.replace(/(^|\s)#.*$/, '')
     const tokens = (segment.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []).map(t => t.replace(/['"]/g, ''))
@@ -615,8 +636,10 @@ export function shellWrite(command: string, name: string, modelsDir?: string): s
       continue
     }
     const at = (path: string) => (cwd && !isAbsolute(path) ? `${cwd.replace(/\/$/, '')}/${path}` : path)
+    // A redirection (`2>log`, `>/dev/null`, `2>&1`) is not an argument of cp or mv.
+    const redirected = tokens.map((t, i) => /^(\d?>>?|&>>?)/.test(t) || /^(\d?>>?|&>>?)$/.test(tokens[i - 1] ?? ''))
     let last = -1
-    tokens.forEach((t, i) => void (!t.startsWith('-') && (last = i)))
+    tokens.forEach((t, i) => void (!t.startsWith('-') && !redirected[i] && (last = i)))
     const copies = /^(cp|mv|install)$/.test(head)
     for (let i = 0; i < tokens.length; i++) {
       const redirect = /^\d?>>?\|?/.exec(tokens[i]!)
@@ -636,7 +659,9 @@ export function shellWrite(command: string, name: string, modelsDir?: string): s
   const quoted = `['"]((?:[^'"\\s]*[\\\\/])?${name}\\.sql)['"]`
   const script = new RegExp(`\\bopen\\(\\s*${quoted}\\s*,\\s*['"][wax]|\\b(?:write_text|writeFile(?:Sync)?)\\(\\s*${quoted}|${quoted}\\s*\\)\\s*\\.write_text\\(`).exec(command)
   const named = script?.[1] ?? script?.[2] ?? script?.[3]
-  return named && inside(named) ? named : null
+  if (!named) return null
+  const placed = cwd && !isAbsolute(named) ? `${cwd.replace(/\/$/, '')}/${named}` : named
+  return inside(placed) ? placed : null
 }
 
 /** Whether a failing line of dbt's output (an ERROR, a FAIL, an "Error in model") names the model; a progress line that only mentions it does not. */
