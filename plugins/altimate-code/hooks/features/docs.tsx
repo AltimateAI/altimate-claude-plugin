@@ -1098,6 +1098,15 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
   )
 }
 
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** Whether a model's schema file lists the column, or its SQL names it, described or not. */
+function mentionsColumn(node: RawNode, yamlText: string | null, column: string): boolean {
+  const name = escapeRe(column)
+  if (yamlText != null && new RegExp(`^\\s*-\\s+name:\\s*['"]?${name}['"]?\\s*(?:#.*)?$`, 'im').test(yamlText)) return true
+  return new RegExp(`(?<![\\w])${name}(?![\\w])`, 'i').test(node.raw_code ?? node.raw_sql ?? '')
+}
+
 type Upstream = { node: RawNode; model: string; column: string; raw: string; file: string; candidate: DocsCandidate }
 
 /** The columns this one comes from: the same-named column of each model it reads, with the description each has now (the schema file beats the older manifest). */
@@ -1119,7 +1128,7 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
       }
     }
     const known = columnOf(parent, column)
-    if (!known && !written) continue
+    if (!known && !written && !mentionsColumn(parent, text != null ? String(text) : null, column)) continue
     const raw = written ? written.description : text != null ? '' : collapse(known?.description ?? '')
     const name = written?.column ?? known?.name ?? column
     out.push({ node: parent, model: parent.name, column: name, raw, file: tidy(file ?? `${project.root}/${parent.original_file_path ?? ''}`), candidate: { model: parent.name, id: parent.unique_id ?? id, column: name, lens: UNSURE } })
@@ -1170,7 +1179,9 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       if (!current()) return prev
       const state = prev ?? empty()
       const key = groupKey(manifestPath, m, c)
-      const groups = state.groups.filter(g => groupKey(g.manifest, g.model, g.column) !== key)
+      // Nothing left to copy for this column: its own offer goes, and so does any chosen copy to or from it.
+      const names = (g: DocsGroup) => g.manifest === manifestPath && g.candidates.every(one => chosen.has(candidateKey(g, one))) && (g.candidates.some(one => sameName(one.model, m) && sameName(one.column, c)))
+      const groups = state.groups.filter(g => groupKey(g.manifest, g.model, g.column) !== key && !names(g))
       return { ...state, groups, skipped: state.skipped.filter(k => groups.some(g => k.startsWith(groupPrefix(g)))) }
     }).then(() => showStatus($))
   // An offer to copy between a column and the one it comes from is withdrawn when the descriptions no longer differ.
@@ -1227,10 +1238,8 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     }
   }
   const known = columnOf(node, column)
-  const word = new RegExp(`(?<![\\w])${column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'i')
   const code = node.raw_code ?? node.raw_sql ?? ''
-  const listed = yamlText != null && new RegExp(`^\\s*-\\s+name:\\s*['"]?${column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]?\\s*(?:#.*)?$`, 'im').test(yamlText)
-  if (!known && !written && !listed && !word.test(code) && !/(?:^|[\s,])(?:\w+\.)?\*\s*(?:,|\bfrom\b|$)/im.test(code)) {
+  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\.)?\*\s*(?:,|\bfrom\b|$)/im.test(code)) {
     const names = [...Object.values(node.columns ?? {}).map(one => one.name ?? ''), ...(yamlText ? describedColumns(yamlText).filter(one => sameName(one.model, ownName)).map(one => one.column) : [])].filter(Boolean)
     const near = closest(column, names)
     return `No column ${ownName}.${column}${near ? `; did you mean ${ownName}.${near}?` : ''}`

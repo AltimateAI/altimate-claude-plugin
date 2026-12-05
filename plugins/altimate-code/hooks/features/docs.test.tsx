@@ -1344,3 +1344,53 @@ test('pressing one parent\'s copy leaves the offer to the other parent, and an u
   expect(await pane.find({ type: 'Button', text: "Copy stg_payments.status's description to orders.status" })).toBeDefined()
   await pane.unmount()
 })
+
+const TWO_PARENTS = (up: () => string, down: string) => {
+  const nodes = () => ({
+    'model.shop.stg_orders': node('stg_orders', { status: up() }),
+    'model.shop.stg_payments': node('stg_payments', { status: 'Another.' }),
+    'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] } }),
+  })
+  return new Proxy({}, { get: (_t, k) => (nodes() as any)[k], ownKeys: () => Object.keys(nodes()), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (nodes() as any)[k] }) }) as any
+}
+
+test('/propagate on the parent with agreeing descriptions drops the copy offered from the child to it', async ($, on) => {
+  let up = 'Other.'
+  const { clock } = await start($, on, { reach: NO_REACH, manifest: new Proxy({}, { get: (_t, k) => (CHAIN(up, 'Paid.') as any)[k], ownKeys: () => Object.keys(CHAIN(up, '')), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (CHAIN(up, 'Paid.') as any)[k] }) }) as any })
+  await propagate($, 'orders.status')
+  await clock.settle()
+  up = 'Paid.'
+  await propagate($, 'stg_orders.status')
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: /Copy .*stg_orders.status/ })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('an upstream column with no description, found only in the model SQL, is offered a copy', async ($, on) => {
+  const manifest = {
+    'model.shop.stg_orders': node('stg_orders', {}, { raw_code: 'select id, status from raw_orders' }),
+    'model.shop.orders': node('orders', { status: 'Paid.' }, { depends_on: { nodes: ['model.shop.stg_orders'] } }),
+  }
+  await start($, on, { reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain("[ Copy orders.status's description to stg_orders.status ]")
+})
+
+test('Apply keeps the unticked copies of a group the person chooses between', async ($, on) => {
+  const { clock, submitted } = await start($, on, { reach: NO_REACH, manifest: TWO_PARENTS(() => 'Other.', 'Paid.') })
+  await propagate($, 'orders.status')
+  await clock.settle()
+  let pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: `docs-pick-${MANIFEST_PATH}|orders.status>model.shop.stg_orders.status` })
+  await clock.settle()
+  await pane.press({ key: 'docs-apply' })
+  await clock.settle()
+  await pane.unmount()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('"stg_orders.status"')
+  expect(submitted[0]).not.toContain('"stg_payments.status"')
+  pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: "Copy orders.status's description to stg_payments.status" })).toBeDefined()
+  await pane.unmount()
+})
