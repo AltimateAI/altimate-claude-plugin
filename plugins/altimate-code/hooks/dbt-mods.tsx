@@ -2575,7 +2575,9 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
                   return (
                     <Box key="results-record" flexDirection="column">
                       <Box>
-                        <Button key="results-record-back" variant="secondary" label="Back to table" onPress={() => setView({ record: false })} />
+                        <Button key="results-record-back" variant="secondary" hotkey="t" label="Back to table" onPress={() => setView({ record: false })} />
+                        {rows > 1 && <Button key="results-record-prev" plain hotkey="k" label="↑ row" onPress={() => setView({ row: row <= 0 ? rows - 1 : row - 1 })} />}
+                        {rows > 1 && <Button key="results-record-next" plain hotkey="j" label="↓ row" onPress={() => setView({ row: row >= rows - 1 ? 0 : row + 1 })} />}
                         <Text dimColor>{`  row ${row + 1} of ${rows}`}</Text>
                       </Box>
                       <Box mono overflowX="scroll" flexDirection="column">
