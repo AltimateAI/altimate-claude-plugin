@@ -396,16 +396,19 @@ export function register(on: On, context: FeatureContext) {
 
 const clipLine = (text: string, max: number) => (text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text)
 
-/** `a, b, c` cut at `room` characters with "+N" for the names left out. */
+/** `a, b, c` cut at `room` characters with "+N" for the names left out; the first name is cut too when it alone is too long. */
 function listWithMore(names: string[], room: number): string {
+  const more = (n: number) => (n > 0 ? ` +${n}` : '')
   let out = ''
   for (let i = 0; i < names.length; i++) {
     const next = out ? `${out}, ${names[i]}` : names[i]!
-    const rest = names.length - i - 1
-    if (next.length + (rest ? ` +${rest}`.length : 0) > room && i > 0) return `${out} +${names.length - i}`
+    if (next.length + more(names.length - i - 1).length > room) {
+      if (i === 0) return `${clipLine(names[0]!, Math.max(1, room - more(names.length - 1).length))}${more(names.length - 1)}`
+      return `${out}${more(names.length - i)}`
+    }
     out = next
   }
-  return clipLine(out, Math.max(1, room))
+  return out
 }
 
 /** Which ref() or source() a mapped table became, by name. */
@@ -434,10 +437,34 @@ function alignedRows(rows: string[][], width: number): string[] {
   return rows.map(row => clipLine(`${row[0]!.padEnd(widths[0]!)}  ${clipLine(row[1]!, widths[1]!).padEnd(widths[1]!)} → ${clipLine(row[2]!, widths[2]!).padEnd(widths[2]!)}  ${row[3]}`, width))
 }
 
+/** SQL without its comments; a `--` or `/*` inside a quoted string is text. */
+function stripComments(sql: string): string {
+  let out = ''
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i]!
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const end = sql.indexOf(ch, i + 1)
+      const stop = end < 0 ? sql.length : end + 1
+      out += sql.slice(i, stop)
+      i = stop - 1
+    } else if (sql.startsWith('--', i)) {
+      while (i < sql.length && sql[i] !== '\n') i++
+      out += ' '
+    } else if (sql.startsWith('/*', i)) {
+      const end = sql.indexOf('*/', i + 2)
+      i = end < 0 ? sql.length : end + 1
+      out += ' '
+    } else out += ch
+  }
+  return out
+}
+
 /** The output column names of a model's one select; null when they cannot be told (a CTE, a star, a set operation). */
 function columnNames(sql: string): string[] | null {
-  if (outputColumnCount(sql) === null) return null
-  const text = sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, ' ')
+  const text = stripComments(sql)
+  // One plain select: a CTE, a subquery, a set operation or a star leaves the names unknown.
+  const bare = text.replace(/'[^']*'/g, "''")
+  if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(bare) || /(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\*/i.test(bare)) return null
   const start = /\bselect\b(?:\s+(?:distinct|all)\b)?/i.exec(text)
   if (!start) return null
   const items: string[] = []
@@ -460,10 +487,10 @@ function columnNames(sql: string): string[] | null {
   }
   push(at)
   const names = items.map(item => {
-    const alias = /\bas\s+["`]?([A-Za-z0-9_$]+)["`]?\s*$/i.exec(item)
-    if (alias) return alias[1]!
-    const last = /(?:^|[.\s])["`]?([A-Za-z0-9_$]+)["`]?\s*$/.exec(item)
-    return last?.[1] ?? ''
+    const alias = /\bas\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z0-9_$]+))\s*$/i.exec(item)
+    if (alias) return alias[1] ?? alias[2] ?? alias[3]!
+    const last = /(?:^|[.\s])(?:"([^"]+)"|`([^`]+)`|([A-Za-z0-9_$]+))\s*$/.exec(item)
+    return last?.[1] ?? last?.[2] ?? last?.[3] ?? ''
   })
   return names.every(Boolean) && names.length > 0 ? names : null
 }
@@ -528,7 +555,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   let view = await read($, stateAtom)
   if (!view) return
   // A model written from the shell (a redirect, tee, cp, mv, sed -i) is a written model like a Write or an Edit.
-  if (view.phase !== 'done' && !result.isError) {
+  if (view.phase !== 'done') {
     const written = shellWrite(e.command, view.name, view.modelsDir)
     if (written) {
       const file = written
@@ -538,15 +565,16 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   }
   if (!view.file) return
   // A command that leaves models out compiled nothing it can vouch for.
-  const excluded = /\s--exclude\b/.test(e.command)
-  const runs = parseDbtCommand(e.command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
+  const command = withoutHeredocs(e.command)
+  const excluded = /\s--exclude\b/.test(command)
+  const runs = parseDbtCommand(command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
   if (runs.length === 0) return
   // Only a command that asks for this model (or the whole project) says anything about it.
   const names = (one: (typeof runs)[number]) => one.select.some(sel => sel.split(/[\s,]+/).some(part => part.replace(/^\+\d*|\+\d*$/g, '').replace(/^.*[\\/]/, '').replace(/\.sql$/, '') === view.name))
   const asks = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one))
   const raw = (result as { result?: { stdout?: unknown; stderr?: unknown } }).result
   const output = typeof raw?.stdout === 'string' ? `${raw.stdout}\n${typeof raw.stderr === 'string' ? raw.stderr : ''}` : String((result as { text?: unknown }).text ?? '')
-  const verdict = dbtVerdict(output, parseDbtCommand(e.command).map(one => one.subcommand ?? ''))
+  const verdict = dbtVerdict(output, parseDbtCommand(command).map(one => one.subcommand ?? ''))
   const failed = verdict.failed || (!(verdict.mapped && verdict.passed) && !!result.isError)
   // A command that leaves models out can fail the model, but its success proves nothing about it.
   if (!failed && (excluded || !asks)) return
@@ -565,32 +593,50 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   await update($, stateAtom, prev => (prev ? { ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]] }, sourceKept: kept } : prev))
 }
 
+/** A command without the bodies of its heredocs (`cat > f <<'EOF' ... EOF`): the dbt command after one is still read. */
+function withoutHeredocs(command: string): string {
+  return command.replace(/<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_][A-Za-z0-9_]*))([^\n]*)\n[\s\S]*?\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g, '$4')
+}
+
 /** The path a shell command writes the model to (`models/.../<name>.sql`), or null. */
 export function shellWrite(command: string, name: string, modelsDir?: string): string | null {
   const folder = (modelsDir ?? 'models').replace(/^\.\/?$/, '')
   const file = `${name}.sql`
-  for (const segment of command.split(/&&|\|\||[;|\n]/)) {
+  const inside = (path: string) => !folder || `/${path}`.includes(`/${folder}/`)
+  let cwd = ''
+  for (const part of command.split(/&&|\|\||[;|\n]/)) {
+    // A trailing comment is not an argument.
+    const segment = part.replace(/(^|\s)#.*$/, '')
     const tokens = (segment.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []).map(t => t.replace(/['"]/g, ''))
     const head = tokens.find(t => !/^\w+=/.test(t) && t !== 'sudo') ?? ''
-    const last = (() => {
-      let at = -1
-      tokens.forEach((t, i) => void (!t.startsWith('-') && (at = i)))
-      return at
-    })()
+    if (head === 'cd' && tokens.length > 1) {
+      const to = tokens[tokens.indexOf('cd') + 1]!
+      cwd = isAbsolute(to) ? to : cwd ? `${cwd.replace(/\/$/, '')}/${to}` : to
+      continue
+    }
+    const at = (path: string) => (cwd && !isAbsolute(path) ? `${cwd.replace(/\/$/, '')}/${path}` : path)
+    let last = -1
+    tokens.forEach((t, i) => void (!t.startsWith('-') && (last = i)))
+    const copies = /^(cp|mv|install)$/.test(head)
     for (let i = 0; i < tokens.length; i++) {
       const redirect = /^\d?>>?\|?/.exec(tokens[i]!)
       const path = tokens[i]!.replace(/^\d?>>?\|?/, '').replace(/^of=/, '')
-      if (path !== file && !path.endsWith(`/${file}`)) continue
       const after = /^\d?>>?\|?$/.test(tokens[i - 1] ?? '')
-      const writes = !!redirect || after || tokens[i]!.startsWith('of=') || head === 'tee' || (/^(cp|mv|install)$/.test(head) && i === last) || (/^(sed|perl)$/.test(head) && tokens.some(t => /^-[A-Za-z]*i/.test(t)))
-      if (writes && (!folder || `/${path}`.includes(`/${folder}/`))) return path
+      // `cp /tmp/<name>.sql models/marts/`: the destination is a folder the file lands in.
+      if (copies && i < last && (path === file || path.endsWith(`/${file}`)) && !tokens[last]!.endsWith('.sql')) {
+        const landed = `${tokens[last]!.replace(/[\\/]$/, '')}/${file}`
+        if (inside(at(landed))) return at(landed)
+      }
+      if (path !== file && !path.endsWith(`/${file}`)) continue
+      const writes = !!redirect || after || tokens[i]!.startsWith('of=') || head === 'tee' || (copies && i === last) || (/^(sed|perl)$/.test(head) && tokens.some(t => /^-[A-Za-z]*i/.test(t)))
+      if (writes && inside(at(path))) return at(path)
     }
   }
-  // A script that opens the file for writing.
-  const script = /\b(open\(|write_text\(|writeFile(Sync)?\()/.test(command)
-  const named = new RegExp(`['"]([^'"\\s]*[\\\\/]?${name}\\.sql)['"]`).exec(command)?.[1]
-  if (script && named && (!folder || `/${named}`.includes(`/${folder}/`))) return named
-  return null
+  // A script that opens the file for writing: open(path, 'w'), write_text, writeFile.
+  const quoted = `['"]((?:[^'"\\s]*[\\\\/])?${name}\\.sql)['"]`
+  const script = new RegExp(`\\bopen\\(\\s*${quoted}\\s*,\\s*['"][wax]|\\b(?:write_text|writeFile(?:Sync)?)\\(\\s*${quoted}|${quoted}\\s*\\)\\s*\\.write_text\\(`).exec(command)
+  const named = script?.[1] ?? script?.[2] ?? script?.[3]
+  return named && inside(named) ? named : null
 }
 
 /** Whether a failing line of dbt's output (an ERROR, a FAIL, an "Error in model") names the model; a progress line that only mentions it does not. */

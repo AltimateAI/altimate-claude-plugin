@@ -1,5 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { shellWrite } from './to-model'
+
 const ROOT = '/repo'
 const SQL = 'select o.id, c.name from analytics.public.orders o join "PUBLIC"."CUSTOMERS" c on c.id = o.customer_id join raw.events e on e.id = o.id'
 
@@ -841,3 +843,46 @@ for (const columns of [60, 100]) {
     await ui.unmount()
   })
 }
+
+test('shellWrite: what counts as writing models/**/<name>.sql from the shell, and what does not', () => {
+  const w = (command: string) => shellWrite(command, 'order_totals')
+  expect(w("cat > models/marts/order_totals.sql <<'EOF'\nselect 1\nEOF")).toBe('models/marts/order_totals.sql')
+  expect(w('cp /tmp/order_totals.sql models/marts/')).toBe('models/marts/order_totals.sql')
+  expect(w('mv /tmp/order_totals.sql models/marts')).toBe('models/marts/order_totals.sql')
+  expect(w('cp /tmp/draft.sql models/marts/order_totals.sql # save the model')).toBe('models/marts/order_totals.sql')
+  expect(w('cd models && cat > marts/order_totals.sql')).toBe('models/marts/order_totals.sql')
+  expect(w("python3 -c \"open('models/marts/order_totals.sql', 'w').write('select 1')\"")).toBe('models/marts/order_totals.sql')
+  expect(w("python3 -c \"from pathlib import Path; Path('models/marts/order_totals.sql').write_text('select 1')\"")).toBe('models/marts/order_totals.sql')
+  // Reads, other files, other folders and look-alike names are not writes.
+  expect(w("python3 -c \"print(open('models/marts/order_totals.sql').read())\"")).toBeNull()
+  expect(w("python3 -c \"open('models/marts/not_order_totals.sql', 'w').write('x')\"")).toBeNull()
+  expect(w('cat models/marts/order_totals.sql')).toBeNull()
+  expect(w('cat > /tmp/order_totals.sql')).toBeNull()
+  expect(w('cat > models/marts/not_order_totals.sql')).toBeNull()
+  expect(w('git diff models/marts/order_totals.sql')).toBeNull()
+})
+
+test('a shell write followed by a compile that fails in the same command shows Compile failed, not Writing', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: FAILED, isError: true } })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Bash', command: `cat > models/marts/order_totals.sql <<'EOF'\n${MODEL_TEXT}EOF\ndbt compile -s order_totals` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^✗ Compile failed:/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Writing/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('column names: a quoted alias with spaces keeps them, a "--" inside a string hides nothing, and a first name too long to fit is cut with the +N kept', async ($, on) => {
+  const text = `select id as "Order ID", '--' as marker, 1 as ${'a'.repeat(200)}, amount\nfrom {{ ref('raw_orders') }}\n`
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Write', file_path: MODEL_FILE, content: text })
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^ {2}Order ID, marker \+2$/ })).toBeDefined()
+  await ui.unmount()
+})
