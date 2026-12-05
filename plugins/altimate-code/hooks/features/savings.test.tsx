@@ -3182,6 +3182,19 @@ test('when no check could run, the pane, the notice and the status line say noth
   }
 })
 
+test('when only the submitted runs were skipped, the job check is not counted as having run', async ($, on) => {
+  const answer = JSON.parse(JSON.stringify(ANSWER))
+  answer.metadata.skipped = [{ check: 'Repeated Submitted Runs on All-Purpose Compute', reason: 'INSUFFICIENT_PERMISSIONS' }]
+  answer.metadata.report = { lookback_days: 7, findings: [], total: { monthly_min: 0, monthly_max: 0, resources: 0 }, what_if: [] }
+  const { clock, toasts } = await start($, on, { answer })
+  await savings($)
+  await clock.settle()
+  expect(toasts.at(-1)).toMatch(/; 1 of the 4 checks could not run\.$/)
+  const ui = await mountFull($)
+  expect(await ui.find({ type: 'Text', text: /^No savings found by the 3 of 4 checks that ran\.$/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('a check listed for two reasons counts once in the verdict', () => {
   expect(skippedChecks({ skipped: ['Idle Cluster Detection (refused)', 'Idle Cluster Detection (time limit)'] })).toBe(1)
 })
@@ -3190,6 +3203,8 @@ test('skipped submitted runs are part of the job check, not a fifth check', asyn
   const jobs = 'Job Running on All-Purpose Compute (refused)'
   const submitted = 'Repeated Submitted Runs on All-Purpose Compute (refused)'
   expect(skippedChecks({ skipped: [jobs, submitted] })).toBe(1)
+  // Skipped alone, they still leave the job check incomplete.
+  expect(skippedChecks({ skipped: [submitted] })).toBe(1)
   // Three checks and the submitted runs skipped: one check still ran, so this is no "none could run".
   const answer = JSON.parse(JSON.stringify(ANSWER))
   answer.metadata.skipped = ['Serverless SQL Warehouse', 'Idle Cluster Detection', 'Job Running on All-Purpose Compute', 'Repeated Submitted Runs on All-Purpose Compute'].map(check => ({ check, reason: 'INSUFFICIENT_PERMISSIONS' }))
