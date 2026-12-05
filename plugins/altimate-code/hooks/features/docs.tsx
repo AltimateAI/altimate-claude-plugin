@@ -421,8 +421,8 @@ export function plainText(text: string, size = 80): string {
   const flat = collapse(text)
   const bar = flat.indexOf('|')
   // Plain text is shown as written; a doc block's markdown (a table, emphasis, code, a heading) is read down to its first sentence.
-  if (bar < 0 && !/\*\*|__|`|(?:^|\s)#{1,6}\s/.test(flat)) return clip(flat, size)
-  const head = (bar >= 0 ? flat.slice(0, bar) : flat).replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim()
+  if (bar < 0 && !/\*|`|\[[^\]]*\]\([^)]*\)|(?:^|\s)#{1,6}\s/.test(flat)) return clip(flat, size)
+  const head = (bar >= 0 ? flat.slice(0, bar) : flat).replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*`#>]+/g, '').replace(/\s+/g, ' ').trim()
   const stop = /[.!?](?=\s|$)/.exec(head)
   const sentence = stop ? head.slice(0, stop.index + 1) : head
   if (!sentence) return 'a table…'
@@ -651,6 +651,14 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   // An Edit replaces text that was in the file, so a missing before-text there is a failed read, not a new file.
   const unknown = (file as { beforeUnknown?: boolean }).beforeUnknown === true || (file.before === null && !created)
   const fresh = after === null || unknown ? [] : changedDescriptions(file.before, after)
+  // A description written to a column changes what a copy between it and the column it comes from would do: that offer is made again by /propagate.
+  if (fresh.length)
+    await update($, docsAtom, prev => {
+      if (!prev) return prev
+      const touches = (m: string, c: string) => fresh.some(f => sameName(f.model, m) && sameName(f.column, c))
+      const groups = prev.groups.filter(g => !(g.candidates.every(one => chosen.has(candidateKey(g, one))) && (touches(g.model, g.column) || g.candidates.some(one => touches(one.model, one.column)))))
+      return { ...prev, groups, skipped: prev.skipped.filter(k => groups.some(g => k.startsWith(groupPrefix(g)))) }
+    })
   // Writing the description Apply asked for is the copy being made, not a new description to offer;
   // any other text written to that column is a new description.
   const all = fresh.filter(one => {
@@ -960,7 +968,13 @@ function applyOffers($: EngineInterface, drawn: Set<string>) {
       if (pressedIn === conversation) copiedThisSession += marks.length
       // Only what was sent is cleared: an offer that arrived meanwhile stays.
       await update($, docsAtom, prev => {
-        const left = (prev?.groups ?? []).filter(group => !sent.has(offerKey(group)))
+        // A group of copies the person chooses between keeps the ones not sent.
+        const left = (prev?.groups ?? []).flatMap(group => {
+          if (!sent.has(offerKey(group))) return [group]
+          if (!group.candidates.every(one => chosen.has(candidateKey(group, one)))) return []
+          const rest = group.candidates.filter(one => state.skipped.includes(candidateKey(group, one)))
+          return rest.length ? [{ ...group, candidates: rest }] : []
+        })
         return { ...(prev ?? empty()), groups: left, skipped: (prev?.skipped ?? []).filter(key => left.some(group => key.startsWith(groupPrefix(group)))) }
       })
       await showStatus($)
@@ -1094,12 +1108,21 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
     if (!parent || parent.resource_type !== 'model' || !parent.name) continue
     const patch = parent.patch_path ? `${project.root}/${parent.patch_path.replace(/^[^:]*:\/\//, '')}` : null
     const text = patch ? await $.fs.read(patch).catch(() => null) : null
-    const written = text != null ? describedColumns(String(text)).find(one => sameName(one.model, parent.name!) && sameName(one.column, column)) : undefined
+    let written = text != null ? describedColumns(String(text)).find(one => sameName(one.model, parent.name!) && sameName(one.column, column)) : undefined
+    let file = patch
+    if (!written) {
+      // A description added to a schema file after the last compile: the manifest does not know the file yet.
+      const found = await schemaFileWith($, project, parent.name, column)
+      if (found) {
+        file = found.path
+        written = describedColumns(found.text).find(one => sameName(one.model, parent.name!) && sameName(one.column, column))
+      }
+    }
     const known = columnOf(parent, column)
     if (!known && !written) continue
-    const raw = text != null ? (written?.description ?? '') : collapse(known?.description ?? '')
+    const raw = written ? written.description : text != null ? '' : collapse(known?.description ?? '')
     const name = written?.column ?? known?.name ?? column
-    out.push({ node: parent, model: parent.name, column: name, raw, file: tidy(patch ?? `${project.root}/${parent.original_file_path ?? ''}`), candidate: { model: parent.name, id: parent.unique_id ?? id, column: name, lens: UNSURE } })
+    out.push({ node: parent, model: parent.name, column: name, raw, file: tidy(file ?? `${project.root}/${parent.original_file_path ?? ''}`), candidate: { model: parent.name, id: parent.unique_id ?? id, column: name, lens: UNSURE } })
   }
   return out
 }
@@ -1219,6 +1242,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     const parents = await upstreamOf($, project, manifest, node, column2)
     const above = parents.filter(one => one.raw)
     for (const one of parents) if (!one.raw) await dropChosen(one.model, one.column)
+    await dropChosen(ownName, column2)
     if (above.length && current()) {
       const lines: string[] = [`${ownName}.${column2} has no description.`]
       for (const one of above) {

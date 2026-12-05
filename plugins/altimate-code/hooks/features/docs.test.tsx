@@ -1311,3 +1311,36 @@ test('an offer to copy from the parent is withdrawn when the descriptions then a
   expect(await pane.find({ type: 'Button', text: /Copy stg_orders.status's description/ })).toBeUndefined()
   await pane.unmount()
 })
+
+test('single emphasis and links in a doc block are read down to the first sentence', () => {
+  expect(plainText('*Order status.* More detail follows.')).toBe('Order status…')
+  expect(plainText('See [the guide](http://x.test/y) for more. Then more.')).toBe('See the guide for more…')
+})
+
+test('pressing one parent\'s copy leaves the offer to the other parent, and an undescribed column drops its own offer to the parent', async ($, on) => {
+  const two = (down: string) => ({
+    'model.shop.stg_orders': node('stg_orders', { status: 'Other.' }),
+    'model.shop.stg_payments': node('stg_payments', { status: 'Another.' }),
+    'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] } }),
+  })
+  let down = 'Paid.'
+  const { clock, submitted } = await start($, on, { reach: NO_REACH, manifest: new Proxy({}, { get: (_t, k) => (two(down) as any)[k], ownKeys: () => Object.keys(two(down)), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (two(down) as any)[k] }) }) as any })
+  await propagate($, 'orders.status')
+  await clock.settle()
+  let pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: `docs-copy-${MANIFEST_PATH}|orders.status>model.shop.stg_orders.status` })
+  await clock.settle()
+  await pane.unmount()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('"stg_orders.status"')
+  expect(submitted[0]).not.toContain('"stg_payments.status"')
+  pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: "Copy orders.status's description to stg_payments.status" })).toBeDefined()
+  await pane.unmount()
+  down = ''
+  await propagate($, 'orders.status')
+  pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: "Copy orders.status's description to stg_payments.status" })).toBeUndefined()
+  expect(await pane.find({ type: 'Button', text: "Copy stg_payments.status's description to orders.status" })).toBeDefined()
+  await pane.unmount()
+})
