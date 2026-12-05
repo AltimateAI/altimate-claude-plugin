@@ -71,6 +71,9 @@ type Setup = {
   crash?: string
   timeout?: string
   openFails?: boolean
+  surfaces?: string[]
+  /** The text of the model file, for the lines of a CTE. */
+  sql?: string
 }
 
 async function start($: any, on: any, setup: Setup = {}) {
@@ -84,9 +87,14 @@ async function start($: any, on: any, setup: Setup = {}) {
     return { text: e.text } as any
   })
   const ctes = setup.ctes ?? ['orders', 'payments', 'final']
+  if (setup.surfaces) on('session.surfaces', () => ({ value: setup.surfaces! }))
   on('command.register', () => ({ value: { command: 'profile-ctes' } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('ui.open', () => (setup.openFails ? { deny: 'no surface' } : { value: {} }))
+  const copied: string[] = []
+  on('ui.copy', (_: unknown, e: { text: string }) => (copied.push(e.text), { value: { isCopied: true } }))
+  on('ui.focus', () => ({ value: {} }))
+  on('fs.read', () => ({ value: setup.sql ?? '' }))
   on('ui.status', () => ({ value: undefined }))
   on('tool.call', () => ({ result: { ok: true } }))
   on('session.end', () => ({ sessionId: 'test' }))
@@ -120,7 +128,7 @@ async function start($: any, on: any, setup: Setup = {}) {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
   const run = (args: string) => $.command.run({ command: 'profile-ctes', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
-  return { clock, calls, models, toasts, prompts, run }
+  return { clock, calls, models, toasts, prompts, run, copied }
 }
 
 test('/profile-ctes lists the CTEs read-only, then times each with write permission, slowest first', async ($, on) => {
@@ -137,15 +145,16 @@ test('/profile-ctes lists the CTEs read-only, then times each with write permiss
   ])
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => one.text as string)
-  const order = ['payments', 'orders', 'final'].map(name => texts.findIndex(text => text.startsWith(name)))
+  const order = ['payments', 'orders', 'final'].map(name => texts.findIndex(text => /^[▸ …] +\S/.test(text) && text.replace(/^[▸ …]+/, '').startsWith(name)))
   // payments adds 250 ms, orders 100, final 30: slowest first.
   expect(order.every(at => at >= 0)).toBe(true)
   expect(order).toEqual([...order].sort((a, b) => a - b))
-  expect(texts.find(text => text.startsWith('payments'))).toContain('+250 ms (hot)')
-  expect(texts.find(text => text.startsWith('final'))).toContain('(cool)')
+  expect(texts.find(text => /^[▸ …] +\S/.test(text) && text.replace(/^[▸ …]+/, '').startsWith('payments'))).toMatch(/\+250 ms\s+█+\s+slow/)
+  expect(texts.find(text => /^[▸ …] +\S/.test(text) && text.replace(/^[▸ …]+/, '').startsWith('final'))).toMatch(/quick/)
+  expect(texts.some(text => text.startsWith('slow: half the slowest'))).toBe(true)
   expect(await ui.find({ key: 'cte-send' })).toBeDefined()
   expect(await ui.find({ key: 'cte-stop' })).toBeUndefined()
-  expect(toasts.some(text => text.includes('slowest is payments'))).toBe(true)
+  expect(toasts.some(text => text === 'Slowest: payments, +250 ms')).toBe(true)
   await ui.unmount()
 })
 
@@ -158,8 +167,8 @@ test('the pane fills live and Stop ends the run between queries', async ($, on) 
 
   // orders is timed, payments is running (its query is held), final has not started.
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(((await ui.find({ type: 'Text', text: /^orders/ })) as any)?.text).toContain('ms')
-  expect(await ui.find({ type: 'Text', text: /Timing CTE 2 of 3/ })).toBeDefined()
+  expect(((await ui.find({ type: 'Text', text: /^[▸ …] +orders / })) as any)?.text).toContain('ms')
+  expect(await ui.find({ type: 'Text', text: /Timing the CTEs/ })).toBeDefined()
   expect(await ui.find({ key: 'cte-stop' })).toBeDefined()
   expect(calls.map(call => call.cte)).toEqual([undefined, 'orders', 'payments'])
 
@@ -226,8 +235,8 @@ test('a failed CTE is shown as failed; the CTE after it keeps its total but clai
   await clock.settle()
   expect(calls.map(call => call.cte)).toEqual([undefined, 'orders', 'payments', 'final'])
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /✗ payments .*Catalog Error/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /final .* 400 ms in total \(own part unknown\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +payments .*✗ failed.*Catalog Error/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +final .*unknown.*400 ms/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /2 of 3 CTEs timed, 1 failed/ })).toBeDefined()
   await ui.unmount()
 })
@@ -401,8 +410,8 @@ test('/profile-ctes uses the reads altimate-code lists: a sibling after a slower
   await run('customer_revenue')
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^payments .*\+4,000 ms/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^final .*\+500 ms/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +payments .*\+4,000 ms/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +final .*\+500 ms/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -418,7 +427,119 @@ test('a CTE whose count took less than the CTEs it reads is shown as ≈0 with t
   await run('customer_revenue')
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^customer_orders .*≈0 ms \(the CTEs it reads cost less inside this query\)/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^customer_orders .*\+0 ms/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +customer_orders .*≈0 ms/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +customer_orders .*\+0 ms/ })).toBeUndefined()
+  const rowKey = ((await ui.findAll({ type: 'Button' })) as any[]).map(one => String(one.key)).find(key => key.includes('customer_orders'))!
+  await ui.press({ key: rowKey })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'Its own part is about 0 ms: the CTEs it reads cost less inside this query.' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: the header names the model and the slowest CTE; the table has CTE, Line, Own time, Total, Rows and Share with the heat as a word', async ($, on) => {
+  const { clock, run } = await start($, on, { times: { orders: 100, payments: 350, final: 380 } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'CTE timings' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'customers' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '3 of 3 timed · slowest: payments (+250 ms)' })).toBeDefined()
+  for (const header of ['CTE', 'Line', 'Own time', 'Total', 'Rows', 'Share']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts.indexOf('payments')).toBeLessThan(texts.indexOf('orders'))
+  expect(await ui.find({ type: 'Text', text: 'Hot' })).toBeDefined()
+  expect(texts.some(text => text.includes('(hot)'))).toBe(false)
+  expect(texts.some(text => text.endsWith('%'))).toBe(true)
+  // The one follow-up is secondary, named for what it asks.
+  const ask: any = await ui.find({ key: 'cte-send' })
+  expect([ask.props.label, ask.props.variant]).toEqual(['Ask Claude about the slowest', 'secondary'])
+  expect(await ui.find({ key: 'cte-stop' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('desktop: while timing, the state says how far it is and Stop is the one secondary action', async ($, on) => {
+  let release!: () => void
+  const until = new Promise<void>(resolve => (release = resolve))
+  const { clock, run } = await start($, on, { hold: { cte: 'payments', until } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Timing 2 of 3…' })).toBeDefined()
+  const stop: any = await ui.find({ key: 'cte-stop' })
+  expect(stop.props.variant).toBe('secondary')
+  expect(await ui.find({ key: 'cte-send' })).toBeUndefined()
+  release()
+  await clock.settle()
+  await ui.unmount()
+})
+
+test('desktop: a CTE that failed shows a red Failed in Own time and its reason under the table', async ($, on) => {
+  const { clock, run } = await start($, on, { fail: 'payments' })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Failed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^payments: .*table does not exist/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: a model with no CTEs says so, and before any run the pane says what fills it', async ($, on) => {
+  const { clock, run } = await start($, on, { ctes: [] })
+  const idle = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await idle.find({ type: 'Text', text: 'CTE timings' })).toBeDefined()
+  expect(await idle.find({ type: 'Text', text: 'Nothing timed yet' })).toBeDefined()
+  await idle.unmount()
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const said = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(said.some(text => text === 'This model has no CTEs to time.' || /no CTE/i.test(text))).toBe(true)
+  await ui.unmount()
+})
+
+test('desktop: a failed listing does not claim the model has no CTEs', async ($, on) => {
+  const { clock, run } = await start($, on, { missing: true })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const said = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(said.some(text => /no CTE/i.test(text))).toBe(false)
+  await ui.unmount()
+})
+
+test('on an app /profile-ctes posts no transcript line and the finish toast names the model, not the command', async ($, on) => {
+  const app = await start($, on, { surfaces: ['desktop'], times: { orders: 100, payments: 350, final: 380 } })
+  const reply: any = await app.run('customers')
+  expect(reply.text).toBeUndefined()
+  await app.clock.settle()
+  expect(app.toasts).toEqual(['◆ customers: slowest CTE is payments (+250 ms)'])
+})
+
+test('terminal: the selection follows the focus ring; enter shows the CTE\'s own lines with real numbers; copy and ask act on it', async ($, on) => {
+  const sql = ['with', '  orders as (', '    select 1', '  ),', '  payments as (', '    select amount', '    from raw_payments', '  ),', '  final as (', '    select * from payments', '  )', 'select * from final'].join('\n')
+  const { clock, run, copied, prompts } = await start($, on, { times: { orders: 100, payments: 350, final: 380 }, sql })
+  await run('/proj/models/customers.sql')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const keyOf = async (name: string) => ((await ui.findAll({ type: 'Button' })) as any[]).map(one => String(one.key)).find(key => key.includes(`-${name}-`))!
+  expect(await ui.find({ type: 'Text', text: /^customers.sql · 3 CTEs$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^▸ payments / })).toBeDefined()
+  await $.ui.focus({ requestId: 'altimate-cte-profile', key: await keyOf('orders') })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^▸ orders / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'orders · line 2 · medium' })).toBeDefined()
+  await ui.press({ key: await keyOf('payments') })
+  await clock.settle()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(code.props.startLine).toBe(5)
+  expect(code.props.source).toBe('payments as (\n  select amount\n  from raw_payments\n)')
+  expect(await ui.find({ type: 'Text', text: 'payments · CTE · lines 5-8 of models/customers.sql' })).toBeDefined()
+  await ui.press({ key: 'cte-copy' })
+  await clock.settle()
+  expect(copied).toEqual(['payments as (\n  select amount\n  from raw_payments\n)'])
+  expect(await ui.find({ type: 'Text', text: 'Copied payments (lines 5-8) to the clipboard.' })).toBeDefined()
+  await ui.press({ key: 'cte-send' })
+  await clock.settle()
+  expect(prompts[0]).toContain('Start with the CTE "payments" (line 3)')
   await ui.unmount()
 })

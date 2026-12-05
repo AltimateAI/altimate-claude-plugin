@@ -1,0 +1,291 @@
+import { expect, test } from 'claude-code/testing'
+
+import { orderNodes } from './features/sql-graph'
+import { cteSpan, fitMiddle, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
+
+const node = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, name: id, type, sql: '', columns: [], ...extra })
+// The model of the live screenshot: two refs, four CTEs, a group by and a left join, and the final select.
+const GRAPH: any = {
+  nodes: [
+    node('stg_orders', 'model', { columns: [1, 2, 3, 4].map(n => ({ name: `c${n}` })) }),
+    node('stg_payments', 'model', { columns: [1, 2, 3, 4].map(n => ({ name: `p${n}` })) }),
+    node('orders', 'cte', { columns: [1, 2, 3, 4].map(n => ({ name: `o${n}` })) }),
+    node('payments', 'cte', { columns: [1, 2, 3, 4].map(n => ({ name: `p${n}` })) }),
+    node('group by in order_payments', 'group', { name: 'GROUP BY', sql: 'GROUP BY\n  payments.order_id' }),
+    node('order_payments', 'cte', { columns: [1, 2, 3, 4, 5, 6].map(n => ({ name: `q${n}` })) }),
+    node('left join in final', 'left join', { name: 'LEFT JOIN', sql: 'LEFT JOIN orders ON orders.order_id = order_payments.order_id' }),
+    node('final', 'cte', { columns: [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ({ name: `f${n}` })) }),
+    node('orders (final select)', 'model', { name: 'orders', columns: [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ({ name: `f${n}` })) }),
+  ],
+  edges: [
+    ['stg_orders', 'orders'],
+    ['stg_payments', 'payments'],
+    ['payments', 'group by in order_payments'],
+    ['group by in order_payments', 'order_payments'],
+    ['order_payments', 'left join in final'],
+    ['orders', 'left join in final'],
+    ['left join in final', 'final'],
+    ['final', 'orders (final select)'],
+  ],
+}
+
+test('a join and a group by fold into the CTE they belong to, as notes, and the flow keeps what feeds what', () => {
+  const flow = foldGraph(GRAPH, orderNodes)
+  expect(flow.nodes.map(n => n.id)).toEqual(['stg_orders', 'stg_payments', 'orders', 'payments', 'order_payments', 'final', 'orders (final select)'])
+  expect(flow.notes.get('order_payments')).toEqual(['group by order_id'])
+  expect(flow.notes.get('final')).toEqual(['left join orders'])
+  expect(flow.edges).toContainEqual(['payments', 'order_payments'])
+  expect(flow.edges).toContainEqual(['orders', 'final'])
+  expect(flow.edges).toContainEqual(['order_payments', 'final'])
+  expect(flowSummary(flow)).toBe('2 refs · 4 CTEs · final select')
+})
+
+test('the flow is drawn in box-drawing lanes: a node on its lane, an input joining with ─┘', () => {
+  const flow = foldGraph(GRAPH, orderNodes)
+  const lanes = laneRows(flow.nodes, flow.edges)
+  expect([...lanes.values()]).toEqual(['●   ', '│ ● ', '● │ ', '│ ● ', '│ ● ', '●─┘ ', '●   '].map(row => row.padEnd(4)))
+  expect(new Set([...lanes.values()].map(row => row.length)).size).toBe(1)
+})
+
+test('a node read by two CTEs splits its lane with ─┐', () => {
+  const nodes = [node('a', 'model'), node('b', 'cte'), node('c', 'cte'), node('d', 'model')]
+  const edges: [string, string][] = [['a', 'b'], ['a', 'c'], ['b', 'd'], ['c', 'd']]
+  expect([...laneRows(nodes as any, edges).values()]).toEqual(['●─┐ ', '● │ ', '│ ● ', '●─┘ '])
+})
+
+test('the table is aligned: a ▸ on the chosen row, name, kind, columns and reads in their own columns, no brackets', () => {
+  const flow = foldGraph(GRAPH, orderNodes)
+  const { header, lines } = tableLines(flowRows(GRAPH, flow, text => text), 'order_payments', 90)
+  const rows = lines.map(line => line.text)
+  expect(header).toMatch(/^\s+name\s+kind\s+cols\s+reads$/)
+  expect(rows.every(row => !/[[\]]/.test(row))).toBe(true)
+  expect(rows[4]).toMatch(/^▸ │ ●\s+order_payments\s+CTE\s+6\s+payments · group by order_id$/)
+  expect(rows[5]).toMatch(/^ {2}●─┘\s+final\s+CTE\s+9\s+order_payments, orders · left join orders$/)
+  expect(rows[6]).toMatch(/orders\s+final select\s+9\s+final$/)
+  // Every column starts at the same offset in every row.
+  const at = (row: string, word: string) => row.indexOf(word)
+  expect(new Set(rows.map(row => row.indexOf('  ', 4) >= 0)).size).toBe(1)
+  expect(at(rows[4]!, 'CTE')).toBe(at(rows[5]!, 'CTE'))
+})
+
+test('a CTE is found in the file by name with its real line numbers, comments and strings ignored, outdented', () => {
+  const source = ['-- with order_payments as (', 'with', '    orders as (', "        select ')' as x from {{ ref('stg_orders') }}", '    ),', '    order_payments as (', '        select 1', '    )', 'select * from orders'].join('\n')
+  expect(cteSpan(source, 'orders')).toEqual({ start: 3, end: 5, text: "orders as (\n    select ')' as x from {{ ref('stg_orders') }}\n)" })
+  expect(cteSpan(source, 'order_payments')).toEqual({ start: 6, end: 8, text: 'order_payments as (\n    select 1\n)' })
+  expect(cteSpan(source, 'missing')).toBeNull()
+})
+
+test('each column says where it comes from: its expression, else its one input, else its type', () => {
+  const n = node('x', 'cte', { columns: [{ name: 'amount', expression: 'SUM(payments.amount)' }, { name: 'id' }, { name: 'ts', datatype: 'date' }] })
+  expect(columnSources(n as any, ['payments'], 8, 60)).toEqual(['amount  ← SUM(payments.amount)', 'id      ← payments', 'ts      ← payments'])
+  expect(columnSources(n as any, ['a', 'b'], 8, 60)[2]).toBe('ts      ← date')
+  const many = node('y', 'cte', { columns: Array.from({ length: 10 }, (_, i) => ({ name: `c${i}` })) })
+  expect(columnSources(many as any, [], 8, 60).slice(-1)).toEqual(['… 2 more columns'])
+})
+
+test('a file path is shown from models/', () => {
+  expect(shortPath('/Users/x/shop/models/marts/orders.sql')).toBe('models/marts/orders.sql')
+  expect(shortPath('/tmp/orders.sql')).toBe('orders.sql')
+})
+
+test('a split never reuses a lane left of the node, so the ─┐ is always joined to it', () => {
+  const nodes = [node('a', 'model'), node('b', 'model'), node('d', 'cte'), node('c', 'cte'), node('e', 'cte'), node('f', 'cte')]
+  const edges: [string, string][] = [['a', 'd'], ['b', 'c'], ['c', 'e'], ['c', 'f']]
+  for (const row of laneRows(nodes as any, edges).values()) expect(row).not.toMatch(/┐\s*●/)
+  expect(laneRows(nodes as any, edges).get('c')).toMatch(/●─┐/)
+})
+
+test('cteSpan finds quoted names, ignores parentheses inside quoted names and jinja capture blocks', () => {
+  expect(cteSpan('with "orders" as (select 1)', 'orders')).toEqual({ start: 1, end: 1, text: '"orders" as (select 1)' })
+  expect(cteSpan('with orders as (\n select `)` from t\n)', 'orders')).toEqual({ start: 1, end: 3, text: 'orders as (\n select `)` from t\n)' })
+  const source = '{% set example %}\nwith orders as (select 0)\n{% endset %}\nwith orders as (select 1)'
+  expect(cteSpan(source, 'orders')).toEqual({ start: 4, end: 4, text: 'orders as (select 1)' })
+})
+
+test('a clause that feeds another consumer as well as its CTE keeps that dependency', () => {
+  const graph: any = {
+    nodes: [node('a', 'model'), node('x', 'cte'), node('y', 'cte'), node('join', 'left join', { name: 'LEFT JOIN b' })],
+    edges: [['a', 'join'], ['join', 'x'], ['join', 'y']],
+  }
+  const flow = foldGraph(graph, orderNodes)
+  expect(flow.edges).toContainEqual(['a', 'x'])
+  expect(flow.edges).toContainEqual(['x', 'y'])
+})
+
+test('a three-way split and a merge beside a split use the joining glyphs ┬ and ┴, and a repeated CTE name has no lines of its own', () => {
+  const nodes = [node('a', 'model'), node('b', 'cte'), node('c', 'cte'), node('d', 'cte')]
+  expect(laneRows(nodes as any, [['a', 'b'], ['a', 'c'], ['a', 'd']]).get('a')).toBe('●─┬─┐ ')
+  const source = 'with outer_cte as (with orders as (select 1) select * from orders), orders as (select 2) select 1'
+  expect(cteSpan(source, 'orders')).toBeNull()
+})
+
+test('cteSpan: both branches of a jinja if that define the same CTE give no lines without the line', () => {
+  const source = "{% if target.name == 'prod' %}\nwith orders as (select 1)\n{% else %}\nwith orders as (select 2)\n{% endif %}\nselect * from orders"
+  expect(cteSpan(source, 'orders')).toBeNull()
+  expect(cteSpan(source, 'orders', 4)?.text).toBe('orders as (select 2)')
+})
+
+test('cteSpan: a name in a string or a quoted name is read as written; with the line, the nested definition of a repeated name', () => {
+  expect(cteSpan('with orders as (select "--key" from raw)', 'orders')?.text).toBe('orders as (select "--key" from raw)')
+  expect(cteSpan('with "a(b)" as (select 1)', 'a(b)')?.text).toBe('"a(b)" as (select 1)')
+  const source = 'with orders as (\n  with orders as (select 2)\n  select * from orders\n),\nz as (select 1)\nselect 1'
+  expect(cteSpan(source, 'orders')).toBeNull()
+  expect(cteSpan(source, 'orders', 2)).toEqual({ start: 2, end: 2, text: 'orders as (select 2)' })
+})
+
+test('two clauses that share a dependency keep the link between their CTEs', () => {
+  const graph: any = {
+    nodes: [node('a', 'model'), node('x', 'cte'), node('y', 'cte'), node('j', 'left join', { name: 'LEFT JOIN b' }), node('g', 'group', { name: 'GROUP BY k' })],
+    edges: [['a', 'j'], ['j', 'x'], ['j', 'g'], ['g', 'y']],
+  }
+  const flow = foldGraph(graph, orderNodes)
+  expect(flow.edges).toContainEqual(['x', 'y'])
+})
+
+test('cteSpan: a quoted name is case-sensitive; a narrow pane never gets a row wider than it', () => {
+  expect(cteSpan('with "Orders" as (select 1), "orders" as (select 2) select 1', 'orders')?.text).toBe('"orders" as (select 2)')
+  expect(cteSpan('with Orders as (select 1) select 1', 'orders')?.text).toBe('Orders as (select 1)')
+  const flow = foldGraph({ nodes: [node('src', 'model'), node('a_very_long_cte_name_here', 'cte'), node('out', 'model')], edges: [['src', 'a_very_long_cte_name_here'], ['a_very_long_cte_name_here', 'out']] } as any, orderNodes)
+  for (const columns of [40, 55, 90]) for (const row of tableLines(flowRows({} as any, flow, text => text), null, columns).lines) expect(row.text.length).toBeLessThanOrEqual(columns)
+})
+
+test('cteSpan: names that differ only by a parenthesis are different CTEs', () => {
+  expect(cteSpan('with "a_b_" as (select 1), "a(b)" as (select 2) select 1', 'a(b)')?.text).toBe('"a(b)" as (select 2)')
+})
+
+test('cteSpan: a capture block with a filter and a dollar-quoted string are masked', () => {
+  expect(cteSpan('{% set x | trim %}with orders as (select 0){% endset %}\nwith orders as (select 1)', 'orders')?.text).toBe('orders as (select 1)')
+  expect(cteSpan('with orders as (select $$)$$ as marker) select 1', 'orders')?.text).toBe('orders as (select $$)$$ as marker)')
+})
+
+test('cteSpan: a set assignment is no capture block, and $$ inside a string or comment is no dollar quote', () => {
+  expect(cteSpan("{% set days = 7 %}\nwith orders as (select 1), p as (select 2){% set q | trim %}x{% endset %}", 'orders')?.text).toBe('orders as (select 1)')
+  const source = "with orders as (select split_part(k, '$$', 1) as a), paid as (select split_part(k, '$$', 1) as b from orders) select * from paid"
+  expect(cteSpan(source, 'orders')?.text).toBe("orders as (select split_part(k, '$$', 1) as a)")
+  expect(cteSpan(source, 'paid')?.text).toBe("paid as (select split_part(k, '$$', 1) as b from orders)")
+})
+
+test('cteSpan: jinja control tags around a CTE and escaped quotes inside a tag do not hide it', () => {
+  const wrapped = "with\n{% if var('use_orders', true) %}\norders as (select * from {{ ref('stg_orders') }}),\n{% endif %}\npaid as (select 1)\nselect 1"
+  expect(cteSpan(wrapped, 'orders')?.text).toBe("orders as (select * from {{ ref('stg_orders') }})")
+  expect(cteSpan(wrapped, 'paid')?.text).toBe('paid as (select 1)')
+  const tagged = "{% set label = 'customer\\'s orders' %}\nwith orders as (select * from {{ ref('stg_orders') }}) select 1"
+  expect(cteSpan(tagged, 'orders')?.start).toBe(2)
+})
+
+test('cteSpan: a backslash-escaped apostrophe and a jinja expression holding a quote or paren do not end the CTE early', () => {
+  expect(cteSpan("with orders as (\n  select 'It\\'s done :-)' as label\n  from {{ ref('stg') }}\n)\nselect 1", 'orders')).toEqual({ start: 1, end: 4, text: "orders as (\n  select 'It\\'s done :-)' as label\n  from {{ ref('stg') }}\n)" })
+  expect(cteSpan("with orders as (select '{{ var('suffix', ')') }}' as s) select 1", 'orders')?.text).toBe("orders as (select '{{ var('suffix', ')') }}' as s)")
+})
+
+test('fitMiddle keeps the end of a cut name, so names with a shared start stay apart', () => {
+  expect(fitMiddle('customer_orders', 10)).toBe('custo…ders')
+  expect(fitMiddle('customer_payments', 10)).toBe('custo…ents')
+  expect(fitMiddle('orders', 10, true)).toBe('orders    ')
+  expect(fitMiddle('abcdefgh', 4)).toBe('abc…')
+})
+
+test('wrapSql breaks at a token boundary and hangs continuation lines under the code with a blank gutter', () => {
+  const line = "        sum(case when payment_method = 'gift_card' then amount else 0 end) as gift_card_amount,"
+  const { rows, wrapped } = wrapSql(['select', line].join('\n'), 3, 60)
+  expect(wrapped).toBe(true)
+  expect(rows[0]).toEqual({ no: '3', text: 'select' })
+  expect(rows[1].no).toBe('4')
+  for (const row of rows.slice(2)) {
+    expect(row.no).toBe(' ')
+    expect(row.text.startsWith(' '.repeat(10))).toBe(true)
+  }
+  expect(rows.length).toBeGreaterThan(2)
+  for (const row of rows) expect(row.text.length + 3).toBeLessThanOrEqual(60)
+  // Nothing is cut inside a word: joining the pieces gives the line back.
+  expect(rows.slice(1).map(row => row.text.trim()).join(' ')).toBe(line.trim())
+  expect(rows.map(row => row.text).join('')).not.toMatch(/\ben\b\s*d\)/)
+})
+
+test('wrapSql leaves lines that fit alone and hard-breaks only a token longer than the line', () => {
+  expect(wrapSql('select 1\nfrom t', 1, 40)).toEqual({ rows: [{ no: '1', text: 'select 1' }, { no: '2', text: 'from t' }], wrapped: false })
+  const long = 'x'.repeat(50)
+  const { rows } = wrapSql(long, 1, 30)
+  expect(rows.length).toBeGreaterThan(1)
+  expect(rows.map(row => row.text.trim()).join('')).toBe(long)
+})
+
+test('wrapSql keeps quote state across a hard break, keeps literal spaces, and counts wide characters as two cells', () => {
+  const quoted = `select '${'a'.repeat(30)}' as abcdefghijklmnopqrst`
+  const { rows } = wrapSql(quoted, 1, 25)
+  expect(rows.map(row => row.text.trim()).join('')).toContain('as abcdefghijklmnopqrst'.replace(' ', ''))
+  expect(rows.some(row => row.text.trim() === 'abcdefghijklmnopqrst' || row.text.includes(' abcdefghijklmnopqrst'))).toBe(true)
+  const spaced = `'${'a'.repeat(10)}${' '.repeat(6)}${'b'.repeat(10)}'`
+  const kept = wrapSql(spaced, 1, 15).rows
+  expect(kept.length).toBeGreaterThan(1)
+  expect(kept.map((row, i) => (i ? row.text.slice(2) : row.text)).join('')).toBe(spaced)
+  const wide = wrapSql('select 日本語日本語日本語日本語', 1, 14)
+  for (const row of wide.rows) expect(Array.from(row.text).reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2e80 ? 2 : 1), 0) + 3).toBeLessThanOrEqual(14)
+  expect(wide.rows.length).toBeGreaterThan(1)
+  expect(wide.rows[1].no).toBe(' ')
+})
+
+test('wrapSql counts a wide emoji as two cells and breaks after an opening parenthesis, not inside the word that follows', () => {
+  const emoji = wrapSql('⌚'.repeat(10), 1, 13)
+  expect(emoji.rows.length).toBeGreaterThan(1)
+  const paren = wrapSql('coalesce(abcdefghij)', 1, 21).rows.map(row => row.text.trim())
+  expect(paren).toEqual(['coalesce(', 'abcdefghij)'])
+})
+
+test('wrapSql counts a symbol with the emoji selector, mahjong and card emoji as two cells and a combining half mark as none', () => {
+  for (const unit of ['❤️', '🀄', '🃏']) {
+    for (const row of wrapSql(`select ${unit.repeat(8)}`, 1, 20).rows) expect(Array.from(row.text).reduce((n, ch, i, a) => n + (ch === '️' ? 0 : ch.codePointAt(0)! > 0x2000 && (a[i + 1] === '️' || ch.codePointAt(0)! >= 0x1f000) ? 2 : 1), 0) + 3).toBeLessThanOrEqual(20)
+  }
+  expect(wrapSql(`ab${'︠'.repeat(10)}`, 1, 13).rows.length).toBe(1)
+})
+
+test('wrapSql keeps a joined emoji sequence whole and moves a word left of its indent rather than cutting it', () => {
+  expect(wrapSql('select 👨‍👩‍👧‍👦👨‍👩‍👧‍👦', 1, 20).rows.length).toBe(1)
+  const three = wrapSql('👩‍💻'.repeat(3), 1, 13).rows
+  expect(three.length).toBe(1)
+  const moved = wrapSql(`${' '.repeat(12)}abcdefgh more`, 1, 20).rows.map(row => row.text.trim())
+  expect(moved[0]).toBe('abcdefgh')
+})
+
+test('wrapSql keeps the spaces inside a quoted string when it moves a word left, and counts a flag as two cells', () => {
+  const spaced = `'${'a'.repeat(11)}${' '.repeat(6)}${'b'.repeat(6)}'`
+  expect(wrapSql(spaced, 1, 15).rows.map((row, i) => (i ? row.text.slice(2) : row.text)).join('')).toBe(spaced)
+  expect(wrapSql('🇺🇸'.repeat(10), 1, 13).rows.length).toBeGreaterThan(1)
+})
+
+test('wrapSql carries a quoted string across source lines, ends a row at a space on its edge, counts a skin-tone emoji as two cells and fits a narrow pane', () => {
+  const rows = wrapSql("select 'abc\nhello     world'", 1, 13).rows.map(row => row.text)
+  expect(rows.join('')).toContain('hello     ')
+  expect(wrapSql('select abc from t', 1, 13).rows.map(row => row.text)).toEqual(['select abc', '  from t'])
+  expect(wrapSql('✌🏽'.repeat(10), 1, 13).rows.length).toBeGreaterThan(1)
+  for (const row of wrapSql('x'.repeat(20), 1, 10).rows) expect(row.text.length + 3).toBeLessThanOrEqual(10)
+})
+
+test('wrapSql keeps the spaces at the end of a line inside a string that goes on, and an apostrophe in a comment opens no string', () => {
+  expect(wrapSql("select 'abc   \nhello world'", 1, 16).rows.map(row => row.text)).toContain("  'abc   ")
+  expect(wrapSql("-- don't\nselect abcdefghij from table_name", 1, 16).rows.map(row => row.text.trim())).toEqual(["-- don't", 'select', 'abcdefghij', 'from', 'table_name'])
+})
+
+test('wrapSql ends a trailing comment where its spaces end and moves a word up to a comma left of its indent', () => {
+  const lines = wrapSql("select 'abc' -- x  \nselect abcdefghij from table_name", 1, 16).rows.map(row => row.text.trim())
+  expect(lines.slice(-3)).toEqual(['abcdefghij', 'from', 'table_name'])
+  expect(wrapSql(`${' '.repeat(12)}abcdefgh,abcdefghijklmnop`, 1, 20).rows[0].text.trim()).toBe('abcdefgh,')
+})
+
+test('wrapSql moves a quoted string whole left of its indent, and a backtick name keeps its spaces', () => {
+  expect(wrapSql(`${' '.repeat(12)}'hello world' as x`, 1, 20).rows[0].text.trim()).toBe("'hello world'")
+  const ticks = wrapSql('select `hello     world` from t', 1, 20).rows.map((row, i) => (i > 1 ? row.text.slice(2) : row.text.trim()))
+  expect(ticks.join('')).toContain('hello     worl')
+})
+
+test('wrapSql treats a doubled quote as part of the string when it moves a literal left of its indent', () => {
+  expect(wrapSql(`${' '.repeat(12)}'it''s paid' as status`, 1, 24).rows[0].text.trim()).toBe("'it''s paid'")
+})
+
+test('wrapSql ignores a quote or dashes inside a block comment, on one line or across lines', () => {
+  const one = wrapSql("select /* don't count refunds */ amount, customer_id, order_id from orders", 1, 35).rows
+  expect(one.map((row) => row.text.trim()).join(' ')).toContain('from orders')
+  expect(one.some((row) => /\bor$/.test(row.text.trim()) || row.text.trim() === 'ders')).toBe(false)
+  const multi = wrapSql("/* it's -- a note\n   still a note */ select amount_total, customer_id from orders_enriched", 1, 30).rows
+  expect(multi.map((row) => row.text.trim()).join(' ')).toContain('orders_enriched')
+})

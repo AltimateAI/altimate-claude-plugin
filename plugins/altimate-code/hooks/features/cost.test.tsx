@@ -181,7 +181,7 @@ test('/allow-scan lets the next held command through once, then the one after is
   await clock.settle()
   expect(through.deny).toBeUndefined()
   expect(through.context).toEqual(['cost · orders would scan 20.0 GiB, over the 10.0 GiB limit: allowed once'])
-  expect(statuses.filter(Boolean).at(-1)).not.toContain('held')
+  expect(statuses.at(-1) ?? '').not.toContain('held')
   expect(ran).toEqual(['dbt run -s orders'])
 
   expect(((await $.tool.call(bash('dbt run -s orders'))) as any).deny).toBeDefined()
@@ -434,6 +434,41 @@ test('another warehouse is told once, never held, and not asked again', async ($
   expect(ran).toEqual(['dbt run -s orders', 'dbt run -s customers'])
 })
 
+test('/scan-cost answers a known unsupported warehouse at once, in the same folder within ten minutes', async ($, on) => {
+  const { clock, estimates } = await start($, on, { fallback: { success: true, supported: false, adapter: 'duckdb' } })
+  await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  const answer: any = await $.command.run({ command: 'scan-cost', args: 'customers' } as any)
+  expect(answer.text).toContain('duckdb')
+  expect(estimates).toEqual(['orders'])
+})
+
+test('/scan-cost asks again after a /cd, since the unsupported finding belongs to the folder it was made in', async ($, on) => {
+  const options: Options = { fallback: { success: true, supported: false, adapter: 'duckdb' } }
+  const { clock, estimates } = await start($, on, options)
+  await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  options.cwd = '/elsewhere/bigquery-project'
+  options.fallback = UNDER
+  const run = $.command.run({ command: 'scan-cost', args: 'customers' } as any) as Promise<any>
+  for (let i = 0; i < 70; i++) await clock.advance(100)
+  expect((await run).text).toBe('customers would scan 2.0 GiB, within the 10.0 GiB limit.')
+  expect(estimates).toEqual(['orders', 'customers'])
+})
+
+test('/scan-cost asks again once the unsupported finding is ten minutes old', async ($, on) => {
+  const options: Options = { fallback: { success: true, supported: false, adapter: 'duckdb' } }
+  const { clock, estimates } = await start($, on, options)
+  await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  await clock.advance(10 * 60_000 + 1_000)
+  options.fallback = UNDER
+  const run = $.command.run({ command: 'scan-cost', args: 'customers' } as any) as Promise<any>
+  for (let i = 0; i < 70; i++) await clock.advance(100)
+  expect((await run).text).toBe('customers would scan 2.0 GiB, within the 10.0 GiB limit.')
+  expect(estimates).toEqual(['orders', 'customers'])
+})
+
 test('an altimate-code without the tool shows one line saying what is needed, and the command runs', async ($, on) => {
   const { clock, ran } = await start($, on, { answers: { orders: 'unknown-tool' } })
   const result: any = await $.tool.call(bash('dbt run -s orders'))
@@ -578,7 +613,7 @@ test('letting a later command through clears the hold from the status line', asy
   await $.tool.call(bash('dbt run -s orders'))
   await $.tool.call(bash('dbt run -s customers'))
   await clock.settle()
-  expect(statuses.filter(Boolean).at(-1)).not.toContain('held')
+  expect(statuses.at(-1) ?? '').not.toContain('held')
 })
 
 test('a variant of the held command that is not estimated leaves the hold in place', async ($, on) => {
@@ -1578,7 +1613,7 @@ test('a failed planner answer is ignored too: it is no reason of its own', async
 
 test('/scan-cost over a planner answer gives no estimate', async ($, on) => {
   await start($, on, { answers: { orders: planned('snowflake', 20 * GIB, '20.0 GiB') } })
-  expect((await $.command.run({ command: 'scan-cost', args: 'orders' } as any)).text).toBe('No estimate: scans are estimated on BigQuery only.')
+  expect((await $.command.run({ command: 'scan-cost', args: 'orders' } as any)).text).toBe('Scan cost estimates work with BigQuery only; this project uses snowflake.')
   expect((await $.command.run({ command: 'scan-cost', args: '' } as any)).text).toBe('Run /scan-cost <model> to estimate the scan of a model.')
 })
 

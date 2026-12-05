@@ -1,0 +1,167 @@
+// Where /sql-graph finds a model's compiled SQL and what the manifest calls each table it reads: the project's own
+// files, never a service. A compile (dbt, on the person's machine) is run only when the model has no compiled SQL
+// or its file changed after the last one.
+import type { EngineInterface } from 'claude-code'
+
+import type { SqlGraphView } from '../types'
+import { normalize, projectRoot, projectsBelow } from './bash-edits'
+import { runDbtSubcommand } from './dbt-mods'
+import { manifestFile, projectName } from './package-runner'
+import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
+
+// A manifest this large is not read here: the graph is then built with the tables as written.
+const MAX_MANIFEST_BYTES = 48 * 1024 * 1024
+
+type RawNode = ManifestNode & { alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string }
+type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byRelation: Map<string, RawNode[]> }
+
+const cache = new Map<string, Loaded>()
+const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path
+const key = (parts: readonly string[]) => parts.join('.').replace(/["`[\]]/g, '').toLowerCase()
+const TABLES = new Set(['model', 'seed', 'snapshot', 'source'])
+
+async function load($: EngineInterface, manifest: string): Promise<Loaded | null> {
+  const stat = await $.fs.stat(manifest).catch(() => null)
+  if (!stat || stat.kind !== 'file' || stat.size > MAX_MANIFEST_BYTES) return null
+  const hit = cache.get(manifest)
+  if (hit && hit.mtimeMs === stat.mtimeMs) return hit
+  let raw: { nodes?: Record<string, RawNode>; sources?: Record<string, RawNode> }
+  try {
+    raw = JSON.parse(String(await $.fs.read(manifest)))
+  } catch {
+    return null
+  }
+  const nodes = [...Object.values(raw.nodes ?? {}), ...Object.values(raw.sources ?? {})].filter(node => node && TABLES.has(String(node.resource_type)))
+  const byRelation = new Map<string, RawNode[]>()
+  for (const node of nodes) {
+    // A table is known by its full name, and by the shorter forms a model writes (schema.table, table).
+    const full = node.relation_name ? key(node.relation_name.split('.')) : null
+    if (!full) continue
+    const parts = full.split('.')
+    for (let i = 0; i < parts.length; i++) {
+      const name = parts.slice(i).join('.')
+      byRelation.set(name, [...(byRelation.get(name) ?? []), node])
+    }
+  }
+  const loaded = { manifest, mtimeMs: stat.mtimeMs, nodes, byRelation }
+  cache.set(manifest, loaded)
+  return loaded
+}
+
+/** The dbt project folders to look in: the file Claude last touched, then the session's own. */
+async function roots($: EngineInterface, file: string | null): Promise<string[]> {
+  const found: string[] = []
+  const push = (root: string | null) => {
+    if (root && !found.includes(normalize(root))) found.push(normalize(root))
+  }
+  if (file) push(await projectRoot($, file, true).catch(() => null))
+  const session = await $.session.root().catch(() => null)
+  const cwd = await $.session.cwd().catch(() => null)
+  for (const start of [session, cwd]) if (start) push(await projectRoot($, start, false).catch(() => null))
+  if (found.length === 0) for (const start of [session, cwd]) if (start) for (const below of await projectsBelow($, start).catch(() => [])) push(below)
+  return found
+}
+
+/** The model's manifest node: the one named `model` (models and snapshots), the project's own first. */
+function modelNode(loaded: Loaded, model: string, pkg: string | null, file: string | null): RawNode | null {
+  const named = loaded.nodes.filter(node => (node.resource_type === 'model' || node.resource_type === 'snapshot') && node.name === model)
+  const own = pkg ? named.filter(node => node.package_name === pkg) : []
+  const pool = own.length ? own : named
+  if (pool.length <= 1) return pool[0] ?? null
+  // Versions and same-named models of other packages: the one in the file Claude read.
+  const at = file ? normalize(file) : ''
+  return pool.find(node => node.original_file_path && at.endsWith(`/${node.original_file_path}`)) ?? null
+}
+
+/** When the project's own inputs to a compile last changed: its settings and its macros (their files, as far as the first 300 entries go). */
+async function inputsChanged($: EngineInterface, root: string): Promise<number> {
+  let newest = (await $.fs.stat(`${root}/dbt_project.yml`).catch(() => null))?.mtimeMs ?? 0
+  let budget = 300
+  const yml = String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))
+  const inline = /^macro-paths:\s*\[([^\]]*)\]/m.exec(yml)?.[1]?.split(',')
+  const block = /^macro-paths:[ \t]*(?:#.*)?\n((?:[ \t]*-[^\n]*\n?)+)/m.exec(yml)?.[1]?.split('\n').map(line => line.replace(/^\s*-\s*/, '').replace(/\s+#.*$/, ''))
+  const declared = (inline ?? block)?.map(one => one.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  const queue = (declared?.length ? declared : ['macros']).map(one => normalize(one.startsWith('/') ? one : `${root}/${one}`))
+  while (queue.length > 0 && budget > 0) {
+    const dir = queue.shift()!
+    for (const entry of await $.fs.list(dir).catch(() => [])) {
+      if (--budget < 0) break
+      const path = `${dir}/${entry.name}`
+      if (entry.kind === 'dir') queue.push(path)
+      else newest = Math.max(newest, (await $.fs.stat(path).catch(() => null))?.mtimeMs ?? 0)
+    }
+  }
+  return newest
+}
+
+/** The manifest the project writes: the folder its dbt_project.yml names as target-path, else the usual one. */
+async function manifestOf($: EngineInterface, root: string): Promise<string> {
+  const declared = /^target-path:\s*['"]?([^'"#\n]+?)['"]?\s*(?:#.*)?$/m.exec(String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')))?.[1]?.trim()
+  if (declared) {
+    const custom = normalize(declared.startsWith('/') ? declared : `${root}/${declared}`) + '/manifest.json'
+    if (await $.fs.exists(custom).catch(() => false)) return custom
+  }
+  return manifestFile($, root)
+}
+
+/** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or the model file is newer. */
+async function compiledOf($: EngineInterface, loaded: Loaded, root: string, node: RawNode): Promise<string | null> {
+  const relative = node.original_file_path
+  if (!relative) return null
+  const source = await $.fs.stat(`${root}/${relative}`).catch(() => null)
+  const file = `${dirname(loaded.manifest)}/compiled/${node.package_name ?? ''}/${relative}`
+  const stat = await $.fs.stat(file).catch(() => null)
+  if (stat && stat.kind === 'file') {
+    if (source && source.mtimeMs > stat.mtimeMs) return null
+    if ((await inputsChanged($, root)) > stat.mtimeMs) return null
+    return String(await $.fs.read(file).catch(() => '')) || null
+  }
+  const code = node.compiled_code ?? node.compiled_sql
+  if (typeof code !== 'string' || !code.trim()) return null
+  return (source && source.mtimeMs > loaded.mtimeMs) || (await inputsChanged($, root)) > loaded.mtimeMs ? null : code
+}
+
+function catalogOf($: EngineInterface, loaded: Loaded, root: string): Catalog {
+  return {
+    find(parts) {
+      const hits = loaded.byRelation.get(key(parts)) ?? []
+      return hits.length === 1 ? hits[0]! : null
+    },
+    compiled: node => compiledOf($, loaded, root, node as RawNode),
+  }
+}
+
+export type LocalGraph = { graph: SqlGraphView } | { message: string }
+
+/** The model's SQL graph from its compiled SQL; a message that says what is missing otherwise. */
+export async function localGraph($: EngineInterface, model: string, file: string | null): Promise<LocalGraph> {
+  const folders = await roots($, file)
+  if (folders.length === 0) return { message: `No dbt project found for ${model}: open the project's folder, or read the model's file first.` }
+  let compiled = false
+  let sawModel = false
+  for (const root of folders) {
+    const pkg = await projectName($, root)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // Looked for again after a compile: a custom target-path has no manifest before it.
+      const manifest = await manifestOf($, root)
+      const loaded = await load($, manifest)
+      const node = loaded ? modelNode(loaded, model, pkg, file) : null
+      const sql = loaded && node ? await compiledOf($, loaded, root, node) : null
+      if (loaded && node && sql) {
+        const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root))
+        return graph ? { graph } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
+      }
+      if (node) sawModel = true
+      // Nothing to read, or it is older than the model's file: one compile of the project, then look again.
+      if (attempt === 1 || !(await runDbtSubcommand($, root, 'compile').catch(() => false))) break
+      compiled = true
+    }
+  }
+  if (compiled) return { message: `dbt compile ran, but ${model} has no compiled SQL: is it a model of this project?` }
+  return {
+    message: sawModel
+      ? `${model} has no current compiled SQL and dbt compile did not finish: run dbt compile, then /sql-graph ${model}.`
+      : `${model} is not in the project's manifest: run dbt compile, then /sql-graph ${model}.`,
+  }
+}
+

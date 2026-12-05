@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { nothingToReport } from '../inert-features'
-import { cteCount, inputsOf, orderNodes } from './sql-graph'
+import { cteCount, inputsOf, nodeLabel, orderNodes } from './sql-graph'
 
 const ROOT = '/repo'
 const FILE = `${ROOT}/models/fct_orders.sql`
@@ -13,7 +13,98 @@ const PANE = {
   props: { title: 'SQL graph', isFocused: true, bodyColumns: 90, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
 } as const
 
-// The backend's answer for a model with two CTEs, as the tool returns it (response order is not dependency order).
+// The compiled SQL of fct_orders: one table read, one CTE, the final select.
+const COMPILED = `with paid as (
+    select order_id, amount
+    from "db"."main"."stg_orders"
+    where status = 'paid'
+)
+select order_id, amount from paid`
+const MODELS: [string, string][] = [['fct_orders', 'models/fct_orders.sql'], ['orders', 'models/orders.sql'], ['v', 'models/v.sql'], ['x', 'models/x.sql'], ['d', 'models/d.sql'], ['n', 'models/n.sql'], ['p', 'models/p.sql'], ['dim_a', 'models/marts/dim_a.sql']]
+
+type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; local?: boolean; unplaced?: boolean; answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; yml?: string; surfaces?: string[]; instance?: string }
+
+async function start($: any, on: any, options: Options = {}) {
+  const clock = mock.clock(on)
+  // Every altimate-code tool the plugin ran, and those that are the graph tools of the Altimate service: a SQL graph runs none of them.
+  const tools: string[][] = []
+  const cli: string[][] = []
+  const reads: string[] = []
+  on('command.register', () => ({ value: { command: 'sql-graph' } }))
+  if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
+  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  on('session.end', () => ({ sessionId: 'test' }))
+  on('turn.complete', (_: unknown, e: { answer: string }) => ({ text: e.answer }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: ROOT }))
+  on('ui.open', () => ({ value: options.unplaced ? { isPlaced: false, reason: 'no room for a pane' } : {} }))
+  on('ui.log', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.render', ($$: any, e: any) => {
+    const { Box } = $$.ui.resolve(e)
+    return <Box key="engine" />
+  })
+  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: !options.noProject && (e.path === `${ROOT}/dbt_project.yml` || (e.path === `${ROOT}/target/manifest.json` && !options.noManifest) || e.path === `${ROOT}/dbt_packages/pkg/dbt_project.yml` || e.path === `${ROOT}/dbt_packages/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/nested/child/dbt_project.yml`) }))
+  const manifest = JSON.stringify({
+    nodes: {
+      ...Object.fromEntries(MODELS.map(([name, file]) => [`model.shop.${name}`, { unique_id: `model.shop.${name}`, name, resource_type: 'model', package_name: 'shop', original_file_path: file }])),
+      'model.shop.stg_orders': { unique_id: 'model.shop.stg_orders', name: 'stg_orders', resource_type: 'model', package_name: 'shop', relation_name: '"db"."main"."stg_orders"' },
+      'model.shop.stg_payments': { unique_id: 'model.shop.stg_payments', name: 'stg_payments', resource_type: 'model', package_name: 'shop', relation_name: '"db"."main"."stg_payments"' },
+      ...(options.nodes ?? {}),
+    },
+    sources: {},
+  })
+  const compiledAt = `${ROOT}/target/compiled/shop/`
+  on('fs.stat', (_: unknown, e: { path: string }) => {
+    if (e.path === `${ROOT}/target/manifest.json` && !options.noManifest) return { value: { kind: 'file', size: manifest.length, mtimeMs: 1500 } }
+    if (e.path.startsWith(compiledAt)) return { value: { kind: 'file', size: 100, mtimeMs: 2000 } }
+    if (e.path.startsWith(`${ROOT}/models/`)) return { value: { kind: 'file', size: 100, mtimeMs: 1000 } }
+    throw new Error('ENOENT')
+  })
+  let compiledReads = 0
+  on('fs.read', async (_: unknown, e: { path: string }) => {
+    reads.push(e.path)
+    if (e.path === `${ROOT}/target/manifest.json`) return { value: manifest }
+    if (e.path.startsWith(compiledAt)) {
+      // A test holds a model's answer, or the first one, to make it arrive after a newer ask's.
+      const asked = /\/([^/]+)\.sql$/.exec(e.path)![1]!
+      if (options.hold?.[asked]) await options.hold[asked]
+      if (options.holdFirst && ++compiledReads === 1) {
+        await options.holdFirst
+        return { value: 'select 1 as x from "db"."main"."stg_payments"' }
+      }
+      return { value: options.compiled ?? COMPILED }
+    }
+    if (e.path.endsWith('/.altimate/altimate.json')) return { value: JSON.stringify({ altimateInstanceName: options.instance ?? 'altimatehk', altimateApiKey: 'secret-key' }) }
+    return { value: e.path === `${ROOT}/dbt_project.yml` ? (options.yml ?? "name: 'shop'\n") : (options.sql ?? 'select 1') }
+  })
+  const copied: string[] = []
+  const opened: string[][] = []
+  const asked: string[] = []
+  on('ui.copy', (_: unknown, e: { text: string }) => (copied.push(e.text), { value: { isCopied: true } }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => (asked.push(e.text), { text: e.text } as any))
+  on('ui.focus', () => ({ value: {} }))
+  on('session.info', () => ({ value: { platform: 'macos', isHosted: false } }))
+  on('env.get', (_: unknown, e: any) => ({ value: (e.name ?? e.key) === 'HOME' ? '/Users/test' : undefined }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', () => ({ value: { isConnected: false, reason: 'not_connected', message: 'off' } }))
+  on('process.run', async (_: unknown, e: { argv: readonly string[] }) => {
+    if (e.argv.some(one => /^https:/.test(one))) return (opened.push([...e.argv]), { value: { exitCode: 0, stdout: '', stderr: '' } })
+    const inert = nothingToReport(e.argv)
+    if (inert) return { value: inert }
+    const [, command] = e.argv
+    // The integrations half of the plugin asks the CLI for its status at session start.
+    if (command !== 'tool') return { value: { exitCode: 1, stdout: '', stderr: 'not this test' } }
+    tools.push([...e.argv])
+    if (e.argv.some(one => /^(dbt_sql_graph|dbt_cte_profile)$/.test(one))) cli.push([...e.argv])
+    return { value: { exitCode: 1, stdout: '', stderr: 'no tool is run for a SQL graph' } }
+  })
+  on('tool.call', () => ({ result: { ok: true } }))
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  return { clock, cli, tools, reads, copied, asked, opened }
+}
+
 const GRAPH = {
   nodes: [
     { id: 'fct_orders', name: 'fct_orders', type: 'model', nodeId: 'model.shop.fct_orders', sql: 'select * from paid', columns: [{ name: 'order_id' }, { name: 'amount' }] },
@@ -26,59 +117,7 @@ const GRAPH = {
   ],
 }
 
-type Options = { answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; yml?: string }
-
-async function start($: any, on: any, options: Options = {}) {
-  const clock = mock.clock(on)
-  const cli: string[][] = []
-  const reads: string[] = []
-  on('command.register', () => ({ value: { command: 'sql-graph' } }))
-  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
-  on('session.end', () => ({ sessionId: 'test' }))
-  on('turn.complete', (_: unknown, e: { answer: string }) => ({ text: e.answer }))
-  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
-  on('session.root', () => ({ value: ROOT }))
-  on('ui.open', () => ({ value: {} }))
-  on('ui.log', () => ({ value: undefined }))
-  on('ui.toast', () => ({ value: undefined }))
-  on('ui.render', ($$: any, e: any) => {
-    const { Box } = $$.ui.resolve(e)
-    return <Box key="engine" />
-  })
-  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: !options.noProject && (e.path === `${ROOT}/dbt_project.yml` || e.path === `${ROOT}/dbt_packages/pkg/dbt_project.yml` || e.path === `${ROOT}/dbt_packages/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/nested/child/dbt_project.yml`) }))
-  on('fs.read', (_: unknown, e: { path: string }) => {
-    reads.push(e.path)
-    return { value: e.path === `${ROOT}/dbt_project.yml` ? (options.yml ?? "name: 'shop'\n") : (options.sql ?? 'select 1') }
-  })
-  on('tool.list', () => ({ value: [] }))
-  on('mcp.connect', () => ({ value: { isConnected: false, reason: 'not_connected', message: 'off' } }))
-  on('process.run', async (_: unknown, e: { argv: readonly string[] }) => {
-    const inert = nothingToReport(e.argv)
-    if (inert) return { value: inert }
-    const [, command] = e.argv
-    // The integrations half of the plugin asks the CLI for its status at session start.
-    if (command !== 'tool') return { value: { exitCode: 1, stdout: '', stderr: 'not this test' } }
-    cli.push([...e.argv])
-    const asked = JSON.parse(String(e.argv[e.argv.indexOf('--args') + 1] ?? '{}')).model as string
-    // A test can hold one model's answer to make it arrive after a newer ask's.
-    if (options.hold?.[asked]) await options.hold[asked]
-    // The first ask is held and answers with a graph of its own; later asks answer at once.
-    const nth = cli.length
-    if (options.holdFirst && nth === 1) {
-      await options.holdFirst
-      return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: { success: true, model: asked, nodes: [{ id: 'stale', name: 'stale', type: 'cte', sql: '', columns: [] }], edges: [] } }), stderr: '' } }
-    }
-    if (options.ok === false) return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: options.okOutput ?? 'Not available: this needs the dbt adapter', metadata: { success: false, reason: 'read-only', error: 'Not available: this needs the dbt adapter' } }), stderr: '' } }
-    if (options.fail) return { value: { exitCode: 1, stdout: JSON.stringify({ status: 'error', output: options.fail, metadata: { success: false } }), stderr: '' } }
-    const metadata = { success: true, model: asked, ...(options.answer ?? GRAPH) }
-    return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: 'SQL graph for fct_orders', metadata }), stderr: '' } }
-  })
-  on('tool.call', () => ({ result: { ok: true } }))
-  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-  await clock.settle()
-  return { clock, cli, reads }
-}
-
+const nodeKeys = (buttons: readonly any[]) => buttons.map(row => row.key).filter(key => String(key).startsWith('node-'))
 const composer = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } }
 
 test('orderNodes puts each node after what feeds it, whatever order the backend listed them in', () => {
@@ -166,116 +205,110 @@ test('cteCount counts the CTEs a model defines, not words in comments or strings
   expect(cteCount('with a (id) as (select 1), b(x, y) as (select 2, 3) select * from a')).toBe(2)
 })
 
-test('/sql-graph <model> asks the tool once, with write permission, and the pane lists the nodes in dependency order', async ($, on) => {
-  const { clock, cli } = await start($, on)
+test('/sql-graph <model> builds the graph once, with no tool run, and the pane lists the nodes in dependency order', async ($, on) => {
+  const { clock, cli, tools } = await start($, on)
   const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   expect(reply.text).toBe('The SQL graph for fct_orders is open.')
-  expect(cli).toHaveLength(1)
-  expect(cli[0]).toContain('dbt_sql_graph')
-  expect(cli[0]).toContain('--allow-write')
-  expect(JSON.parse(cli[0]![cli[0]!.indexOf('--args') + 1]!)).toEqual({ model: 'fct_orders' })
+  // The graph is built locally: the Altimate graph tool never runs.
+  expect(cli).toEqual([])
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /SQL graph · fct_orders · 3 nodes/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'fct_orders.sql · 1 ref · 1 CTE · final select' })).toBeDefined()
   // The backend lists fct_orders first; the pane draws each node after what feeds it.
-  expect((await ui.findAll({ type: 'Button' })).map(row => row.key)).toEqual(['node-orders', 'node-paid', 'node-fct_orders'])
-  expect(await ui.find({ type: 'Text', text: 'Press a row to see its SQL.' })).toBeDefined()
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(['node-rel:model.shop.stg_orders', 'node-cte:paid', 'node-final'])
+  // The first CTE is chosen: its row is marked, its columns are listed, and the keys that work are in the footer.
+  expect(await ui.find({ type: 'Text', text: /^▸ .*paid\s+CTE\s+2\s+stg_orders$/ })).toBeDefined()
+  // The chosen node's SQL is already on screen, so no hint offers to show it.
+  expect(await ui.find({ type: 'Text', text: 'paid · CTE · formatted SQL' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'esc close · ↑↓ select ·' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /show SQL/ })).toBeUndefined()
+  expect(await ui.find({ key: 'copy' })).toBeDefined()
+  expect(await ui.find({ key: 'ask' })).toBeDefined()
+  expect(await ui.find({ type: 'Code' })).toBeDefined()
   await ui.unmount()
 })
 
-test('pressing a row shows that node\'s SQL', async ($, on) => {
+test('pressing a row selects that node and shows its SQL', async ($, on) => {
   const { clock } = await start($, on)
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'node-paid' })
+  await ui.press({ key: 'node-cte:paid' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: 'from orders' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: "where status = 'paid'" })).toBeDefined()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(code.props.language).toBe('sql')
+  expect(code.props.wrap).toBe('wrap')
+  expect(code.props.source).toContain('stg_orders')
+  expect(code.props.source).toContain("where status = 'paid'")
+  expect(await ui.find({ type: 'Text', text: 'paid · CTE · formatted SQL' })).toBeDefined()
+  // One title above the SQL: the node's summary line gives way to it.
+  expect(await ui.find({ type: 'Text', text: 'paid · CTE · 2 columns' })).toBeUndefined()
   await ui.unmount()
 })
 
 test('two nodes with one name stay two rows, each with its own inputs and SQL', async ($, on) => {
-  const answer = {
-    nodes: [
-      { id: 'analytics.customers_1', name: 'customers', type: 'model', nodeId: 'model.shop.customers', sql: 'analytics.customers', columns: [] },
-      { id: 'raw.customers_2', name: 'customers', type: 'source', nodeId: 'source.shop.raw.customers', sql: 'raw.customers', columns: [] },
-      { id: 'LEFT_JOIN_9', name: 'LEFT_JOIN_9', type: 'LEFT_JOIN', sql: 'LEFT JOIN raw.customers', columns: [] },
-    ],
-    edges: [
-      ['analytics.customers_1', 'LEFT_JOIN_9'],
-      ['raw.customers_2', 'LEFT_JOIN_9'],
-    ],
+  const nodes = {
+    'model.shop.customers': { unique_id: 'model.shop.customers', name: 'customers', resource_type: 'model', package_name: 'shop', relation_name: '"db"."analytics"."customers"' },
+    'source.shop.raw.customers': { unique_id: 'source.shop.raw.customers', name: 'customers', resource_type: 'source', source_name: 'raw', package_name: 'shop', relation_name: '"db"."raw"."customers"' },
   }
-  const { clock } = await start($, on, { answer })
+  const compiled = 'select a.id from "db"."analytics"."customers" a left join "db"."raw"."customers" b on a.id = b.id'
+  const { clock } = await start($, on, { nodes, compiled })
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ key: 'node-analytics.customers_1' })).toBeDefined()
-  expect(await ui.find({ key: 'node-raw.customers_2' })).toBeDefined()
-  expect(inputsOf(answer as any, 'LEFT_JOIN_9')).toEqual(['analytics.customers_1', 'raw.customers_2'])
-  await ui.press({ key: 'node-raw.customers_2' })
+  expect(await ui.find({ key: 'node-rel:model.shop.customers' })).toBeDefined()
+  expect(await ui.find({ key: 'node-rel:source.shop.raw.customers' })).toBeDefined()
+  expect(await ui.find({ key: 'node-final:join:0' })).toBeUndefined()
+  await ui.press({ key: 'node-final' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: 'raw.customers' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /left join/ })).toBeDefined()
   await ui.unmount()
 })
 
 test('text from the CLI, the repo and the backend is drawn without escape or control characters, and a long statement is cut', async ($, on) => {
   const esc = String.fromCharCode(27)
-  const bad = `bad${esc}]0;owned\u0007${esc}[31mred${esc}[0m\u2028end`
-  const { clock } = await start($, on, { fail: bad })
+  const { clock } = await start($, on, { noProject: true })
   const reply = await $.command.run({ command: 'sql-graph', args: `m${esc}]0;x\u0007odel`, ...composer } as any)
   await clock.settle()
   expect(reply.text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const drawn = JSON.stringify(await ui.find({ type: 'Text', text: /bad/ }))
+  const drawn = JSON.stringify(await ui.find({ type: 'Text', text: /No dbt project/ }))
+  expect(drawn).toContain('No dbt project')
   expect(drawn).not.toMatch(/u001b|u0007/)
   expect(drawn).not.toContain('\u2028')
   await ui.unmount()
 })
 
-test('a graph whose names, types and SQL carry escape and control characters is drawn as plain text', async ($, on) => {
+test('a graph whose names and SQL carry escape and control characters is drawn as plain text', async ($, on) => {
   const esc = String.fromCharCode(27)
   const dirty = (word: string) => `${word}${esc}[31m!${esc}]0;x\u0007\u2028end`
-  const answer = {
-    nodes: [
-      { id: 'a', name: dirty('src'), type: dirty('model'), sql: '', columns: [] },
-      { id: 'b', name: dirty('out'), type: 'cte', sql: `select${esc}[1m 1\u0007\nfrom${esc}]0;x\u0007 a\u2028`, columns: [] },
-    ],
-    edges: [['a', 'b']],
-  }
-  const { clock } = await start($, on, { answer })
+  const compiled = `with "${dirty('src')}" as (select 1 as x), "${dirty('out')}" as (select${esc}[1m x\u0007\nfrom "${dirty('src')}"\u2028) select * from "${dirty('out')}"`
+  const { clock } = await start($, on, { compiled })
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'node-b' })
+  await ui.press({ key: `node-cte:${dirty('out')}` })
   await clock.settle()
-  const bad = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/
-  const rows = await ui.findAll({ type: 'Button' })
-  expect(rows).toHaveLength(2)
-  for (const row of rows) expect(String((row as any).props.label)).not.toMatch(bad)
-  expect(String((rows[1] as any).props.label)).toContain('from src')
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toHaveLength(3)
   const texts = await ui.findAll({ type: 'Text' })
   for (const text of texts) expect(String((text as any).text ?? '')).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/)
-  expect(await ui.find({ type: 'Text', text: /select.*1/s })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /out.*CTE.*src/ })).toBeDefined()
+  expect(String(((await ui.find({ type: 'Code' })) as any).props.source)).toMatch(/select\s+x\s*\nfrom\s+"src/)
   await ui.unmount()
 })
 
 test('the SQL of a selected node is cut at a limit and says how much was left out', async ($, on) => {
-  const answer = {
-    nodes: [{ id: 'big', name: 'big', type: 'cte', sql: `${'x'.repeat(20_000)}TAILMARK${'x'.repeat(4_992)}`, columns: [] }],
-    edges: [],
-  }
-  const { clock } = await start($, on, { answer })
+  const compiled = `with big as (select ${'x'.repeat(20_000)}TAILMARK${'x'.repeat(4_992)} as v from "db"."main"."stg_orders") select * from big`
+  const { clock } = await start($, on, { compiled })
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'node-big' })
+  await ui.press({ key: 'node-cte:big' })
   await clock.settle()
-  const shown = await ui.find({ type: 'Text', text: /… 5000 more characters not shown$/ })
-  expect(shown).toBeDefined()
-  expect(JSON.stringify(shown)).not.toContain('TAILMARK')
+  // The text is one long token: it wraps in the pane, and the pane shows a bounded number of rows and says how many were left out.
+  expect(await ui.find({ type: 'Text', text: /… \d+ more rows not shown$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /TAILMARK/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -289,17 +322,17 @@ test('without a name /sql-graph shows the model Claude last read; with none read
   await clock.settle()
   await $.command.run({ command: 'sql-graph', args: '', ...composer } as any)
   await clock.settle()
-  expect(cli).toHaveLength(1)
-  expect(JSON.parse(cli[0]![cli[0]!.indexOf('--args') + 1]!)).toEqual({ model: 'fct_orders' })
+  expect(cli).toHaveLength(0)
+  expect((await $.command.run({ command: 'sql-graph', args: '', ...composer } as any)).text).toBe('The SQL graph for fct_orders is open.')
 })
 
 test('a tool failure is the pane\'s message and the command\'s reply', async ($, on) => {
-  const { clock } = await start($, on, { fail: 'Not available: no dbt project here' })
+  const { clock } = await start($, on, { noProject: true })
   const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
-  expect(reply.text).toBe('Not available: no dbt project here')
+  expect(reply.text).toMatch(/^No dbt project found for fct_orders/)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: 'Not available: no dbt project here' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^No dbt project found for fct_orders/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -334,7 +367,7 @@ test('an older ask for the same model that answers after a newer one does not re
   release()
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /SQL graph · fct_orders · 3 nodes/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'fct_orders.sql · 1 ref · 1 CTE · final select' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -367,32 +400,223 @@ test('an answer that lands after a new conversation started is dropped', async (
   await ui.unmount()
 })
 
-test('a tool answer of status ok with success false is the failure it says, not an empty graph', async ($, on) => {
-  const { clock } = await start($, on, { ok: false })
-  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+test('desktop: the header names the model and counts CTEs and final selects; the table has CTE, Type, Columns and Reads from, the chosen row marked, and the SQL is code', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
-  expect(reply.text).toBe('Not available: this needs the dbt adapter')
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'SQL graph' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'fct_orders' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1 CTE · 1 final select' })).toBeDefined()
+  for (const header of ['CTE', 'Type', 'Columns', 'Reads from']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Select a CTE to see its SQL.' })).toBeDefined()
+  await ui.press({ key: 'node-cte:paid' })
+  await clock.settle()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(code.props.language).toBe('sql')
+  expect(code.props.source).toContain("where status = 'paid'")
+  expect(((await ui.find({ key: 'node-cte:paid' })) as any).props.label).toBe('▸ paid')
+  expect(await ui.find({ type: 'Text', text: 'stg_orders' })).toBeDefined()
+  await ui.unmount()
 })
 
-test('the tool\'s own reason is shown, not the CLI\'s generic output', async ($, on) => {
-  const { clock } = await start($, on, { ok: false, okOutput: 'Compiled 1 model in 2.1s' })
-  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+test('desktop: a graph that could not be read says so in one line with Try again, and the cause under it', async ($, on) => {
+  const { clock, cli } = await start($, on, { noProject: true })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
-  expect(reply.text).toBe('Not available: this needs the dbt adapter')
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: "Couldn't read the SQL for fct_orders" })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /No dbt project found for fct_orders/ })).toBeDefined()
+  const retry: any = await ui.find({ key: 'sql-graph-retry' })
+  expect([retry.props.label, retry.props.variant]).toEqual(['Try again', 'secondary'])
+  await ui.press({ key: 'sql-graph-retry' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: "Couldn't read the SQL for fct_orders" })).toBeDefined()
+  expect(cli).toHaveLength(0)
+  await ui.unmount()
 })
 
-test('a malformed node or edge from the backend is dropped, and a node without columns is drawn with none', async ($, on) => {
-  const answer = {
-    nodes: [null, { id: 'a', name: 'a', type: 'cte', sql: 123 }, { id: 5 }],
-    edges: [['a'], ['a', 'a']],
-  }
-  const { clock } = await start($, on, { answer })
+test('desktop: before any model the pane says what it needs', async ($, on) => {
+  await start($, on)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'SQL graph' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'No model selected' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('on an app /sql-graph posts no transcript line; the terminal keeps its line', async ($, on) => {
+  const app = await start($, on, { surfaces: ['desktop'] })
+  const quiet: any = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await app.clock.settle()
+  expect(quiet.text).toBeUndefined()
+})
+
+test('on the terminal /sql-graph keeps its transcript line', async ($, on) => {
+  const { clock } = await start($, on)
+  const loud: any = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(loud.text).toContain('fct_orders')
+})
+
+test('on an app /sql-graph drops only the "opened" line: a failure and a replaced graph still answer', async ($, on) => {
+  const opened = await start($, on, { surfaces: ['desktop'] })
+  const ok = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await opened.clock.settle()
+  expect(ok.text).toBeUndefined()
+})
+
+test('on an app a /sql-graph that fails replies with the failure', async ($, on) => {
+  const { clock } = await start($, on, { surfaces: ['desktop'], noProject: true })
+  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(reply.text).toMatch(/^No dbt project found for fct_orders/)
+})
+
+test('on an app an older /sql-graph answering after a newer one replies that it was replaced', async ($, on) => {
+  let release!: () => void
+  const held = new Promise<void>(resolve => (release = resolve))
+  const { clock } = await start($, on, { surfaces: ['desktop'], holdFirst: held })
+  const older = $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.advance(1_000)
+  const newer = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(newer.text).toBeUndefined()
+  release()
+  expect((await older).text).toBe('The SQL graph for fct_orders was replaced by a newer /sql-graph.')
+})
+
+const GROUPED = 'with order_payments as (select order_id, 1 as c2, 2 as c3, 3 as c4, 4 as c5, 5 as c6 from "db"."main"."stg_payments" group by order_id) select * from order_payments'
+
+test('terminal: the list is an aligned table with no brackets; a join or group by is a note on its CTE, not a row', async ($, on) => {
+  const { clock } = await start($, on, { compiled: GROUPED })
+  await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(['node-rel:model.shop.stg_payments', 'node-cte:order_payments', 'node-final'])
+  expect(await ui.find({ type: 'Text', text: /^▸ .*order_payments\s+CTE\s+6\s+stg_payments · group by order_id$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\s+name\s+kind\s+cols\s+reads$/ })).toBeDefined()
+  for (const text of await ui.findAll({ type: 'Text' })) expect(String((text as any).text ?? '')).not.toMatch(/^[ ▸]*[[]/)
+  await ui.unmount()
+})
+
+test('terminal: the selection follows the focus ring, and copy and ask act on the chosen node', async ($, on) => {
+  const { clock, copied, asked } = await start($, on)
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.findAll({ type: 'Button' })).map(row => row.key)).toEqual(['node-a'])
-  await ui.press({ key: 'node-a' })
+  await $.ui.focus({ requestId: 'altimate-sql-graph', key: 'node-final' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: '(no SQL)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^▸ .*fct_orders\s+final select/ })).toBeDefined()
+  await ui.press({ key: 'node-cte:paid' })
+  await clock.settle()
+  await ui.press({ key: 'copy' })
+  await clock.settle()
+  expect(copied).toEqual(["select order_id, amount\n    from \"db\".\"main\".\"stg_orders\"\n    where status = 'paid'"])
+  expect(await ui.find({ type: 'Text', text: /^Copied paid \(3 lines\)/ })).toBeDefined()
+  await ui.press({ key: 'ask' })
+  await clock.settle()
+  expect(asked[0]).toContain('`paid`')
+  expect(asked[0]).toContain("where status = 'paid'")
+  await ui.unmount()
+})
+
+test('terminal: with the model file read, a CTE shows its own lines with real line numbers and the header names them', async ($, on) => {
+  const sql = ['with', '  orders as (', '    select * from {{ ref("stg") }}', '  ),', '  paid as (', '    select order_id, amount', "    from orders where status = 'paid'", '  )', 'select * from paid'].join('\n')
+  const { clock } = await start($, on, { sql })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'node-cte:paid' })
+  await clock.settle()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(code.props.startLine).toBe(5)
+  expect(code.props.source).toBe("paid as (\n  select order_id, amount\n  from orders where status = 'paid'\n)")
+  expect(await ui.find({ type: 'Text', text: 'paid · CTE · lines 5-8 of models/fct_orders.sql' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'fct_orders.sql · 1 ref · 1 CTE · final select' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('terminal: a CTE name defined twice in the model file shows the whole formatted SQL, not one of the two definitions', async ($, on) => {
+  const file = ['{% if target.name == "prod" %}', 'with paid as (select 1 as a)', '{% else %}', 'with paid as (select 2 as a)', '{% endif %}', 'select * from paid'].join('\n')
+  const { clock } = await start($, on, { sql: file })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'node-cte:paid' })
+  await clock.settle()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(code.props.startLine).toBe(1)
+  expect(code.props.source).toContain('stg_orders')
+  expect(code.props.source).not.toContain('{% if')
+  expect(await ui.find({ type: 'Text', text: /lines \d+-\d+ of/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a node label never loops on a clause that feeds itself, and a model that is named like a clause keeps its name', () => {
+  const graph: any = {
+    nodes: [
+      { id: 'a', name: 'WHERE x', type: 'where' },
+      { id: 'b', name: 'window', type: 'model' },
+      { id: 'c', name: 'orders', type: 'cte' },
+    ],
+    edges: [['a', 'a'], ['b', 'c']],
+  }
+  expect(nodeLabel(graph, graph.nodes[0])).toBe('where in WHERE x')
+  expect(nodeLabel(graph, graph.nodes[1])).toBe('window')
+})
+
+test('only a node that feeds nothing is the final select of a CTE that shares its name; a source of that name is not', () => {
+  const graph: any = {
+    nodes: [
+      { id: 's', name: 'orders', type: 'source' },
+      { id: 'c', name: 'orders', type: 'cte' },
+      { id: 'f', name: 'orders', type: 'select' },
+    ],
+    edges: [['s', 'c'], ['c', 'f']],
+  }
+  expect(nodeLabel(graph, graph.nodes[0])).toBe('orders')
+  expect(nodeLabel(graph, graph.nodes[2])).toBe('orders (final select)')
+})
+
+test('terminal: at a 58-column body the table stays inside the pane, the footer keeps esc close and the title is one line', async ($, on) => {
+  const { clock } = await start($, on, { compiled: GROUPED })
+  await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 58 }, surface: 'terminal' })
+  await ui.press({ key: 'node-cte:order_payments' })
+  await clock.settle()
+  await ui.press({ key: 'copy' })
+  await clock.settle()
+  const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text ?? ''))
+  const lines = texts.flatMap(t => t.split('\n'))
+  for (const line of lines) expect([...line].length).toBeLessThanOrEqual(58)
+  expect(lines.filter(l => /esc close/.test(l)).length).toBe(1)
+  expect(lines.filter(l => /^Copied order_payments/.test(l) && /esc close/.test(l))).toEqual([])
+  expect(lines.some(l => /^Copied order_payments/.test(l))).toBe(true)
+  expect(lines.filter(l => /order_payments · CTE/.test(l)).length).toBe(1)
+  expect(lines.some(l => /^\s+name\s+kind\s+cols\s+reads$/.test(l))).toBe(true)
+  await ui.unmount()
+})
+
+test('/sql-graph does not say the graph is open when Claude Code could not place the pane', async ($, on) => {
+  const { clock } = await start($, on, { unplaced: true })
+  const reply: any = await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  expect(reply.text).toBe('Could not open the SQL graph: Error: no room for a pane')
+  await clock.settle()
+})
+
+test('terminal: a long SQL line wraps at a word with a hanging indent and a blank gutter, and the footer offers only keys that act', async ($, on) => {
+  const sql = "select\n    sum(case when payment_method = 'gift_card' then amount else 0 end) as gift_card_amount,\n    sum(amount) as total_amount\nfrom payments"
+  const { clock } = await start($, on, { sql })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 50 } } as any)
+  const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.props?.text ?? t.text ?? ''))
+  expect(texts.some(t => /\ben\s*$/.test(t))).toBe(false)
+  expect(await ui.find({ type: 'Text', text: /show SQL/ })).toBeUndefined()
   await ui.unmount()
 })

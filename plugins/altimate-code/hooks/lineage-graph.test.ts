@@ -18,9 +18,11 @@ import {
   type Segment,
   severityOf,
   subgraph,
+  svgColumns,
   toSvg,
   touchedColumns,
   upstreamArt,
+  walkTargets,
   warehouseEdges,
 } from './lineage-graph'
 
@@ -62,6 +64,12 @@ export const MANIFEST = {
 }
 
 const text = (rows: Segment[][]) => rows.map(row => row.map(one => one.text).join('').trimEnd())
+
+test('a narrow pane keeps names of twelve characters or fewer whole', () => {
+  const graph = buildGraph(MANIFEST)
+  const rows = text(upstreamArt(graph, 'model.shop.fct_orders', false, 20))
+  expect(rows.join('\n')).toContain('stg_payments')
+})
 
 test('upstream brackets each parent’s parents into it, and the parents into the model', () => {
   const graph = buildGraph(MANIFEST)
@@ -473,4 +481,31 @@ test('a model with raw_code and no compiled_code (a `dbt parse` manifest) is mar
   })
   expect(graph.nodes['model.shop.parsed']!.uncompiled).toBe(true)
   for (const id of ['model.shop.compiled', 'model.shop.old', 'test.shop.nn', 'source.shop.raw.orders']) expect(graph.nodes[id]!.uncompiled).toBeUndefined()
+})
+
+test('the Svg leaves out a level with nothing on it: a model with no downstream is narrower than the full five levels', () => {
+  const a = 'model.shop.a'
+  const b = 'model.shop.b'
+  const graph = buildGraph({
+    nodes: {
+      [a]: { resource_type: 'model', name: 'a' },
+      [b]: { resource_type: 'model', name: 'b', depends_on: { nodes: [a] } },
+    },
+  })
+  const width = (id: string) => Number(/width="(\d+)"/.exec(toSvg(graph, id))![1])
+  // b has one parent and nothing downstream: the two empty levels beside it are not drawn.
+  const leaf = svgColumns(graph, b)
+  expect(leaf.every(column => column.length > 0)).toBe(true)
+  expect(leaf.length).toBeLessThan(5)
+  expect(width(b)).toBe(170 * leaf.length + 20)
+  expect(width(a)).toBe(170 * svgColumns(graph, a).length + 20)
+})
+
+test('the downstream walk visits siblings in the order the graph draws them, not by name or reach', () => {
+  const graph = {
+    nodes: Object.fromEntries(['m', 'zebra', 'alpha', 'leaf'].map(id => [id, { id, name: id, type: 'model' }])),
+    parents: { zebra: ['m'], alpha: ['m'], leaf: ['alpha'] },
+    children: { m: ['zebra', 'alpha'], alpha: ['leaf'] },
+  } as any
+  expect(walkTargets(graph, 'm', 'down').map(node => node.name)).toEqual(['zebra', 'alpha'])
 })

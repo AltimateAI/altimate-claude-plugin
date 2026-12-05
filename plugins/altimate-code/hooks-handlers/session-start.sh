@@ -15,12 +15,8 @@ MODE="$(altimate_data_mode)"
 
 # Both modes: copy the linked Altimate workspace's skills into the project's
 # `.claude/skills/` (see sync-workspace-skills.py) so they load as Claude Code
-# skills. altimate-code also writes these copies when refresh-skills.sh asks it to
-# (ALTIMATE_CLAUDE_SKILL_SYNC=1); this copy of the snapshot on disk covers older
-# CLIs and runs before Claude's first reply. A snapshot that was never synced, or not
-# for an hour, is refreshed in the background by refresh-skills.sh without
-# delaying the session; Claude Code's skill watcher loads the copies when it
-# finishes. Set ALTIMATE_CLAUDE_SKILL_SYNC=0 to turn all of this off; the copies
+# skills. this copy of the snapshot on disk runs before Claude's first reply; the
+# background refresh is disabled (see disabled-workspace/). Set ALTIMATE_CLAUDE_SKILL_SYNC=0 to turn all of this off; the copies
 # made earlier are then removed.
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
 HANDLERS="$(dirname "$0")"
@@ -50,7 +46,6 @@ elif command -v python3 >/dev/null 2>&1; then
       RELOAD=',
     "reloadSkills": true'
     fi
-    CLAUDE_PROJECT_DIR="$PROJECT_DIR" bash "$HANDLERS/refresh-skills.sh" --if-stale
   fi
 
   # Marked directories are workspace skill copies (made by this plugin or the CLI); user-written skills carry no marker.

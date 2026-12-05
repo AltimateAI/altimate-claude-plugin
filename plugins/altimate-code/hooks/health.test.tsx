@@ -495,11 +495,23 @@ test('edits made before the baseline lands are checked once it has', async ($, o
   expect(toasts).toEqual(['◆ 1 new health issue · stg_orders: hard coded references · /health'])
 })
 
+test('an inconsistency between same-named columns is already there when the baseline lands after the edit, not new', async ($, on) => {
+  let release!: () => void
+  const until = new Promise<void>(resolve => (release = resolve))
+  const INCONSISTENT = insight('stg_orders', STG, 'column_name_inconsistent_desc', undefined, STG_YML)
+  const { clock, toasts } = await start($, on, { runs: [[INCONSISTENT], [INCONSISTENT, NEW_STG]], hold: { at: 0, until } })
+  await $.tool.call(edit(STG))
+  await endTurn($, clock, 't1')
+  release()
+  await clock.settle()
+  expect(toasts).toEqual(['◆ 1 new health issue · stg_orders: hard coded references · /health'])
+})
+
 test('a failed check is not read as a clean one: it is told, and the next change asks again', async ($, on) => {
   const { clock, calls, toasts } = await start($, on, {
     runs: [{ fail: "DataPilot isn't installed in python3. Install the `altimate-datapilot-cli` package" }, [OLD_STG], [OLD_STG, NEW_STG]],
   })
-  expect(toasts).toEqual(["◆ Project health: DataPilot isn't installed in python3. Install the `altimate-datapilot-cli` package"])
+  expect(toasts).toEqual(["◆ The project health check needs the altimate-datapilot-cli package in this project's Python. Install it with pip, then run /health again."])
 
   // The baseline failed: a change asks for it again, which now answers after the edit; the old issues of
   // the edited model cannot be told from the new, so the next check reports all of them.

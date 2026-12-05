@@ -196,6 +196,10 @@ export type DbtFailure = {
   path: string | null
   /** A failed test's failing row count. */
   failures: number | null
+  /** A generic test as a person reads it, from the manifest's test metadata ("accepted_values on stg_orders.status"). */
+  label?: string
+  /** The model (or seed, snapshot) a failed test is attached to, when the manifest says. */
+  model?: string
 }
 
 /** The last failed dbt command Claude ran, offered for Explain and Fix. */
@@ -281,6 +285,8 @@ export type QueryResult = {
   ms: number | null
   at: number
   error: string | null
+  /** The flags the plugin added from /defer and /target to this run ("defer prod-state · target dev"); null when none. */
+  flags?: string | null
   /** Who ran it first: Claude's own `dbt show`, or the person's /dbt-show. A Re-run keeps it. */
   by: 'claude' | 'you'
 }
@@ -350,7 +356,7 @@ export type TaskSummaryView = {
   /** `more`: changed columns past the three traced, counted only. `moreValues`: columns whose values may change past the
    * three shown, traced and in the report. */
   /** id: the model's unique_id when its name may also be another local project's (a package repo and integration_tests). */
-  models: { name: string; id?: string; modelLevel: number | null; columns: SummaryColumn[]; more?: number; moreValues?: number }[]
+  models: { name: string; id?: string; /** The task created this model: its band line is one line, with its column count. */ created?: boolean; columnCount?: number; modelLevel: number | null; columns: SummaryColumn[]; more?: number; moreValues?: number }[]
   /** Models whose SQL could not be read, across every column traced: the reach is a lower bound. */
   unresolved: number
   /** Models read in full that may pass a column on without naming it (`select *`), where no reach was traced. */
@@ -419,6 +425,12 @@ export interface RunsState {
   runs: RunRecord[]
   /** The run the pane shows in full; null for the list. */
   open: string | null
+  /** Whether the open run's passed nodes are listed (an app's detail shows only their count until asked). */
+  passedOpen?: boolean
+  /** The open run's selected result row, as an index into its rows with failures first; the first when absent. */
+  selected?: number
+  /** What the last press did (a copy), shown under the open run; absent for none. */
+  note?: string | null
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -434,6 +446,8 @@ export interface DeferState {
   mode: 'local' | 'remote' | 'none'
   /** The directory passed as `--state`; null when there is none to use. */
   stateDir: string | null
+  /** The environment the state was built from ("prod"), as its manifest says; null when it does not, and the folder's name stands in. */
+  stateEnv?: string | null
   /** Why defer is configured but cannot be applied. */
   reason: string | null
   /** /defer on or off for this session; null follows the project's setting. */
@@ -478,6 +492,18 @@ export interface ToModelState {
 // Team comments: the shared docs' comments on the project's models.
 // Filled in by that feature alone (hooks/features/); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
+  /** Where the work stands: the mapping Claude is working from, the model it wrote, or its compile failing. Unset is the mapping. */
+  phase?: 'mapping' | 'done' | 'failed'
+  /** The model file Claude wrote (as written in the Write/Edit), once it did. */
+  file?: string
+  /** What the written model has: its output columns and the models and sources it reads; set when it compiled. */
+  created?: { columns: number | null; reads: string[] }
+  /** The first error line of a failed compile. */
+  error?: string
+  /** The SQL file is a file of the project (not a selection), so it is still where it was. */
+  sourceKept?: boolean
+  /** The person pressed "Use these": the decision is with Claude. */
+  decided?: boolean
 /** One open comment thread on a shared docs page, as the docs_share_comments tool lists it. */
 export interface CommentsThread {
   shareId: number
@@ -569,14 +595,32 @@ export interface HealthState {
 export interface SqlGraphState {
   /** The model Claude last read or edited, which /sql-graph shows when it is given no name. */
   lastModel: string | null
+  /** The file Claude last read or edited for that model, so the pane can show a CTE's own lines. */
+  lastPath?: string | null
   /** The model the pane shows, with its graph once the tool answered; `request` is the ask that owns it, so an older ask's answer is dropped. */
-  shown: { model: string; request: number; graph: SqlGraphView | null; loading: boolean; message: string | null; selected: string | null } | null
+  shown: {
+    model: string
+    request: number
+    graph: SqlGraphView | null
+    loading: boolean
+    message: string | null
+    selected: string | null
+    /** Whether the selected node's SQL is open under the table. */
+    showSql?: boolean
+    /** The model's file and each CTE's lines in it (by node id), when the file was found. */
+    file?: string | null
+    spans?: Record<string, { start: number; end: number; text: string }>
+    /** One line of feedback for the last copy or ask. */
+    note?: string | null
+  } | null
 }
 
-/** What `dbt_sql_graph` returns: one node per CTE, relation or select, and the edges between them (input id, then consumer id). A node's `id` is unique; its `name` is only what is shown and can repeat. */
+/** The SQL graph the plugin builds from a model's compiled SQL: one node per CTE, relation or select, and the edges between them (input id, then consumer id). A node's `id` is unique; its `name` is only what is shown and can repeat. */
 export interface SqlGraphView {
   nodes: { id: string; name: string; type: string; nodeId?: string; sql: string; columns: { name: string; datatype?: string; expression?: string }[] }[]
   edges: [string, string][]
+  /** The local reader met SQL it cannot read with confidence: the blocks shown are the ones it is sure of. */
+  incomplete?: boolean
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -589,7 +633,7 @@ export interface DocsCandidate {
   /** The model's unique_id: names repeat across packages and versions. */
   id?: string
   column: string
-  lens: 'Original' | 'Alias'
+  lens: 'Original' | 'Alias' | 'Not sure'
 }
 
 /** A description Claude wrote, and the downstream columns that can take it. */
@@ -611,6 +655,10 @@ export interface DocsCoverageView {
   total: number
   /** Output columns without a description. */
   missing: string[]
+  /** Every output column of the model. */
+  columns?: string[]
+  /** The project folder the model belongs to. */
+  root?: string
   hasDescription: boolean
   /** Read from a manifest dbt wrote before the model's last edit; the edit's check reads it again. */
   stale: boolean
@@ -654,6 +702,10 @@ export interface CteProfileState {
   status: 'listing' | 'running' | 'stopping' | 'done' | 'stopped' | 'failed'
   rows: CteRow[]
   message?: string
+  /** The row the terminal pane has chosen (its clause, name and line), whether its SQL is open, and one line about the last copy or ask. */
+  selected?: string
+  showSql?: boolean
+  note?: string | null
 }
 
 declare module 'claude-code' {
@@ -663,6 +715,16 @@ declare module 'claude-code' {
       busy: Busy | null
       message: string | null
       isBandHidden: boolean
+      /** Offers the person dismissed, by provider: the state, source and account each was found in. */
+      dismissed: Record<string, string>
+      /** The person's choice of offering newly found integrations in the band; null until they choose, then the plugin setting applies. */
+      bandOffer: boolean | null
+      /** The provider whose connection details are open in the Integrations pane. */
+      detailsOf: ProviderId | null
+      /** Whether the Integrations pane shows the full text of its error. */
+      errorDetails: boolean
+      /** Whether the scans for new integrations have started in this session. */
+      scansStarted: boolean
       expanded: Expanded | null
       form: Form | null
       /** Shown inside the open form: the provider's refusal or the fields still missing. */
@@ -706,14 +768,16 @@ declare module 'claude-code' {
       /** The environment doctor's answer for the session's dbt project. */
       dbtDoctor: DoctorView | null
       dbtFilesChanged: number
+      /** Which panes have their raw dbt output open (Show details), by pane id. */
+      dbtDetails: Record<string, boolean>
+      /** The dbt command a pane button is running now, so the button says so instead of starting a second one. */
+      dbtButtonRunning: string | null
       /** The query the results pane shows. */
       dbtResult: QueryResult | null
       /** Earlier queries and bookmarks, newest first, for the results pane. */
       dbtHistory: SavedQuery[]
       /** A /dbt-show or Re-run in flight: its label. */
       dbtResultBusy: string | null
-      /** The Min, Default or Max size chosen for a pane, by pane id; a pane without one opens at its default. */
-      paneSizes: Record<string, 'min' | 'default' | 'max'>
       /** The end-of-task column impact summary the band shows; null until a task changes a model. */
       lineageTaskSummary: Shaped<TaskSummaryView | null>
       lineagePlanImpact: Shaped<PlanImpactView | null>

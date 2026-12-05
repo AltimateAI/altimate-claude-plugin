@@ -7,14 +7,19 @@ import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
 import type { RunRecord, RunRow, RunsState } from '../../types'
-import { runTool } from '../altimate-cli'
+import { later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { parseDbtCommand, type DbtInvocation } from '../dbt-command'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
+import { desktopTable, type Cell } from '../desktop-table'
+import { appOnly, causeLine, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
+import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import type { BandUi, FeatureContext } from './index'
 
 const PANE = 'altimate-runs'
 const PANE_TITLE = 'dbt runs'
+// The tab's name: short, so a pane's tab bar does not cut it.
+const PANE_TAB = 'Runs'
 const COMMAND = 'runs'
 const PANE_SIZE = { columns: 90, rows: 30 }
 const STORE_KEY = 'runs'
@@ -28,6 +33,7 @@ export const MAX_MESSAGE = 300
 /** The store's 4 MiB is shared by every feature of the plugin: the runs stay under a quarter of it, in bytes. */
 export const MAX_STORE_BYTES = 1_000_000
 /** Rows the pane draws for one run. */
+const SHOWN_RUNS = 8
 const SHOWN_ROWS = 40
 /** Models named in the line Claude gets, each at most this long. */
 const NAMED = 5
@@ -57,6 +63,16 @@ export type RunView = {
   failed: number
   skipped: number
   results: RunRow[]
+}
+
+/** A command as an app shows it: without the `cd <folder> &&` the plugin adds to replay it, or the environment assignments before dbt. */
+export function shownCommand(line: string): string {
+  let text = line.trim()
+  for (;;) {
+    const next = text.replace(/^cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*&&\s*/, '').replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S*)\s+/, '')
+    if (next === text) return text
+    text = next
+  }
 }
 
 /** The store's runs: session folder → newest first. */
@@ -281,7 +297,10 @@ export function writer(invocations: readonly Invocation[], written: string | nul
 // ---------------------------------------------------------------------------------------------------
 
 /** One run as it is kept: the counts of every node, the rows failures first, each message cut. */
-export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLine' | 'retryLine'>): RunRecord | null {
+/** A record also keeps how many nodes warned, counted before the rows are cut. */
+type Counted = RunRecord & { warned?: number }
+
+export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLine' | 'retryLine'>): Counted | null {
   const completedAt = view.completedAt ?? ''
   // Without an invocation id the finish time stands in; it is only unique per project, so the project is part of it.
   const id = view.invocationId ?? (completedAt ? `${view.projectDir ?? ''}\u0000${completedAt}` : null)
@@ -299,6 +318,7 @@ export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLin
     passed: view.passed,
     failed: view.failed,
     skipped: view.skipped,
+    warned: view.results.filter(row => row.status === 'warn').length,
     rows: rows.slice(0, MAX_ROWS).map(row => ({
       ...row,
       message: row.message === null ? null : row.message.length > MAX_MESSAGE ? `${row.message.slice(0, MAX_MESSAGE)}…` : row.message,
@@ -355,6 +375,82 @@ export function summaryLine(run: RunRecord): string {
   ]
     .filter(part => part !== null)
     .join(', ')
+}
+
+/** A command as the pane shows it: without the `cd <folder> &&` and the environment before dbt, and `dbt` for a launcher path such as `.venv/bin/dbt`. */
+export function shortCommand(line: string): string {
+  return shownCommand(line).replace(/(^|\s)(?:[^\s/]*\/)+dbt(?=\s|$)/g, '$1dbt')
+}
+
+/** A command wrapped at spaces to `width`, a quoted argument kept whole, the lines after the first indented; a token longer than the width keeps its own line. */
+export function wrapCommand(text: string, width: number, indent = 2): string[] {
+  const lines: string[] = []
+  let line = ''
+  for (const token of text.match(/(?:"[^"]*"|'[^']*'|\S)+/g) ?? []) {
+    const lead = lines.length > 0 ? ' '.repeat(indent) : ''
+    if (line === '') line = lead + token
+    else if (line.length + 1 + token.length <= width) line += ` ${token}`
+    else {
+      lines.push(line)
+      line = ' '.repeat(indent) + token
+    }
+  }
+  if (line !== '') lines.push(line)
+  return lines
+}
+
+/** A time as `5:43 PM`, with the date (`Dec 3, 5:43 PM`) when it is not on the same local day as `now`. */
+export function shortWhen(iso: string, now: number): string {
+  const at = new Date(iso)
+  if (Number.isNaN(at.getTime())) return ''
+  const time = at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(/[\u202f\u00a0]/g, ' ')
+  return at.toDateString() === new Date(now).toDateString() ? time : `${at.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${time}`
+}
+
+type Tone = 'success' | 'error' | 'warning' | undefined
+
+/** The icon and colour of a result: ✓ green passed, ✗ red failed, ! yellow warn, – grey skipped. */
+export function statusMark(status: string): { icon: string; tone: Tone } {
+  if (status === 'warn') return { icon: '!', tone: 'warning' }
+  if (PASSED.has(status)) return { icon: '✓', tone: 'success' }
+  if (SKIPPED.has(status)) return { icon: '–', tone: undefined }
+  return { icon: '✗', tone: 'error' }
+}
+
+const warnedOf = (run: RunRecord) => (run as Counted).warned ?? run.rows.filter(row => row.status === 'warn').length
+
+/** What a run came to, failures first: `✗ 1 failed`, `✓ 2 passed`, `! 1 warn`, `– 1 skipped`. */
+export function outcomeParts(run: RunRecord): { text: string; tone: Tone }[] {
+  const warned = warnedOf(run)
+  const passed = Math.max(0, run.passed - warned)
+  const parts: { text: string; tone: Tone }[] = []
+  if (run.failed > 0) parts.push({ text: `✗ ${run.failed} failed`, tone: 'error' })
+  if (passed > 0) parts.push({ text: `✓ ${passed} passed`, tone: 'success' })
+  if (warned > 0) parts.push({ text: `! ${warned} warn`, tone: 'warning' })
+  if (run.skipped > 0) parts.push({ text: `– ${run.skipped} skipped`, tone: undefined })
+  return parts.length > 0 ? parts : [{ text: 'no results', tone: undefined }]
+}
+
+/** A run's header as one line: `dbt build · ✓ 3 passed · 0.2s · 5:43 PM`. */
+export function headline(run: RunRecord, now: number): string {
+  return [`dbt ${run.command}`, outcomeParts(run).map(part => part.text).join(' · '), seconds(run.elapsedSec), shortWhen(run.completedAt, now)].filter(Boolean).join(' · ')
+}
+
+/** A run's result rows, failures first, then the rest in run order. */
+export const orderedRows = (run: RunRecord): RunRow[] => [...run.rows.filter(row => isFailure(row.status)), ...run.rows.filter(row => !isFailure(row.status))]
+
+/** A text cut in the middle with … to at most `max` characters. */
+export function middleCut(text: string, max: number): string {
+  if (text.length <= max) return text
+  const keep = Math.max(1, max - 1)
+  return `${text.slice(0, Math.ceil(keep / 2))}…${text.slice(text.length - Math.floor(keep / 2))}`
+}
+
+/** A result row's name: `accepted_values · stg_orders.status` for a generic test whose model the run lists, else the name cut in the middle. */
+export function nodeLabel(row: RunRow, models: readonly string[], max: number): string {
+  const name = row.name || testLabelFromId(row.uniqueId) || row.uniqueId
+  const parts = row.name && row.uniqueId.startsWith('test.') ? testParts(row.name, row.uniqueId, models) : null
+  return middleCut(parts?.test && parts.model ? `${parts.test} · ${parts.model}` : name, max)
 }
 
 /** The prompt a Re-run fills: the command in a fence. */
@@ -592,71 +688,261 @@ async function record($: EngineInterface, e: BashCall, result?: ToolCallResult):
 
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
-  on('command.run', { command: COMMAND }, async $ => {
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      // A list that cannot be read is a pane that could not open: counted as failed too.
-      await openTracked($, 'runs', async () => {
-        await load($, await $.session.root())
-        return $.ui.open({ id: PANE, title: PANE_TITLE, ...PANE_SIZE, focus: true, closeOnEscape: true })
-      })
-    } catch (error) {
-      return { text: `Could not open the dbt runs: ${String(error)}` }
+      try {
+        // A list that cannot be read is a pane that could not open: counted as failed too.
+        await openTracked($, 'runs', async () => {
+          await load($, await $.session.root())
+          return $.ui.open({ id: PANE, title: PANE_TAB, ...PANE_SIZE, focus: true, closeOnEscape: true })
+        })
+      } catch (error) {
+        return { text: `Could not open the dbt runs: ${String(error)}` }
+      }
+      // On an app the pane opening is the feedback.
+      return (await appOnly($)) ? {} : { text: 'The dbt runs are open.' }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    return { text: 'The dbt runs are open.' }
+  })
+
+  // The arrow keys move the focus ring over the result rows: the row it lands on is the selected one.
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const element = (e as { element?: string; key?: string }).element ?? (e as { key?: string }).key
+    const index = typeof element === 'string' && /^row-\d+$/.test(element) ? Number(element.slice('row-'.length)) : null
+    const state = index === null ? null : await read($, runsAtom)
+    if (index !== null && state?.open && (state.selected ?? 0) !== index) await update($, runsAtom, prev => (prev ? { ...prev, selected: index, note: null } : prev))
+    return next(e)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
+    // Per render: the desktop's text is proportional, so its tables are drawn on the monospaced cell.
+    const onDesktop = isApp(e)
     const state = await read($, runsAtom)
     const runs = state?.runs ?? []
     const open = state?.open ? runs.find(run => run.id === state.open) : undefined
-    const show = (open: string | null) => update($, runsAtom, prev => (prev ? { ...prev, open } : prev))
+    const show = (open: string | null) => update($, runsAtom, prev => (prev ? { ...prev, open, passedOpen: false, selected: 0, note: null } : prev))
+    const select = (index: number) => update($, runsAtom, prev => (prev ? { ...prev, selected: index, note: null } : prev))
     const fill = (text: string) => $.prompt.fill({ text, mode: 'replace' })
 
+    if (onDesktop) {
+      const now = await $.clock.now()
+      const target = open ?? runs[0]
+      const failedRows = target ? target.rows.filter(row => isFailure(row.status)) : []
+      const passedRows = target ? target.rows.filter(row => PASSED.has(row.status)) : []
+      const latest = !!target && runs.find(one => one.project === target.project)?.id === target.id
+      const skippedRows = target ? target.rows.filter(row => SKIPPED.has(row.status)) : []
+      const outcome = (run: RunRecord) => `${run.passed - warnedOf(run)} passed${run.failed > 0 ? `, ${run.failed} failed` : ''}${warnedOf(run) > 0 ? `, ${warnedOf(run)} warn` : ''}${run.skipped > 0 ? `, ${run.skipped} skipped` : ''}`
+      const tone = (run: RunRecord) => (run.failed > 0 ? ('error' as const) : warnedOf(run) > 0 ? ('warning' as const) : ('success' as const))
+      const actions = target
+        ? [
+            latest && target.failed > 0 && target.retryLine ? <Button key="runs-retry" variant="primary" label="Re-run failed" onPress={() => fill(asked(target.retryLine))} /> : null,
+            <Button key="runs-rerun" variant="secondary" label="Re-run" onPress={() => fill(asked(target.commandLine))} />,
+          ]
+        : []
+      if (!target) {
+        return (
+          <Box key="runs" flexDirection="column">
+            {paneHeader({ Box, Text }, { key: 'runs-header', title: PANE_TITLE })}
+            {emptyState({ Box, Text }, { key: 'runs-empty', title: 'No dbt runs in this session yet.', body: 'Runs Claude starts show up here.' })}
+          </Box>
+        )
+      }
+      const header = paneHeader(
+        { Box, Text },
+        open ? { key: 'runs-header', title: PANE_TITLE } : { key: 'runs-header', title: PANE_TITLE, status: { text: `Last: dbt ${target.command} · ${outcome(target)}`, tone: tone(target) }, actions },
+      )
+      if (!open) {
+        return (
+          <Box key="runs" flexDirection="column">
+            {header}
+            {section({ Box, Text }, {
+              key: 'runs-list',
+              title: 'Runs',
+              count: runs.length,
+              children: desktopTable(
+                { Box, Text },
+                {
+                  key: 'runs-table',
+                  headers: ['Command', 'When', 'Time', 'Result'],
+                  max: [20, 12, 8, 30],
+                  rows: runs.map(run => [{ node: <Button key={`run-${run.id}`} label={`${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} dbt ${run.command}`} onPress={() => show(run.id)} />, text: `${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} dbt ${run.command}` }, whenText(Date.parse(run.completedAt), now), seconds(run.elapsedSec), { node: <Text color={run.failed > 0 ? 'error' : warnedOf(run) > 0 ? 'warning' : undefined}>{outcome(run)}</Text>, text: outcome(run) }] as Cell[]),
+                },
+              ),
+            })}
+          </Box>
+        )
+      }
+      const models = open.rows.filter(row => row.uniqueId.startsWith('model.')).map(row => row.name)
+      const rows = orderedRows(open)
+      const at = Math.min(Math.max(0, state?.selected ?? 0), Math.max(0, rows.length - 1))
+      const chosen = rows[at]
+      const select = (index: number) => update($, runsAtom, prev => (prev ? { ...prev, selected: index, note: null } : prev))
+      const labels = rows.map(row => nodeLabel(row, models, 60))
+      const retry = latest && failedRows.length > 0 && !!open.retryLine
+      return (
+        <Box key="runs" flexDirection="column">
+          {header}
+          <Text key="runs-summary">
+            <Text bold>{`dbt ${open.command}`}</Text>
+            {outcomeParts(open).map((part, i) => (
+              <Text key={`part-${i}`}>
+                <Text dimColor> · </Text>
+                <Text color={part.tone}>{part.text}</Text>
+              </Text>
+            ))}
+            <Text dimColor>{` · ${[seconds(open.elapsedSec), shortWhen(open.completedAt, now)].filter(Boolean).join(' · ')}`}</Text>
+          </Text>
+          <Box key="runs-command" flexDirection="column">
+            {wrapCommand(shortCommand(open.commandLine), 72).map((line, i) => (
+              <Text key={`command-${i}`} dimColor>{line}</Text>
+            ))}
+          </Box>
+          <Box key="runs-results" flexDirection="column" marginTop={1}>
+            {desktopTable(
+              { Box, Text },
+              {
+                key: 'runs-table',
+                headers: ['', 'Node', 'Time'],
+                max: [2, 60, 8],
+                right: [false, false, true],
+                rows: rows.map((row, i) => {
+                  const mark = statusMark(row.status)
+                  return [{ node: <Text color={mark.tone} dimColor={mark.tone === undefined}>{mark.icon}</Text>, text: mark.icon }, { node: i === at ? <Button key={`row-${i}`} variant="secondary" label={labels[i]!} onPress={() => select(i)} /> : <Button key={`row-${i}`} plain label={labels[i]!} onPress={() => select(i)} />, text: labels[i]! }, seconds(row.executionTimeSec)] as Cell[]
+                }),
+              },
+            )}
+          </Box>
+          {open.total > rows.length ? <Text dimColor>and {open.total - rows.length} more nodes</Text> : null}
+          {chosen ? (
+            <Box key="runs-detail" flexDirection="column" marginTop={1}>
+              {chosen.name !== labels[at] || !chosen.message ? <Text dimColor>{chosen.name}</Text> : null}
+              {chosen.message ? <Text color={isFailure(chosen.status) ? 'error' : undefined} dimColor={!isFailure(chosen.status)}>{chosen.message}</Text> : null}
+            </Box>
+          ) : null}
+          <Box key="runs-buttons" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={2}>
+            <Button key="runs-rerun" variant="secondary" label="Re-run" onPress={() => fill(asked(open.commandLine))} />
+            {retry ? <Button key="runs-retry" variant="primary" label="Re-run failed" onPress={() => fill(asked(open.retryLine))} /> : null}
+            {failedRows.length > 0 ? <Button key="runs-ask" variant="secondary" label="Explain" onPress={() => later($, async () => void (await $.prompt.submit({ text: `The dbt command \`${open.commandLine}\` had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(row.message ?? '', 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.` })))} /> : null}
+            <Box marginLeft={2}>
+              <Button key="runs-back" plain label="Back" onPress={() => show(null)} />
+            </Box>
+          </Box>
+        </Box>
+      )
+    }
+
     if (!open) {
+      const now = await $.clock.now()
+      // Identical consecutive passing runs are one row with a count; a failed run always keeps its own row, as its failure detail is its own.
+      const groups: { run: RunRecord; count: number }[] = []
+      for (const run of runs) {
+        const last = groups[groups.length - 1]
+        if (last && last.run.failed === 0 && last.run.commandLine === run.commandLine && last.run.passed === run.passed && warnedOf(last.run) === warnedOf(run) && last.run.total === run.total && last.run.failed === run.failed) last.count++
+        else groups.push({ run, count: 1 })
+      }
+      const top = runs[0]
       return (
         <Box key="runs" flexDirection="column">
           <Text bold>dbt runs</Text>
           {runs.length === 0 ? (
             <Text dimColor>No dbt command has run in this project yet.</Text>
           ) : (
-            runs.map(run => (
-              <Button
-                key={`run-${run.id}`}
-                label={`${run.command}  ${seconds(run.elapsedSec)}  ${run.passed}/${run.total} passed`}
-                onPress={() => show(run.id)}
-              />
-            ))
+            <Box flexDirection="column">
+              {top ? (
+                <Box>
+                  <Button key="runs-rerun" label="Re-run" onPress={() => fill(asked(top.commandLine))} />
+                  {top.failed > 0 && top.retryLine ? <Text> </Text> : null}
+                  {top.failed > 0 && top.retryLine ? <Button key="runs-retry" label="Re-run failed" onPress={() => fill(asked(top.retryLine))} /> : null}
+                </Box>
+              ) : null}
+              <Text dimColor>Press a row to open it</Text>
+              {(() => {
+                // Plain rows with their columns lined up, the failed ones marked; a press opens the row. The newest few: older ones are a count.
+                const shown = groups.slice(0, SHOWN_RUNS)
+                const cells = shown.map(({ run, count }) => [`${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} ${middleCut(shortCommand(run.commandLine), 44)}`, whenText(Date.parse(run.completedAt), now), `${run.failed > 0 ? `${run.failed} of ${run.total} failed` : warnedOf(run) > 0 ? `${warnedOf(run)} of ${run.total} warn` : `${run.passed} of ${run.total} passed`}${count > 1 ? ` ×${count}` : ''}`])
+                const widths = [0, 1].map(i => Math.max(...cells.map(row => row[i]!.length)))
+                return [
+                  ...shown.map(({ run }, i) => <Button key={`run-${run.id}`} plain label={`${cells[i]![0]!.padEnd(widths[0]!)}  ${cells[i]![1]!.padEnd(widths[1]!)}  ${cells[i]![2]}`} onPress={() => show(run.id)} />),
+                  groups.length > shown.length ? <Text key="runs-older" dimColor>{`+ ${groups.slice(shown.length).reduce((sum, one) => sum + one.count, 0)} older runs`}</Text> : null,
+                ]
+              })()}
+            </Box>
           )}
         </Box>
       )
     }
 
     const failed = open.rows.filter(row => isFailure(row.status))
-    const rows = open.rows.slice(0, SHOWN_ROWS)
+    const rows = orderedRows(open).slice(0, SHOWN_ROWS)
     const latest = runs.find(one => one.project === open.project)?.id === open.id
+    const now = await $.clock.now()
+    const columns = Number((e as any).props?.bodyColumns) || 80
+    const models = open.rows.filter(row => row.uniqueId.startsWith('model.')).map(row => row.name)
+    const times = rows.map(row => seconds(row.executionTimeSec))
+    const timeWidth = Math.max(0, ...times.map(time => time.length))
+    const labelRoom = Math.max(12, columns - 1 - 2 - 2 - timeWidth - 2)
+    const labels = rows.map(row => nodeLabel(row, models, labelRoom))
+    const labelWidth = Math.max(0, ...labels.map(label => label.length))
+    const at = Math.min(Math.max(0, state?.selected ?? 0), Math.max(0, rows.length - 1))
+    const chosen = rows[at]
+    const retry = latest && failed.length > 0 && !!open.retryLine
+    const copy = (press: any) =>
+      later($, async () => {
+        const result = await $.ui.copy({ text: open.commandLine, surface: press?.surface })
+        await update($, runsAtom, prev => (prev ? { ...prev, note: result.isCopied ? 'Copied the command to the clipboard.' : `Could not copy: ${result.reason}.` } : prev))
+      })
+    const parts = outcomeParts(open)
     return (
       <Box key="runs" flexDirection="column">
-        <Box>
-          <Button key="runs-back" label="Back" onPress={() => show(null)} />
-          <Button key="runs-rerun" label="Re-run" onPress={() => fill(asked(open.commandLine))} />
-          {latest && failed.length > 0 && open.retryLine ? (
-            <Button key="runs-retry" label="Re-run failed" onPress={() => fill(asked(open.retryLine))} />
-          ) : null}
-        </Box>
-        <Text bold>{open.commandLine}</Text>
-        <Text dimColor>
-          {open.command} · {seconds(open.elapsedSec)} · {open.passed}/{open.total} passed · {open.completedAt}
-        </Text>
-        {rows.map(row => (
-          <Box key={`row-${rows.indexOf(row)}-${row.uniqueId}`} flexDirection="column">
-            <Text color={isFailure(row.status) ? 'error' : undefined}>
-              {row.status} {row.name} {seconds(row.executionTimeSec)}
+        <Text key="runs-summary">
+          <Text bold>{`dbt ${open.command}`}</Text>
+          {parts.map((part, i) => (
+            <Text key={`part-${i}`}>
+              <Text dimColor> · </Text>
+              <Text color={part.tone}>{part.text}</Text>
             </Text>
-            {isFailure(row.status) && row.message ? <Text dimColor>{row.message}</Text> : null}
-          </Box>
-        ))}
+          ))}
+          <Text dimColor>{` · ${[seconds(open.elapsedSec), shortWhen(open.completedAt, now)].filter(Boolean).join(' · ')}`}</Text>
+        </Text>
+        <Box key="runs-command" flexDirection="column">
+          {wrapCommand(shortCommand(open.commandLine), Math.max(20, columns - 1)).map((line, i) => (
+            <Text key={`command-${i}`} dimColor>{line}</Text>
+          ))}
+        </Box>
+        <Box key="runs-table" flexDirection="column" marginTop={1}>
+          {rows.map((row, i) => {
+            const mark = statusMark(row.status)
+            return (
+              <Button key={`row-${i}`} plain autoFocus={i === at ? true : undefined} onPress={() => select(i)}>
+                <Text inverse={i === at}>
+                  <Text color={mark.tone} dimColor={mark.tone === undefined}>{mark.icon}</Text>
+                  {`  ${labels[i]!.padEnd(labelWidth)}  ${times[i]!.padStart(timeWidth)}`}
+                </Text>
+              </Button>
+            )
+          })}
+        </Box>
         {open.total > rows.length ? <Text dimColor>and {open.total - rows.length} more nodes</Text> : null}
+        {chosen ? (
+          <Box key="runs-detail" flexDirection="column" marginTop={1}>
+            {chosen.name !== labels[at] || !chosen.message ? <Text dimColor>{chosen.name}</Text> : null}
+            {chosen.message ? <Text color={isFailure(chosen.status) ? 'error' : undefined} dimColor={!isFailure(chosen.status)}>{chosen.message}</Text> : null}
+          </Box>
+        ) : null}
+        {state?.note ? <Text key="runs-note" color="success">{state.note}</Text> : null}
+        <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
+          <Text dimColor>esc · ↑↓ select ·</Text>
+          <Button key="runs-back" plain hotkey="b" label="back" onPress={() => show(null)} />
+          <Text dimColor>·</Text>
+          <Button key="runs-rerun" plain hotkey="r" label="re-run" onPress={() => fill(asked(open.commandLine))} />
+          {retry ? <Text dimColor>·</Text> : null}
+          {retry ? <Button key="runs-retry" plain hotkey="f" label="re-run failed" onPress={() => fill(asked(open.retryLine))} /> : null}
+          <Text dimColor>·</Text>
+          <Button key="runs-copy" plain hotkey="c" label="copy" onPress={copy} />
+        </Box>
       </Box>
     )
   })

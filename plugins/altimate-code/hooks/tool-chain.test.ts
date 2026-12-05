@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { FEATURE_IDS } from './features'
 import { register } from './integrations'
-import { STATUS_ORDER, statusLineOf } from './status-line'
+import { STATUS_ORDER, isStatusProblem, plainStatusLine, statusLineOf } from './status-line'
 import { within } from './altimate-cli'
 import { nothingToReport } from './inert-features'
 import { afterCall, beforeCall, PHASES, type ChainSteps } from './tool-chain'
@@ -230,4 +230,14 @@ test('a call a gate refuses is reported as dropped, and so is one whose result i
   expect(dropped).toEqual(['dbt build -s a', 'dbt build -s b'])
   await afterCall(call, ok, null, open.steps)
   expect(dropped).toHaveLength(2)
+})
+
+test('plain facts go to the status row; only a problem is pinned, which the engine marks with a warning', () => {
+  const healthy = { integrations: '⚡ Altimate · 2 connected · 1 found', defer: 'dbt dev' }
+  expect(isStatusProblem(healthy)).toBe(false)
+  expect(plainStatusLine(healthy)).toBe('⚡ Altimate · 2 connected · 1 found · dbt dev')
+  for (const sick of [{ integrations: '⚡ Altimate · 1 needs attention' }, { altimateCode: 'old' }, { health: '2 health issues' }, { cost: 'dbt run held' }]) {
+    expect(isStatusProblem(sick)).toBe(true)
+    expect(plainStatusLine(sick)).toBeUndefined()
+  }
 })

@@ -51,6 +51,10 @@ export type ModelChange = {
   more?: number
   /** The file's fingerprint as the task ended, to tell whether it changed since. */
   ended?: string
+  /** The model did not exist before the task: its file was created in it. */
+  created?: boolean
+  /** A created model's output columns, all of them. */
+  columnCount?: number
 }
 
 export type ConsumerTier = 'carries' | 'may_carry'
@@ -306,7 +310,7 @@ export function unknownReach(answer: ColumnAnswer | null): string | null {
     return `not traced: ${count(unseen.length, 'downstream model')} may read it without naming it (${how})`
   }
   const missing = (answer.unresolved ?? []).filter(one => /no compiled sql/i.test(String(one?.reason ?? ''))).length
-  if (missing > 0 && missing >= unread) return `not traced: ${count(missing, 'downstream model')} ${missing === 1 ? 'has' : 'have'} no compiled SQL (\`dbt parse\` writes none; run \`dbt compile\`)`
+  if (missing > 0 && missing >= unread) return `not traced: ${count(missing, 'downstream model')} ${missing === 1 ? 'has' : 'have'} no compiled SQL (run \`dbt compile\`)`
   if (missing > 0) return `not traced: ${count(unread, 'downstream model')} could not be read (${missing} with no compiled SQL: run \`dbt compile\`)`
   const why = (answer.unresolved ?? []).map(one => String(one?.reason ?? '')).find(Boolean)
   return `not traced: ${count(unread, 'downstream model')} could not be read${why ? ` (${why})` : ''}`
@@ -320,7 +324,16 @@ const unseenOf = (answer: ColumnAnswer) => (Array.isArray(answer.may_carry) ? an
 const PARTLY_READ = new Set(['unresolved', 'read_in_part', 'read_columns_unknown', 'unclear_sql', 'capped'])
 
 /** The band's words for a column the SQL from before the task did not name and its manifest lacks: likely added in the task. */
-const ADDED_NOTE = 'not in the manifest from before the task (new in it?): its reach is unknown, not zero'
+const ADDED_NOTE = 'new column · not used downstream yet'
+
+/** The output columns of a model's SQL, when they can be counted from its one select; null with a CTE or subquery, whose inner selects would be counted too. */
+export function outputColumnCount(sql: string): number | null {
+  if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
+  // A star is a run of columns the names do not count.
+  if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\*/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
+  const count = selectItems(sql).size
+  return count > 0 ? count : null
+}
 
 /** The band's view of a finished task. */
 export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report: string | null): TaskSummaryView {
@@ -338,7 +351,9 @@ export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report:
       .filter(one => one.column !== null)
       .map(one => {
         const reach = one.down && !one.unknown ? reachOf(one.down) : null
-        for (const entry of one.down?.unresolved ?? []) unresolved.add(one.down!.nodes[entry.model]?.id ?? one.down!.nodes[entry.model]?.name ?? String(entry.model))
+        // A model the trace did reach is read, whatever else the engine listed for it: the pane says so, and so does the band.
+        const reached = new Set((one.down?.columns ?? []).filter(col => col.hop > 0).map(col => col.model))
+        for (const entry of (one.down?.unresolved ?? []).filter(entry => !reached.has(entry.model))) unresolved.add(one.down!.nodes[entry.model]?.id ?? one.down!.nodes[entry.model]?.name ?? String(entry.model))
         // A reach left unknown by models read only in part: those count as unread too, so the footer never says all were read.
         if (one.unknown) for (const entry of Array.isArray(one.down?.may_carry) ? one.down!.may_carry : []) if (PARTLY_READ.has(String((entry as any)?.reason ?? ''))) unresolved.add(String((entry as any)?.id ?? (entry as any)?.name))
         // Read in full but passing the value on unnamed: the footer says so, never that the reach is settled.
@@ -348,7 +363,7 @@ export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report:
         return { trace: one, column: { name: one.column!, reach, failed: one.failed, ...(note && { note }), ...(one.value && { value: true }) } }
       })
     const columns = all.filter(one => !hidden.has(one.trace)).map(one => one.column)
-    return { name: change.model, ...(change.id ? { id: change.id } : {}), modelLevel, columns, ...(change.more ? { more: change.more } : {}), ...(hidden.size ? { moreValues: hidden.size } : {}) }
+    return { name: change.model, ...(change.id ? { id: change.id } : {}), ...(change.created ? { created: true, ...(change.columnCount ? { columnCount: change.columnCount } : {}) } : {}), modelLevel, columns, ...(change.more ? { more: change.more } : {}), ...(hidden.size ? { moreValues: hidden.size } : {}) }
   })
   for (const id of unresolved) unseen.delete(id)
   return { state: 'ready', models, unresolved: unresolved.size, ...(unseen.size ? { unseen: unseen.size } : {}), truncated, report, openFailed: false }
@@ -357,13 +372,17 @@ export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report:
 /** The band's lines, as text: what the summary says, for the log and for tests. */
 export function summaryLines(view: TaskSummaryView): string[] {
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-  const lines = [`◆ Lineage after this task · ${plural(view.models.length, 'model')} changed`]
-  for (const model of view.models) {
-    lines.push(`${model.name}${model.modelLevel !== null ? ` · ${plural(model.modelLevel, 'downstream model')} at model level` : ''}`)
+  // A model the task created has one line of its own and no per-column lines: there was nothing before it to compare with.
+  const fresh = view.models.filter(one => one.created)
+  const changed = view.models.filter(one => !one.created)
+  const lines: string[] = []
+  if (changed.length > 0 || fresh.length === 0) lines.push(`◆ Lineage after this task · ${plural(changed.length, 'model')} changed`)
+  for (const model of changed) {
+    lines.push(`${model.name}${model.modelLevel !== null ? ` · ${plural(model.modelLevel, 'downstream model')}` : ''}`)
     // No output column changed: while the names it rewrote are traced, nothing that reads as the answer.
     if (model.columns.length === 0 && view.state === 'tracing') lines.push('  tracing…')
     // None whose values change could be named: the values may still change.
-    else if (model.columns.length === 0) lines.push(model.modelLevel === 0 ? '  no model reads it downstream' : '  values may change downstream; the model-level count stands')
+    else if (model.columns.length === 0) lines.push(model.modelLevel === 0 ? '  no model reads it downstream' : '  values may change downstream')
     for (const col of model.columns) {
       // A column named by its values changing, not by its select item: said so.
       const name = col.value ? `values may change in ${col.name} →` : `${col.name} `
@@ -373,7 +392,7 @@ export function summaryLines(view: TaskSummaryView): string[] {
       else {
         const r = col.reach
         // What the value reaches, and how many more it may reach: nothing is reported unaffected.
-        const parts = [`reaches ${plural(r.columns, 'column')} in ${plural(r.models, 'model')} (${plural(r.ends, 'end column')})`]
+        const parts = [`reaches ${plural(r.columns, 'column')} in ${plural(r.models, 'model')}`]
         parts.push(`${r.mayCarry} more may change`)
         lines.push(`  ${name} ${parts.join(' · ')}`)
       }
@@ -382,14 +401,16 @@ export function summaryLines(view: TaskSummaryView): string[] {
     if (model.more) lines.push(`  + ${plural(model.more, 'more changed column')}, not traced here (/lineage-report ${model.id ?? model.name}.<column> traces one)`)
     if (model.moreValues) lines.push(`  + ${plural(model.moreValues, 'more column')} whose values may change, in the report`)
   }
+  for (const model of fresh) lines.push(`◆ New model ${model.name}${model.columnCount ? ` · ${plural(model.columnCount, 'column')}` : ''} · nothing downstream yet`)
   // The tick only when nothing was left out: a changed column past the three traced may reach models the traced ones do not.
+  const said = false
   if (view.unresolved > 0 || view.truncated || (view.unseen ?? 0) > 0) {
     const why = [
-      view.unresolved ? `${plural(view.unresolved, 'model')} could not be read` : '',
-      view.unseen ? `${plural(view.unseen, 'model')} may read it without naming it` : '',
+      view.unresolved && !said ? `${plural(view.unresolved, 'model')} not read` : '',
+      view.unseen && !said ? `${plural(view.unseen, 'model')} may read it without naming it` : '',
       view.truncated ? 'the trace hit its limit' : '',
     ].filter(Boolean).join('; ')
-    lines.push(`⚠ Lower bound: ${why}`)
+    if (why) lines.push(`⚠ Partly traced: ${why}`)
   } else if (view.state === 'ready' && view.models.some(one => one.columns.some(col => col.reach)) && view.models.every(one => !one.more)) {
     lines.push('✓ Every downstream model was read')
   }
@@ -400,7 +421,7 @@ export function summaryLines(view: TaskSummaryView): string[] {
 export function planLines(view: PlanImpactView): string[] {
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   const total = view.models.length + view.more
-  const lines = [`◆ Before this plan · it names ${plural(total, 'dbt model')} · model level, nothing has changed yet`]
+  const lines = [`◆ Before this plan · it names ${plural(total, 'dbt model')}, nothing has changed yet`]
   for (const model of view.models) {
     if (view.state === 'tracing' && model.modelLevel === null && !model.failed) lines.push(`${model.name} · tracing…`)
     else if (model.failed) lines.push(`${model.name} · could not be read`)
@@ -408,6 +429,25 @@ export function planLines(view: PlanImpactView): string[] {
       const parts = [`${plural(model.modelLevel ?? 0, 'downstream model')}`]
       if (model.tests !== null) parts.push(plural(model.tests, 'test'))
       if (model.exposures !== null) parts.push(model.exposures > 0 ? plural(model.exposures, 'exposure') : model.declared === 0 ? 'no exposures declared' : 'no exposures downstream')
+      lines.push(`${model.name} · ${parts.join(' · ')}`)
+    }
+  }
+  if (view.more > 0) lines.push(`… and ${view.more} more`)
+  return lines
+}
+
+/** The plan's band as an app says it: what the plan touches, one row per model, with no jargon. */
+export function appPlanLines(view: PlanImpactView): string[] {
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+  const total = view.models.length + view.more
+  const lines = [`Before you approve: this plan touches ${plural(total, 'dbt model')}`]
+  for (const model of view.models) {
+    if (view.state === 'tracing' && model.modelLevel === null && !model.failed) lines.push(`${model.name} · checking…`)
+    else if (model.failed) lines.push(`${model.name} · could not be read`)
+    else {
+      const parts = [plural(model.modelLevel ?? 0, 'downstream model')]
+      if (model.tests !== null) parts.push(plural(model.tests, 'test'))
+      if (model.exposures !== null) parts.push(model.exposures > 0 ? plural(model.exposures, 'dashboard') : model.declared === 0 ? 'no dashboards declared' : 'no dashboards')
       lines.push(`${model.name} · ${parts.join(' · ')}`)
     }
   }
