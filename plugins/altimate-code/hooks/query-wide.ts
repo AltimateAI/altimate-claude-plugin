@@ -2,11 +2,19 @@ const flat = (value: unknown) => (value === null || value === undefined ? 'NULL'
 
 /** Terminal cells a character takes: 2 for CJK, full-width forms and emoji, 0 for combining marks and joiners. */
 function charCells(code: number): number {
-  if (code === 0x200d || (code >= 0x300 && code <= 0x36f) || (code >= 0xfe00 && code <= 0xfe0f)) return 0
+  if (code === 0x200d || (code >= 0x300 && code <= 0x36f) || (code >= 0xfe00 && code <= 0xfe0f) || (code >= 0x1f3fb && code <= 0x1f3ff)) return 0
   if ((code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) || (code >= 0xfe30 && code <= 0xfe6f) || (code >= 0xff00 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1faff) || (code >= 0x20000 && code <= 0x3fffd)) return 2
   return 1
 }
-export const cells = (text: string) => [...text].reduce((sum, ch) => sum + charCells(ch.codePointAt(0)!), 0)
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+/** The characters a person sees: an emoji sequence or a letter with its marks is one. */
+const clusters = (text: string) => [...segmenter.segment(text)].map(one => one.segment)
+function clusterCells(cluster: string): number {
+  // A variation selector asks for the emoji form, which is two cells; otherwise the widest part sets it.
+  if (cluster.includes('\ufe0f')) return 2
+  return Math.max(...[...cluster].map(ch => charCells(ch.codePointAt(0)!)))
+}
+export const cells = (text: string) => clusters(text).reduce((sum, one) => sum + clusterCells(one), 0)
 
 /** A value on one line, cut to `width` terminal cells with …, and padded to it when `pad` is set. */
 export function cellFit(value: unknown, width: number, pad = false): string {
@@ -15,8 +23,8 @@ export function cellFit(value: unknown, width: number, pad = false): string {
   if (cells(text) > width) {
     out = ''
     let used = 0
-    for (const ch of text) {
-      const w = charCells(ch.codePointAt(0)!)
+    for (const ch of clusters(text)) {
+      const w = clusterCells(ch)
       if (used + w > Math.max(0, width - 1)) break
       out += ch
       used += w
@@ -33,10 +41,12 @@ const GAP = 3
 type Shape = { columns: string[]; rows: unknown[][] }
 
 /** One column's readable width: its header or widest value, no narrower than 6 and no wider than 24. */
-export function wideWidths(result: Shape): number[] {
+export function wideWidths(result: Shape, room = Infinity): number[] {
+  // A pane that cannot hold two columns at 24 narrows them, so the pinned column and one scrolling column always fit.
+  const cap = Math.max(1, Math.min(WIDE_MAX, Math.floor((room - GAP) / 2)))
   return result.columns.map((name, i) => {
     const longest = Math.max(cells(name), ...result.rows.slice(0, 50).map(row => cells(flat(row[i]))))
-    return Math.min(WIDE_MAX, Math.max(WIDE_MIN, longest))
+    return Math.min(cap, Math.max(Math.min(WIDE_MIN, cap), longest))
   })
 }
 

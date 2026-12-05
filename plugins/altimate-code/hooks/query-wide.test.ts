@@ -83,3 +83,20 @@ test('the record view keeps its separator and some value in a narrow pane', () =
   expect(cells(line)).toBeLessThanOrEqual(20)
   expect(line).toMatch(/ · value$/)
 })
+
+test('an emoji sequence is one two-cell character, and is never cut inside', () => {
+  expect(cells('❤️')).toBe(2)
+  expect(cells('👩‍💻')).toBe(2)
+  expect(cells('👍🏽')).toBe(2)
+  expect(cellFit('😀'.repeat(13), 24)).toBe(`${'😀'.repeat(11)}…`)
+  const row = drawRow(['👩‍💻', 'x'], [6, 6], [0, 1])
+  expect(cells(row)).toBe(6 + 3 + 6)
+})
+
+test('in a pane that holds under two columns at 24, the pinned column and one scrolling column still both fit', () => {
+  const result = { columns: ['a', 'b', 'c'], rows: [['x'.repeat(30), 'y'.repeat(30), 'z'.repeat(30)]] }
+  const widths = wideWidths(result, 24)
+  const shown = visibleColumns(widths, 24, lastOffset(widths, 24))
+  expect(shown).toEqual([0, 2])
+  expect(cells(drawRow(result.rows[0]!, widths, shown))).toBeLessThanOrEqual(24)
+})

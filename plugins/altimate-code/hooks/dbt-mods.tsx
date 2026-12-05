@@ -11,7 +11,7 @@ import { bashChanged, MTIME_SLACK_MS, WRITES } from './bash-edits'
 import { doctorFacts, noteProblem, type DoctorFacts } from './last-problem'
 import { normalize, projectName, runnerOf } from './package-runner'
 import { desktopTable, type Cell } from './desktop-table'
-import { clampOffset, columnsLabel, drawRow, lastOffset, recordLines, scrollsByColumn, visibleColumns, wideWidths } from './query-wide'
+import { cellFit, clampOffset, columnsLabel, drawRow, lastOffset, recordLines, scrollsByColumn, visibleColumns, wideWidths } from './query-wide'
 import { modelContextToastText } from './model-context-copy'
 import { emptyState, isApp, notice, paneHeader, section } from './desktop-kit'
 import { deferShowArgs } from './features/defer'
@@ -2586,7 +2586,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
                 }
                 const wide = scrollsByColumn(result, 100)
                 const cap = wide ? WIDE_DESKTOP_MAX : 40
-                const head = (name: string) => (wide ? cellText(name, cap).padEnd(6) : cellText(name, 40))
+                const head = (name: string) => (wide ? cellFit(name, cap, true).padEnd(6) : cellText(name, 40))
                 const open = (r: number, text: string): Cell => ({ node: <Button key={`results-open-${r}`} plain label={text} onPress={() => setView({ row: r, record: true })} />, text })
                 const table = (key: string, from: number, to: number) =>
                   desktopTable({ Box, Text }, {
@@ -2595,7 +2595,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
                     max: cap,
                     headers: result.columns.slice(from, to).map(head),
                     right: right.slice(from, to),
-                    rows: shownRows.map((one, r) => one.slice(from, to).map((value, i) => (wide && from + i === 0 ? open(r, cellText(value, cap)) : cellText(value, cap)))),
+                    rows: shownRows.map((one, r) => one.slice(from, to).map((value, i) => (wide && from + i === 0 ? open(r, cellFit(value, cap)) : wide ? cellFit(value, cap) : cellText(value, cap)))),
                   })
                 if (!wide) return table('results-table', 0, result.columns.length)
                 return (
@@ -2666,7 +2666,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     })()
     const rowCount = result && !result.error ? result.rows.length : 0
     const wide = !!result && !result.error && rowCount > 0 && scrollsByColumn(result, width)
-    const wideWidthsNow = wide ? wideWidths(result!) : []
+    const wideWidthsNow = wide ? wideWidths(result!, width) : []
     const wideShown = wide ? visibleColumns(wideWidthsNow, width, view.col) : []
     const pickedRow = Math.min(Math.max(0, view.row), Math.max(0, rowCount - 1))
     const recording = wide && view.record

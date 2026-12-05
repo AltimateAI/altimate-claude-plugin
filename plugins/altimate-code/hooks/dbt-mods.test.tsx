@@ -1886,7 +1886,7 @@ test('terminal: results wider than the pane say which columns are shown and keep
   await clock.settle()
   const ui = await $.ui.mount({ ...RESULTS, props: { ...RESULTS.props, bodyColumns: 6 }, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /columns 1–\d of 2/ })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: /^id|^order_id/ }))?.props?.wrap).toBe('truncate-end')
+  expect((await ui.find({ type: 'Text', text: /│/ }))?.props?.wrap).toBe('truncate-end')
   await ui.unmount()
 })
 
