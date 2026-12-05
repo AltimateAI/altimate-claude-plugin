@@ -1,4 +1,30 @@
-import { cellText } from './dbt-mods-core'
+const flat = (value: unknown) => (value === null || value === undefined ? 'NULL' : typeof value === 'object' ? JSON.stringify(value) : String(value)).replace(/\s+/g, ' ')
+
+/** Terminal cells a character takes: 2 for CJK, full-width forms and emoji, 0 for combining marks and joiners. */
+function charCells(code: number): number {
+  if (code === 0x200d || (code >= 0x300 && code <= 0x36f) || (code >= 0xfe00 && code <= 0xfe0f)) return 0
+  if ((code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) || (code >= 0xfe30 && code <= 0xfe6f) || (code >= 0xff00 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1faff) || (code >= 0x20000 && code <= 0x3fffd)) return 2
+  return 1
+}
+export const cells = (text: string) => [...text].reduce((sum, ch) => sum + charCells(ch.codePointAt(0)!), 0)
+
+/** A value on one line, cut to `width` terminal cells with …, and padded to it when `pad` is set. */
+export function cellFit(value: unknown, width: number, pad = false): string {
+  const text = flat(value)
+  let out = text
+  if (cells(text) > width) {
+    out = ''
+    let used = 0
+    for (const ch of text) {
+      const w = charCells(ch.codePointAt(0)!)
+      if (used + w > Math.max(0, width - 1)) break
+      out += ch
+      used += w
+    }
+    out += '…'
+  }
+  return pad ? out + ' '.repeat(Math.max(0, width - cells(out))) : out
+}
 
 export const WIDE_MIN = 6
 export const WIDE_MAX = 24
@@ -9,7 +35,7 @@ type Shape = { columns: string[]; rows: unknown[][] }
 /** One column's readable width: its header or widest value, no narrower than 6 and no wider than 24. */
 export function wideWidths(result: Shape): number[] {
   return result.columns.map((name, i) => {
-    const longest = Math.max(name.length, ...result.rows.slice(0, 50).map(row => cellText(row[i], 200).length))
+    const longest = Math.max(cells(name), ...result.rows.slice(0, 50).map(row => cells(flat(row[i]))))
     return Math.min(WIDE_MAX, Math.max(WIDE_MIN, longest))
   })
 }
@@ -56,13 +82,13 @@ export function columnsLabel(shown: number[], total: number): string {
 }
 
 /** The cells of a row for the columns shown, each cut to its width with … and padded, never wrapped. */
-export function drawRow(values: string[], widths: number[], shown: number[]): string {
-  return shown.map(i => cellText(values[i], widths[i]!).padEnd(widths[i]!)).join(' │ ')
+export function drawRow(values: unknown[], widths: number[], shown: number[]): string {
+  return shown.map(i => cellFit(values[i], widths[i]!, true)).join(' │ ')
 }
 
 /** The record view: one `column · value` line per column, the value cut to what is left of the width. */
 export function recordLines(result: Shape, row: number, room: number): string[] {
-  const names = Math.min(WIDE_MAX, Math.max(...result.columns.map(name => name.length)))
+  const names = Math.max(1, Math.min(WIDE_MAX, Math.max(...result.columns.map(name => cells(name))), Math.max(1, room >= 14 ? room - 3 - 8 : Math.floor((room - 3) / 2))))
   const values = result.rows[row] ?? []
-  return result.columns.map((name, i) => `${cellText(name, names).padEnd(names)} · ${cellText(values[i], Math.max(1, room - names - 3))}`)
+  return result.columns.map((name, i) => `${cellFit(name, names, true)} · ${cellFit(values[i], Math.max(1, room - names - 3))}`)
 }

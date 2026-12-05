@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { clampOffset, columnsLabel, drawRow, lastOffset, recordLines, scrollsByColumn, visibleColumns, wideWidths } from './query-wide'
+import { cellFit, cells, clampOffset, columnsLabel, drawRow, lastOffset, recordLines, scrollsByColumn, visibleColumns, wideWidths } from './query-wide'
 
 const wide = (n: number, value = 'v') => ({
   columns: Array.from({ length: n }, (_, i) => `column_${i + 1}`),
@@ -62,4 +62,24 @@ test('the record view is one `column · value` line per column, values cut to th
   expect(recordLines(result, 0, 40)).toEqual(['id    · 1', 'name  · ann', `notes · ${'z'.repeat(31)}…`])
   expect(recordLines(result, 1, 40)[2]).toBe('notes · NULL')
   expect(recordLines(wide(50), 0, 60)).toHaveLength(50)
+})
+
+test('widths count terminal cells: wide characters take two and are cut on a character, never inside one', () => {
+  expect(cells('漢漢漢')).toBe(6)
+  expect(cells('a😀b')).toBe(4)
+  expect(cellFit('漢漢漢漢漢漢', 6)).toBe('漢漢…')
+  expect(cells(cellFit('漢漢漢漢漢漢', 6, true))).toBe(6)
+  expect(cellFit('a😀😀😀', 4)).toBe('a😀…')
+  const result = { columns: Array.from({ length: 12 }, (_, i) => `c${i}`), rows: [Array.from({ length: 12 }, () => '漢漢漢漢漢漢')] }
+  expect(wideWidths(result)[0]).toBe(12)
+  const shown = visibleColumns(wideWidths(result), 80, lastOffset(wideWidths(result), 80))
+  expect(shown.at(-1)).toBe(11)
+  expect(cells(drawRow(result.rows[0]!, wideWidths(result), shown))).toBeLessThanOrEqual(80)
+})
+
+test('the record view keeps its separator and some value in a narrow pane', () => {
+  const result = { columns: ['a_column_name_of_twenty_four'], rows: [['value']] }
+  const line = recordLines(result, 0, 20)[0]!
+  expect(cells(line)).toBeLessThanOrEqual(20)
+  expect(line).toMatch(/ · value$/)
 })

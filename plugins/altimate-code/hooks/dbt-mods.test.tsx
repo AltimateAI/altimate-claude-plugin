@@ -5785,3 +5785,23 @@ test('the column and row keys stay drawn at their ends and wrap round, so a pres
   expect((await ui.find({ key: 'results-down' }))?.text).toMatch(/first row/)
   await ui.unmount()
 })
+
+test('running the same wide query again starts the pane at the first columns and row, in the table view', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  const run = async () => {
+    setBash({ stdout: showLog(wideRows(50), null) })
+    await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50 again" --limit 10 --log-format json` })
+    await clock.settle()
+  }
+  await run()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, bodyColumns: 81 } })
+  await ui.press({ key: 'results-down' })
+  await ui.press({ key: 'results-right' })
+  await ui.press({ key: 'results-record' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'row 2 of 2' })).toBeDefined()
+  await run()
+  expect(await ui.find({ type: 'Text', text: 'row 2 of 2' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /columns 1–\d+ of 50/ })).toBeDefined()
+  await ui.unmount()
+})

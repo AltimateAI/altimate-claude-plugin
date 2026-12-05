@@ -1182,7 +1182,10 @@ const titleOf = (select: string | null, inline: string | null) => select ?? (inl
 
 async function showResult($: EngineInterface, result: QueryResult, open: boolean, asked = generation) {
   // A query that finishes after a /clear is kept in the history, but does not fill the pane of the new conversation.
-  if (generation === asked) await update($, resultAtom, () => result)
+  if (generation === asked) {
+    await update($, resultViewAtom, () => ({ id: '', col: 1, row: 0, record: false }))
+    await update($, resultAtom, () => result)
+  }
   await remember($, result)
   if (!open || generation !== asked) return
   const request = paneRequest(RESULTS_SIZES)
@@ -2510,8 +2513,9 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     const history = await read($, historyAtom)
     const busy = await read($, resultBusyAtom)
     const stored = await read($, resultViewAtom)
-    const view: ResultView = result && stored.id === result.id ? stored : { id: result?.id ?? '', col: 1, row: 0, record: false }
-    const setView = (patch: Partial<ResultView>) => later($, () => update($, resultViewAtom, current => ({ ...(result && current.id === result.id ? current : { id: result?.id ?? '', col: 1, row: 0, record: false }), ...patch })))
+    const viewId = result ? `${result.id}@${result.at}` : ''
+    const view: ResultView = result && stored.id === viewId ? stored : { id: viewId, col: 1, row: 0, record: false }
+    const setView = (patch: Partial<ResultView>) => later($, () => update($, resultViewAtom, current => ({ ...(result && current.id === viewId ? current : { id: viewId, col: 1, row: 0, record: false }), ...patch })))
     // The cells across the pane's body, less one for the scrollbar; a row wider than that is clipped, never wrapped.
     const width = Math.max(1, ((e.props as any).bodyColumns ?? 100) - 1)
     const saved = result ? history.find(one => one.id === result.id) : null
@@ -2540,7 +2544,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
             key,
             headers: ['Query', 'Rows', 'When'],
             max: [40, 8, 12],
-            rows: list.map(one => [{ node: <Button key={`${prefix}-${one.id}`} plain label={one.title} onPress={() => later($, () => update($, resultAtom, () => one))} />, text: one.title }, one.error ? 'Error' : String(one.rows.length), whenText(one.at, now)] as Cell[]),
+            rows: list.map(one => [{ node: <Button key={`${prefix}-${one.id}`} plain label={one.title} onPress={() => later($, async () => { await update($, resultViewAtom, () => ({ id: '', col: 1, row: 0, record: false })); await update($, resultAtom, () => one) })} />, text: one.title }, one.error ? 'Error' : String(one.rows.length), whenText(one.at, now)] as Cell[]),
           },
         )
       const body = !result ? (
@@ -2565,7 +2569,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
               {(() => {
                 const shownRows = showAll ? result.rows : result.rows.slice(0, RESULT_ROWS_SHOWN)
                 const right = result.columns.map((_, i) => result.rows.some(row => row[i] !== null && row[i] !== undefined && row[i] !== '') && result.rows.every(row => isNumeric(row[i])))
-                const row = Math.min(view.row, shownRows.length - 1)
+                const row = Math.min(view.row, rows - 1)
                 if (view.record) {
                   const lines = recordLines(result, row, 160)
                   return (
@@ -2679,7 +2683,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
         )
       }
       if (wide) {
-        const cells = (row: unknown[]) => drawRow(row.map(value => cellText(value, 200)), wideWidthsNow, wideShown)
+        const cells = (row: unknown[]) => drawRow(row, wideWidthsNow, wideShown)
         return (
           <Box flexDirection="column">
             <Text bold wrap="truncate-end">{drawRow(result.columns, wideWidthsNow, wideShown)}</Text>
@@ -2745,7 +2749,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
           <Box flexDirection="column">
             <Text bold>Bookmarks</Text>
             {marks.map(one => (
-              <Button key={`mark-${one.id}`} plain label={`★ ${one.title}  (${one.rows.length} rows)`} onPress={() => later($, () => update($, resultAtom, () => one))} />
+              <Button key={`mark-${one.id}`} plain label={`★ ${one.title}  (${one.rows.length} rows)`} onPress={() => later($, async () => { await update($, resultViewAtom, () => ({ id: '', col: 1, row: 0, record: false })); await update($, resultAtom, () => one) })} />
             ))}
           </Box>
         ) : null}
@@ -2753,7 +2757,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
           <Box flexDirection="column">
             <Text bold>History</Text>
             {recent.map(one => (
-              <Button key={`hist-${one.id}`} plain label={`${one.title}  (${one.error ? 'error' : `${one.rows.length} rows`} · ${one.by === 'claude' ? 'Claude' : 'you'})`} onPress={() => later($, () => update($, resultAtom, () => one))} />
+              <Button key={`hist-${one.id}`} plain label={`${one.title}  (${one.error ? 'error' : `${one.rows.length} rows`} · ${one.by === 'claude' ? 'Claude' : 'you'})`} onPress={() => later($, async () => { await update($, resultViewAtom, () => ({ id: '', col: 1, row: 0, record: false })); await update($, resultAtom, () => one) })} />
             ))}
           </Box>
         ) : null}
