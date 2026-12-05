@@ -619,6 +619,13 @@ function withoutHeredocs(command: string): string {
   return command.replace(/<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_][A-Za-z0-9_]*))([^\n]*)\n[\s\S]*?\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g, '$4')
 }
 
+/** A script that opens the model for writing: open(path, 'w'), open(path, mode='w'), write_text, writeFile. */
+function scriptWrite(segment: string, name: string): string | null {
+  const quoted = `['"]((?:[^'"\\s]*[\\\\/])?${name}\\.sql)['"]`
+  const script = new RegExp(`\\bopen\\(\\s*${quoted}\\s*,\\s*(?:mode\\s*=\\s*)?['"][wax]|\\b(?:write_text|writeFile(?:Sync)?)\\(\\s*${quoted}|${quoted}\\s*\\)\\s*\\.write_text\\(`).exec(segment)
+  return script?.[1] ?? script?.[2] ?? script?.[3] ?? null
+}
+
 /** The path a shell command writes the model to (`models/.../<name>.sql`), or null. */
 export function shellWrite(command: string, name: string, modelsDir?: string): string | null {
   const folder = (modelsDir ?? 'models').replace(/^\.\/?$/, '')
@@ -635,6 +642,11 @@ export function shellWrite(command: string, name: string, modelsDir?: string): s
       cwd = isAbsolute(to) ? to : cwd ? `${cwd.replace(/\/$/, '')}/${to}` : to
       continue
     }
+    const scripted = scriptWrite(segment, name)
+    if (scripted) {
+      const placed = cwd && !isAbsolute(scripted) ? `${cwd.replace(/\/$/, '')}/${scripted}` : scripted
+      if (inside(placed)) return placed
+    }
     const at = (path: string) => (cwd && !isAbsolute(path) ? `${cwd.replace(/\/$/, '')}/${path}` : path)
     // A redirection (`2>log`, `>/dev/null`, `2>&1`) is not an argument of cp or mv.
     const redirected = tokens.map((t, i) => /^(\d?>>?|&>>?)/.test(t) || /^(\d?>>?|&>>?)$/.test(tokens[i - 1] ?? ''))
@@ -643,7 +655,7 @@ export function shellWrite(command: string, name: string, modelsDir?: string): s
     const copies = /^(cp|mv|install)$/.test(head)
     for (let i = 0; i < tokens.length; i++) {
       const redirect = /^\d?>>?\|?/.exec(tokens[i]!)
-      const path = tokens[i]!.replace(/^\d?>>?\|?/, '').replace(/^of=/, '')
+      const path = tokens[i]!.replace(/^\d?>>?\|?/, '').replace(/^of=/, '').replace(/(?<=.)\d?>.*$/, '')
       const after = /^\d?>>?\|?$/.test(tokens[i - 1] ?? '')
       // `cp /tmp/<name>.sql models/marts/`: the destination is a folder the file lands in.
       if (copies && i < last && (path === file || path.endsWith(`/${file}`)) && !tokens[last]!.endsWith('.sql')) {
@@ -655,13 +667,7 @@ export function shellWrite(command: string, name: string, modelsDir?: string): s
       if (writes && inside(at(path))) return at(path)
     }
   }
-  // A script that opens the file for writing: open(path, 'w'), write_text, writeFile.
-  const quoted = `['"]((?:[^'"\\s]*[\\\\/])?${name}\\.sql)['"]`
-  const script = new RegExp(`\\bopen\\(\\s*${quoted}\\s*,\\s*['"][wax]|\\b(?:write_text|writeFile(?:Sync)?)\\(\\s*${quoted}|${quoted}\\s*\\)\\s*\\.write_text\\(`).exec(command)
-  const named = script?.[1] ?? script?.[2] ?? script?.[3]
-  if (!named) return null
-  const placed = cwd && !isAbsolute(named) ? `${cwd.replace(/\/$/, '')}/${named}` : named
-  return inside(placed) ? placed : null
+  return null
 }
 
 /** Whether a failing line of dbt's output (an ERROR, a FAIL, an "Error in model") names the model; a progress line that only mentions it does not. */

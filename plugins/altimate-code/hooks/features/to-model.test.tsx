@@ -857,6 +857,9 @@ test('shellWrite: what counts as writing models/**/<name>.sql from the shell, an
   expect(w('cp /tmp/draft.sql models/marts/order_totals.sql 2>/tmp/cp.log')).toBe('models/marts/order_totals.sql')
   expect(w('cp /tmp/draft.sql models/marts/order_totals.sql 2>&1 >/dev/null')).toBe('models/marts/order_totals.sql')
   expect(w("cd models/marts && python3 -c \"open('order_totals.sql', 'w').write('x')\"")).toBe('models/marts/order_totals.sql')
+  expect(w('cp /tmp/draft.sql models/marts/order_totals.sql>/dev/null')).toBe('models/marts/order_totals.sql')
+  expect(w("python3 -c \"open('models/marts/order_totals.sql', mode='w').write('x')\"")).toBe('models/marts/order_totals.sql')
+  expect(w("cd models/marts && python3 -c \"open('order_totals.sql','w').write('x')\" && cd ../.. && dbt compile -s order_totals")).toBe('models/marts/order_totals.sql')
   // Reads, other files, other folders and look-alike names are not writes.
   expect(w("python3 -c \"print(open('models/marts/order_totals.sql').read())\"")).toBeNull()
   expect(w("python3 -c \"open('models/marts/not_order_totals.sql', 'w').write('x')\"")).toBeNull()
