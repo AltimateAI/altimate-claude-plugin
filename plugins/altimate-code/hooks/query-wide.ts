@@ -12,6 +12,8 @@ const clusters = (text: string) => [...segmenter.segment(text)].map(one => one.s
 function clusterCells(cluster: string): number {
   // A variation selector asks for the emoji form, which is two cells; otherwise the widest part sets it.
   if (cluster.includes('\ufe0f')) return 2
+  // A flag is two regional indicators.
+  if (/^[\u{1f1e6}-\u{1f1ff}]{2}$/u.test(cluster)) return 2
   return Math.max(...[...cluster].map(ch => charCells(ch.codePointAt(0)!)))
 }
 export const cells = (text: string) => clusters(text).reduce((sum, one) => sum + clusterCells(one), 0)

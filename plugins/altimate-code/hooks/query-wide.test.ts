@@ -100,3 +100,7 @@ test('in a pane that holds under two columns at 24, the pinned column and one sc
   expect(shown).toEqual([0, 2])
   expect(cells(drawRow(result.rows[0]!, widths, shown))).toBeLessThanOrEqual(24)
 })
+
+test('a flag is two cells', () => {
+  expect(cells('🇺🇸')).toBe(2)
+})
