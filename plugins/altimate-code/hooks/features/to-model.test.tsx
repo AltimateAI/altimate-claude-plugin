@@ -118,14 +118,12 @@ test('the pane is a table of status words, ordered with what needs the person fi
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const texts = (await ui.findAll({ type: 'Text' })).map((one: { text?: string }) => one.text ?? '')
   const row = (needle: RegExp) => texts.findIndex(text => needle.test(text))
-  expect(texts).toContain('SQL → model: fct_orders')
-  expect(texts).toContain('3 tables · 2 mapped (1 with the schema name dropped) · 1 with no match · snowflake')
-  expect(row(/✗ no match raw\.events → no match · no model or source has this name: add it as a source/)).toBeGreaterThan(-1)
-  expect(row(/✓ exact analytics\.public\.orders → \{\{ ref\('orders'\) \}\} · same table, schema name dropped/)).toBeGreaterThan(-1)
-  expect(row(/✓ exact "PUBLIC"\."CUSTOMERS" → \{\{ source\('shop', 'customers'\) \}\} · same table, as a declared source/)).toBeGreaterThan(-1)
-  expect(row(/✗ no match/)).toBeLessThan(row(/✓ exact/))
-  // No symbol the reader has to decode, and no contradiction between "matched" and "partial".
-  expect(texts.join('\n')).not.toMatch(/~|partial|unmatched/)
+  expect(texts).toContain('SQL → model · fct_orders')
+  // The mapped tables are one line; only the table without a match has a row of its own, with its reason.
+  expect(row(/^✓ 2 of 3 tables → ref\(\) \/ source\(\)  orders, shop\.customers$/)).toBeGreaterThan(-1)
+  expect(row(/✗ none +raw\.events → no match +table not in the project; add it as a source/)).toBeGreaterThan(-1)
+  expect(row(/analytics\.public\.orders|PUBLIC/)).toBe(-1)
+  expect(texts.join('\n')).not.toMatch(/~|partial|unmatched|snowflake|schema name dropped|same table|✓ exact/)
   await ui.unmount()
 })
 
@@ -137,7 +135,7 @@ test('a mapping with nothing to decide shows no decision header and no decision 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /Needs your OK/ })).toBeUndefined()
   expect(await ui.find({ key: 'to-model-use' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: '2 tables · 2 mapped (1 with the schema name dropped)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✓ 2 tables → ref() / source()  orders, shop.customers' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -170,6 +168,8 @@ test('"Needs your OK" has Use these and Tell Claude: the first sends the decisio
   await after.unmount()
 })
 
+const WIDE = { ...PANE, props: { ...PANE.props, bodyColumns: 160 } } as const
+
 test('a table the model itself would read, and tables that match equally, are to check with the reason in words', async ($, on) => {
   const { clock } = await start($, on, {
     mappings: [
@@ -179,10 +179,10 @@ test('a table the model itself would read, and tables that match equally, are to
   })
   await run($, 'fct_orders q.sql')
   await clock.settle()
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /\? check a\.fct_orders .* · this is the model being written: it cannot read itself/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /\? check x\.t .* · 2 relations match equally: \{\{ ref\('t1'\) \}\} or \{\{ ref\('t2'\) \}\}/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '2 tables · 0 mapped · 2 to check' })).toBeDefined()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /\? check +a\.fct_orders .*this is the model being written: it cannot read itself/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\? check +x\.t .*2 relations match equally: \{\{ ref\('t1'\) \}\} or \{\{ ref\('t2'\) \}\}/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✓ .*tables? →/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -342,9 +342,9 @@ test('the pane shows a case-only match, the extra candidates, the dialect, and s
   await run($, 'm q.sql')
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /\? check Raw\.Orders .* · 3 relations match equally/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /3 tables · 0 mapped · 1 to check · 2 with no match · snowflake/ })).toBeDefined()
-  expect((await ui.findAll({ type: 'Text', text: /✗ no match a → no match/ })).length).toBe(2)
+  expect(await ui.find({ type: 'Text', text: /\? check +Raw\.Orders .*3 relations/ })).toBeDefined()
+  expect((await ui.findAll({ type: 'Text', text: /✗ none +a +→ no match/ })).length).toBe(2)
+  expect(await ui.find({ type: 'Text', text: /snowflake/ })).toBeUndefined()
   await ui.unmount()
 
   // A second session starts clean: the earlier mapping is gone.
@@ -453,8 +453,9 @@ test('the summary counts each table once: two tables the SQL names with a schema
   await clock.settle()
   expect(reply.text).toBe('2 tables · 2 mapped (schema name dropped). Asked Claude to write models/<layer>/order_totals.sql.')
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: '2 tables · 2 mapped (schema name dropped) · snowflake' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: "✓ exact main.raw_orders → {{ ref('raw_orders') }} · same table, schema name dropped" })).toBeDefined()
+  // All mapped as they stand: one line, no table, no reason, no warehouse.
+  expect(await ui.find({ type: 'Text', text: '✓ 2 tables → ref()  raw_orders, raw_payments' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /table in your SQL|exact|why|duckdb|snowflake|schema name dropped/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /Needs your OK/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -470,11 +471,13 @@ test('after Claude writes the model and it compiles, the pane shows Created with
   await clock.settle()
   prompts.length = 0
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: 'SQL → model: order_totals' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /✓ Created models\/marts\/order_totals\.sql · compiles · 5 columns · reads raw_orders, raw_payments/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'q.sql is still at the project root.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'SQL → model · order_totals' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✓ Created models\/marts\/order_totals\.sql · compiles · 5 columns/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '  order_id, amount, status, method, n' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: "  from {{ ref('raw_orders') }} o" })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'q.sql is still at the project root' })).toBeDefined()
   // The mapping and its decision are gone.
-  expect(await ui.find({ type: 'Text', text: /Needs your OK|table in your SQL/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Needs your OK|table in your SQL|Writing|not compiled/ })).toBeUndefined()
   expect(await ui.find({ key: 'to-model-open' })).toBeDefined()
   await ui.press({ key: 'to-model-build' })
   await ui.press({ key: 'to-model-schema' })
@@ -503,7 +506,7 @@ test('a compile that fails shows the error line and Explain, which asks Claude t
   await clock.settle()
   prompts.length = 0
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: "✗ models/marts/order_totals.sql does not compile: Compilation Error in model order_totals (models/marts/order_totals.sql): 'raw_ordrs' was not found" })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^✗ Compile failed: Compilation Error in model order_totals \(models/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /✓ Created/ })).toBeUndefined()
   await ui.press({ key: 'to-model-explain' })
   await clock.settle()
@@ -553,7 +556,7 @@ test('on Desktop the mapping is a table with headers, the result has buttons at 
   await written($, clock)
   const map = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const texts = (await map.findAll({ type: 'Text' })).map((one: { text?: string }) => one.text ?? '')
-  expect(texts).toEqual(expect.arrayContaining(['SQL → model: order_totals', 'table in your SQL', 'becomes', 'why', '✗ no match', '✓ exact', 'Needs your OK']))
+  expect(texts).toEqual(expect.arrayContaining(['SQL → model · order_totals', 'table in your SQL', 'becomes', 'why', '✗ none', 'Needs your OK']))
   expect(texts.join('')).not.toMatch(/[─│┌┐└┘├┤]|Esc|Enter/)
   expect(await map.find({ key: 'to-model-use' })).toBeDefined()
   expect(await map.find({ key: 'to-model-tell' })).toBeDefined()
@@ -581,7 +584,7 @@ test('a command that excludes models says nothing of the model; a later failing 
   await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /✗ models\/marts\/order_totals\.sql does not compile/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✗ Compile failed:/ })).toBeDefined()
   expect(await ui.find({ key: 'to-model-explain' })).toBeDefined()
   await ui.unmount()
 })
@@ -595,7 +598,7 @@ test('a model with a CTE gives no column count, and a scratch file in a folder i
   await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /✓ Created models\/marts\/order_totals\.sql · compiles · reads raw_orders$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✓ Created models\/marts\/order_totals\.sql · compiles$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /still at the project root/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -610,7 +613,7 @@ test('the scratch reminder holds for ./q.sql, and a later failure still turns Cr
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /✓ Created/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: './q.sql is still at the project root.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: './q.sql is still at the project root' })).toBeDefined()
   await ui.unmount()
   Object.assign(state.out, { stdout: FAILED, isError: true })
   await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
@@ -706,10 +709,135 @@ test('a build that failed in two models shows the error of this one', async ($, 
   await clock.settle()
   prompts.length = 0
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /does not compile: Database Error in model order_totals .*: column amnt does not exist/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^✗ Compile failed: Database Error in model order_totals/ })).toBeDefined()
   await ui.press({ key: 'to-model-explain' })
   await clock.settle()
   expect(prompts[0]).toContain('column amnt does not exist')
   expect(prompts[0]).not.toContain("'x' was not found")
   await ui.unmount()
 })
+
+const textsOf = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((one: { text?: string }) => one.text ?? '')
+
+test('state by state: mapped and writing, then written and not compiled with Compile, then created, then failed', async ($, on) => {
+  const state = { out: { stdout: FAILED, isError: true } as { stdout: string; isError?: boolean } }
+  const { clock, prompts } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  const writing = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await textsOf(writing)).toEqual(expect.arrayContaining(['SQL → model · order_totals', '✓ 2 tables → ref()  raw_orders, raw_payments', '● Writing order_totals.sql…']))
+  expect(await writing.find({ key: 'to-model-compile' })).toBeUndefined()
+  await writing.unmount()
+
+  await $.tool.call({ tool: 'Write', file_path: MODEL_FILE, content: MODEL_TEXT })
+  const notYet = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await notYet.find({ type: 'Text', text: '✓ Wrote models/marts/order_totals.sql · not compiled yet' })).toBeDefined()
+  expect(await notYet.find({ type: 'Text', text: /Writing|Created/ })).toBeUndefined()
+  prompts.length = 0
+  await notYet.press({ key: 'to-model-compile' })
+  await clock.settle()
+  expect(prompts).toEqual(['Run dbt compile --select order_totals and tell me the result.'])
+  expect(await notYet.find({ key: 'to-model-open' })).toBeDefined()
+  await notYet.unmount()
+
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  const failed = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await failed.find({ type: 'Text', text: /^✗ Compile failed: Compilation Error in model order_totals/ })).toBeDefined()
+  expect(await failed.find({ key: 'to-model-explain' })).toBeDefined()
+  expect(await failed.find({ key: 'to-model-open' })).toBeDefined()
+  await failed.unmount()
+
+  Object.assign(state.out, { stdout: COMPILED, isError: false })
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  const done = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = await textsOf(done)
+  expect(texts).toEqual(expect.arrayContaining(['✓ Created models/marts/order_totals.sql · compiles · 5 columns', '  order_id, amount, status, method, n', "  from {{ ref('raw_orders') }} o", "  join {{ ref('raw_payments') }} p on p.order_id = o.order_id"]))
+  for (const key of ['to-model-open', 'to-model-build', 'to-model-schema']) expect(await done.find({ key })).toBeDefined()
+  await done.unmount()
+})
+
+const WRITES: Array<[string, ($: any) => Promise<unknown>]> = [
+  ['Write', $ => $.tool.call({ tool: 'Write', file_path: MODEL_FILE, content: MODEL_TEXT })],
+  ['Edit', $ => $.tool.call({ tool: 'Edit', file_path: MODEL_FILE, old_string: 'select 1', new_string: MODEL_TEXT })],
+  ['MultiEdit', $ => $.tool.call({ tool: 'MultiEdit', file_path: MODEL_FILE, edits: [{ old_string: 'select 1', new_string: MODEL_TEXT }] })],
+  ['a shell redirect', $ => $.tool.call({ tool: 'Bash', command: `cat > models/marts/order_totals.sql <<'EOF'\n${MODEL_TEXT}EOF` })],
+  ['tee', $ => $.tool.call({ tool: 'Bash', command: 'echo hi | tee -a ./models/marts/order_totals.sql' })],
+  ['cp', $ => $.tool.call({ tool: 'Bash', command: 'cp /tmp/draft.sql models/marts/order_totals.sql' })],
+  ['sed -i', $ => $.tool.call({ tool: 'Bash', command: "sed -i '' 's/a/b/' models/marts/order_totals.sql" })],
+]
+
+for (const [kind, write] of WRITES) {
+  test(`the model file is found when Claude writes it with ${kind}, even over a file that already existed; the compile then finishes it`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [MODEL_FILE], bash: { stdout: COMPILED } })
+    await run($, 'order_totals q.sql')
+    await clock.settle()
+    await write($)
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /✓ Wrote models\/marts\/order_totals\.sql · not compiled yet/ })).toBeDefined()
+    await ui.unmount()
+    await $.tool.call({ tool: 'Bash', command: 'dbt compile --select order_totals' })
+    await clock.settle()
+    const done = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await done.find({ type: 'Text', text: /✓ Created models\/marts\/order_totals\.sql/ })).toBeDefined()
+    await done.unmount()
+  })
+}
+
+test('a shell command that only reads the model, or writes another file, is not a write of the model', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, bash: { stdout: '' } })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  for (const command of ['cat models/marts/order_totals.sql', 'cp models/marts/order_totals.sql /tmp/copy.sql', 'echo x > /tmp/order_totals.sql', 'echo x > notes.txt # order_totals.sql', 'git diff models/marts/order_totals.sql']) {
+    await $.tool.call({ tool: 'Bash', command })
+  }
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: '● Writing order_totals.sql…' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('with tables that are not exact, only those get a row, aligned and cut, then Needs your OK; the exact ones are one line', async ($, on) => {
+  const { clock } = await start($, on, { mappings: [...CLEAN, { raw: 'main.foo', replaceWith: "{{ source('raw', 'foo') }}", match: 'none', candidates: [] }] })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = await textsOf(ui)
+  expect(texts).toEqual(expect.arrayContaining(['✓ 2 of 3 tables → ref()  raw_orders, raw_payments', 'Needs your OK', '● Waiting for your OK']))
+  expect(texts.filter(text => /^[?✗] /.test(text))).toEqual(['✗ none  main.foo → no match  table not in the project; add it as a source'])
+  expect(texts.join('\n')).not.toMatch(/raw_orders → |exact/)
+  expect(await ui.find({ key: 'to-model-use' })).toBeDefined()
+  await ui.unmount()
+})
+
+for (const columns of [60, 100]) {
+  test(`terminal lines never wrap: every line fits ${columns} columns in each state`, async ($, on) => {
+    const long = 'analytics_warehouse_production.customer_facing_reporting.monthly_revenue_by_region_and_segment'
+    const mappings = [
+      { raw: long, replaceWith: "{{ ref('monthly_revenue_by_region_and_segment_final') }}", match: 'exact', candidates: [] },
+      { raw: 'a.b', replaceWith: "{{ source('some_long_source_name', 'some_long_table_name') }}", match: 'none', candidates: [] },
+      ...CLEAN,
+    ]
+    const text = `select ${'some_long_column_name_here, '.repeat(8)}last_one\nfrom {{ ref('${'x'.repeat(120)}') }}\n`
+    const { clock } = await start($, on, { mappings, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
+    await run($, 'order_totals q.sql')
+    await clock.settle()
+    const pane = { ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'terminal' }
+    const check = async (label: string) => {
+      const ui = await $.ui.mount(pane)
+      for (const text of await textsOf(ui)) expect(text.length, `${label}: ${text}`).toBeLessThanOrEqual(columns)
+      await ui.unmount()
+    }
+    await check('mapping')
+    await $.tool.call({ tool: 'Write', file_path: MODEL_FILE, content: text })
+    await check('written')
+    await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+    await clock.settle()
+    await check('done')
+    const ui = await $.ui.mount(pane)
+    expect((await textsOf(ui)).some(one => /\+\d+$/.test(one))).toBe(true)
+    await ui.unmount()
+  })
+}
