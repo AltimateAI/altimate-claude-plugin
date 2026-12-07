@@ -1118,18 +1118,15 @@ function mentionsColumn(node: RawNode, yamlText: string | null, column: string):
   return new RegExp(`(?<![\\w])${name}(?![\\w])`, 'i').test(node.raw_code ?? node.raw_sql ?? '')
 }
 
-/** A name as the lineage tool prints it: its quotes taken off. */
-const bare = (name: string) => name.replace(/^"|"$/g, '')
-
 /** The edges the lineage tool printed for one output column: `"table"."column" → output (Kind)`. */
-function lineageEdges(text: string, output: string): { table: string; column: string; kind: string }[] | null {
-  const out: { table: string; column: string; kind: string }[] = []
+function lineageEdges(text: string, output: string): { table: string[]; column: string; kind: string }[] | null {
+  const out: { table: string[]; column: string; kind: string }[] = []
   for (const line of text.split('\n')) {
     const edge = /^\s*((?:"[^"]+"\s*\.\s*)+"[^"]+")\s*→\s*(\S+)\s*\(([^)]*)\)\s*$/.exec(line)
     if (!edge || !sameName(edge[2]!, output)) continue
     const names = [...edge[1]!.matchAll(/"([^"]+)"/g)].map(one => one[1]!)
     if (names.length < 2) return null
-    out.push({ table: names[names.length - 2]!, column: names[names.length - 1]!, kind: edge[3]!.trim() })
+    out.push({ table: names.slice(0, -1), column: names[names.length - 1]!, kind: edge[3]!.trim() })
   }
   return out
 }
@@ -1162,47 +1159,30 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   }
   const sql = await $.fs.read(compiledPath).catch(() => null)
   if (!sql || !String(sql).trim()) return null
-  // A quoted name that is not plainly lower-case (a dot, a dash, a capital) can be a different relation than the same name unquoted: nothing is offered.
-  const plain = (value: string) => ![...value.matchAll(/(["`])((?:(?!\1)[^])*)\1/g)].some(quoted => /[^a-z0-9_$]/.test(quoted[2]!))
-  // A space beside a dot can put a database or server in front of the name unseen: nothing is offered.
-  // A doubled quote or a backslash-escaped quote can split or merge a quoted name: nothing is offered.
-  // Any non-ASCII character can hide a look-alike identifier: nothing is offered.
-  // A comment can carry a relation's text, or hide one: counting text cannot tell, so nothing is offered when the SQL has one.
-  if (!plain(String(sql)) || /[^\x00-\x7f]/.test(String(sql)) || /--|\/\*|""|``|\\"|\s\.|\.\s/.test(String(sql))) return null
-  const text = String(sql).toLowerCase().replace(/["`]/g, '')
-  // Whole identifiers only: `main.stg_orders` is not inside `notmain.stg_orders`, nor `stg_orders` inside `stg_orders_old`.
-  const count = (needle: string) => text.match(new RegExp(`(?<![\\w$-])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$-])`, 'g'))?.length ?? 0
-  // The parents' columns, so the parser can place a bare or starred column in one of them. The parser prints a table by its last name
-  // alone, so every table the SQL reads under a parent's name must be that parent's own relation: otherwise nothing is offered.
+  // The parser is told every parent under its fully qualified relation, exactly as the manifest spells it. A relation that cannot be
+  // written as plain dotted names (a quote, a dot or a dash inside a name) cannot be keyed without ambiguity: nothing is offered.
   const tables: Record<string, { columns: { name: string; type: string }[] }> = {}
+  const relationOf = new Map<RawNode, string[]>()
   for (const parent of parents) {
-    const key = (parent.alias ?? parent.name)!.toLowerCase()
-    if (tables[key]) return null
-    // Schema and table, not the database: the manifest and the compiled SQL may come from different targets of one project.
-    if (!plain(parent.relation_name ?? '') || /""|``|\\"/.test(parent.relation_name ?? '')) return null
-    const parts = (parent.relation_name ?? '').toLowerCase().replace(/["`]/g, '').split('.')
-    if (parts.length < 2) return null
-    const relation = parts.slice(-2).join('.')
-    // The parent's table is read exactly once, as exactly its own relation: counting text cannot say which relation a repeated bare name means.
-    if (count(relation) !== 1 || count(parts[parts.length - 1]!) !== 1) return null
-    // The SQL spells the whole relation, database included, exactly as the manifest does, quotes and case included: another database, or a quoted lower-case name against an unquoted one, can be another table.
     const spelled = parent.relation_name ?? ''
-    if (!spelled || !new RegExp(`(?<![\\w$.\`"-])${spelled.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\s,;)]|$)`).test(String(sql))) return null
+    if (!/^(?:(["`])?[A-Za-z0-9_$]+\1\.)+(["`])?[A-Za-z0-9_$]+\2$/.test(spelled)) return null
+    const parts = spelled.replace(/["`]/g, '').split('.')
+    const key = parts.join('.')
+    if (tables[key]) return null
+    relationOf.set(parent, parts)
     tables[key] = { columns: Object.values(parent.columns ?? {}).flatMap(one => (one.name ? [{ name: one.name, type: 'VARCHAR' }] : [])) }
   }
-  // The parser is told only about the parents, so a column of any other table would come back unplaced: the SQL must read exactly the parents, one `from` or `join` each, with no comma-joined tables.
-  const reads = String(sql).match(/\b(?:from|join)\b/gi)?.length ?? 0
-  // A string literal can carry a relation's text, and a comma anywhere after the first `from` can join a table the count did not see: nothing is offered.
-  if (reads !== parents.length || /'/.test(String(sql)) || /\bfrom\b[^]*,/i.test(String(sql))) return null
   const result = await runTool($, 'altimate_core_column_lineage', { sql: String(sql), schema_context: { tables } }, { cliOnly: true, until: (await $.clock.now()) + 20_000 }).catch(() => null)
   if (!result?.ok || typeof result.text !== 'string') return null
   const edges = lineageEdges(result.text, column)
-  if (!edges || !edges.length || edges.some(edge => edge.kind === 'Transformation')) return null
-  const found = new Map<string, { table: string; column: string }>()
-  for (const edge of edges) found.set(`${edge.table}\u0000${edge.column}`, edge)
+  // Only the parser's own confirmation counts: a column it is not sure of, or a calculation, is not a copy.
+  if (!edges || !edges.length || edges.some(edge => edge.kind !== 'Original' && edge.kind !== 'Alias')) return null
+  const found = new Map<string, { table: string[]; column: string }>()
+  for (const edge of edges) found.set(`${edge.table.join('.')}\u0000${edge.column}`, edge)
   if (found.size !== 1) return null
   const [only] = [...found.values()]
-  const parent = parents.filter(one => sameName(bare(only!.table), one.alias ?? one.name!))
+  // The source's qualified table must equal one parent's relation exactly, both sides as the parser printed them.
+  const parent = parents.filter(one => relationOf.get(one)!.join('.') === only!.table.join('.'))
   if (parent.length !== 1) return null
   // The column is the parent's own, by the exact spelling: two columns that differ only in case are not told apart.
   const own = Object.values(parent[0]!.columns ?? {}).filter(one => one.name && sameName(one.name, only!.column))

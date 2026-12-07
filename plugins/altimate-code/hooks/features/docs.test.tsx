@@ -1234,7 +1234,8 @@ test('an older /propagate request still finding its project when a newer one fin
 
 /** The lineage tool's printout: each row is [table, column, kind, output column]. */
 const LINEAGE = (...rows: [string, string, string, string][]) => `Column Mappings:\n${rows.map(([t, c, , o]) => `  ${o} ← "${t}"."${c}"`).join('\n')}\n\nLineage Edges:\n${rows.map(([t, c, k, o]) => `  "${t}"."${c}" → ${o} (${k})`).join('\n')}`
-const STATUS_FROM_STG = LINEAGE(['stg_orders', 'status', 'Not sure', 'status'])
+const Q = (table: string) => `db"."main"."${table}`
+const STATUS_FROM_STG = LINEAGE([Q('stg_orders'), 'status', 'Original', 'status'])
 const UNION_SQL = "select status from {{ ref('stg_orders') }} union all select status from {{ ref('stg_payments') }}"
 const TABLE_DOC = 'Orders can be one of the following statuses:\n\n| status | description |\n|--------|-------------|\n| placed | Order is placed |'
 const NO_REACH = { column_reach: { models: [], untraced: [], exposures: [] } }
@@ -1376,7 +1377,7 @@ const JAFFLE_PARENTS = (orders: string, ordersColumns: Record<string, string>) =
 })
 
 test('/propagate names the one parent a column comes from when the model has two parents', async ($, on) => {
-  const lineage = LINEAGE(['stg_orders', 'status', 'Not sure', 'status'], ['stg_orders', 'order_id', 'Not sure', 'order_id'])
+  const lineage = LINEAGE([Q('stg_orders'), 'status', 'Original', 'status'], [Q('stg_orders'), 'order_id', 'Original', 'order_id'])
   await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: '{{ doc("orders_status") }}', order_id: 'The order key.' }) })
   const status: any = await propagate($, 'orders.status')
   expect(status.text).toContain('orders.status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
@@ -1387,7 +1388,7 @@ test('/propagate names the one parent a column comes from when the model has two
 })
 
 test('/propagate follows a column renamed in the model to the parent column the lineage says it was read from', async ($, on) => {
-  const lineage = LINEAGE(['stg_orders', 'status', 'Alias', 'order_status'])
+  const lineage = LINEAGE([Q('stg_orders'), 'status', 'Alias', 'order_status'])
   const manifest = JAFFLE_PARENTS("select status as order_status from {{ ref('stg_orders') }}", { order_status: '{{ doc("orders_status") }}' })
   await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage, manifest })
   const out: any = await propagate($, 'orders.order_status')
@@ -1396,14 +1397,14 @@ test('/propagate follows a column renamed in the model to the parent column the 
 
 test("/propagate says it can't tell when the compiled SQL was built on another database than the manifest", async ($, on) => {
   const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '{{ doc("orders_status") }}' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: STATUS_FROM_STG, manifest, compiledSql: 'select status from "other_db"."main"."stg_orders" join "other_db"."main"."stg_payments" using (order_id)' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), manifest, compiledSql: 'select status from "other_db"."main"."stg_orders" join "other_db"."main"."stg_payments" using (order_id)' })
   const out: any = await propagate($, 'orders.status')
   expect(out.text).toContain("can't tell which model status comes from")
 })
 
 test("/propagate says it can't tell when a same-named table in a schema whose name only ends like the parent's schema is read", async ($, on) => {
   const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '{{ doc("orders_status") }}' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: STATUS_FROM_STG, manifest, compiledSql: 'select x.status from "db"."main"."stg_orders" p join "db"."notmain"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE(), manifest, compiledSql: 'select x.status from "db"."main"."stg_orders" p join "db"."notmain"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id' })
   const out: any = await propagate($, 'orders.status')
   expect(out.text).toContain("can't tell which model status comes from")
 })
@@ -1421,7 +1422,7 @@ test("/propagate says it can't tell when an unquoted manifest relation only ends
   const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: TABLE_DOC })
   manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], relation_name: 'db.main.stg_orders' }
   manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest, lineage: STATUS_FROM_STG, compiledSql: 'select status from otherdb.main.stg_orders join "db"."main"."stg_payments" using (order_id)' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest, lineage: LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), compiledSql: 'select status from otherdb.main.stg_orders join "db"."main"."stg_payments" using (order_id)' })
   const out: any = await propagate($, 'orders.status')
   expect(out.text).toContain("can't tell which model status comes from")
 })
@@ -1429,34 +1430,34 @@ test("/propagate says it can't tell when an unquoted manifest relation only ends
 const CANNOT_TELL = [
   ['the lineage tool fails', undefined, false],
   ['the compiled SQL is older than the model', STATUS_FROM_STG, true],
-  ['a union takes it from two parents', LINEAGE(['stg_orders', 'status', 'Transformation', 'status'], ['stg_payments', 'status', 'Transformation', 'status']), false],
-  ['the lineage names two parent columns', LINEAGE(['stg_orders', 'status', 'Not sure', 'status'], ['stg_payments', 'status', 'Not sure', 'status']), false],
-  ['the compiled SQL reads a table of the parent\'s name from another schema', STATUS_FROM_STG, false, 'select * from "db"."main"."stg_orders" join "raw"."stg_orders" using (order_id) join "db"."main"."stg_payments" using (order_id)'],
-  ['the compiled SQL also reads the parent\'s table in a schema whose name only ends like the parent\'s after a dash', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "db"."not-main"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
-  ['the compiled SQL also reads the parent\'s table in a quoted schema that differs only in case or by a dot', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "db"."MAIN"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
-  ['the compiled SQL reads a schema whose name differs from the parent\'s only by a non-ASCII letter', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "db"."émain"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
-  ['the compiled SQL reads the parent\'s schema and table in two databases', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "archive"."main"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
-  ['the compiled SQL reads the parent\'s table in another schema with a line comment right after it', STATUS_FROM_STG, false, 'select x.status from main.stg_orders p join raw.stg_orders-- archive input\n x on p.id = x.id join main.stg_payments q on q.id = p.id'],
-  ['the compiled SQL has a block comment that names the parent\'s relation', STATUS_FROM_STG, false, 'select status from raw.stg_orders-- actual source\n/* main.stg_orders */ join main.stg_payments using (order_id)'],
-  ['the compiled SQL has a quoted schema that holds a newline', STATUS_FROM_STG, false, 'select status from "other\nmain".stg_orders join main.stg_payments using (order_id)'],
-  ['the compiled SQL has a quoted name with a doubled quote that reads as another schema', STATUS_FROM_STG, false, 'select p.status from "ma""in"."stg_orders" p join "main"."stg_payments" q on q.id = p.id'],
-  ['the compiled SQL has a backslash-escaped quote', STATUS_FROM_STG, false, 'select p.status from "ma\\"in"."stg_orders" p join "main"."stg_payments" q on q.id = p.id'],
-  ['the compiled SQL has a doubled backtick in a quoted name', STATUS_FROM_STG, false, 'select p.status from `ma``in`.`stg_orders` p join `main`.`stg_payments` q on q.id = p.id'],
-  ['the compiled SQL reads one parent from another database than the other', STATUS_FROM_STG, false, 'select a.status from "archive"."main"."stg_orders" a join "db"."main"."stg_payments" p on p.order_id = a.order_id'],
-  ['the compiled SQL names the parent unquoted while the manifest quotes it', STATUS_FROM_STG, false, 'select status from db.main.stg_orders join db.main.stg_payments using (order_id)'],
-  ['the compiled SQL spells the parent in another case than the manifest', STATUS_FROM_STG, false, 'select status from "db"."main"."STG_ORDERS" join "db"."main"."stg_payments" using (order_id)'],
-  ['the compiled SQL reads a database whose name only ends like the parent\'s database', STATUS_FROM_STG, false, 'select status from "otherdb"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
-  ['the compiled SQL puts a database before the parent\'s relation with spaces around the dot', STATUS_FROM_STG, false, 'select status from archive . "main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
-  ['the compiled SQL puts a server before the parent\'s whole relation with a space after the dot', STATUS_FROM_STG, false, 'select status from remote_server. "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
-  ['the compiled SQL reads a column of a joined table that is not a parent', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "raw"."other" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
-  ['the compiled SQL reads a table-valued function of the parent\'s name', STATUS_FROM_STG, false, 'select status from "db"."main"."stg_orders"() join "db"."main"."stg_payments" using (order_id)'],
-  ['the compiled SQL reads the parent through a database link', STATUS_FROM_STG, false, 'select status from "db"."main"."stg_orders"@remote join "db"."main"."stg_payments" using (order_id)'],
-  ['the compiled SQL joins a table with a comma', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p, "raw"."other" x join "db"."main"."stg_payments" q on q.id = p.id'],
-  ['the compiled SQL joins a table with a comma after a join condition', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "db"."main"."stg_payments" q on p.id = q.id, "raw"."other" x'],
-  ['the compiled SQL has a string literal that spells the parent\'s relation', STATUS_FROM_STG, false, 'select x.status, \'"db"."main"."stg_orders" \' as marker from "raw"."other" x join "db"."main"."stg_payments" q on q.id = x.id'],
-  ['the parent\'s relation is not in the compiled SQL', STATUS_FROM_STG, false, 'select * from "other"."x"."stg_orders"'],
-  ['the column is a calculation', LINEAGE(['stg_orders', 'status', 'Transformation', 'status']), false],
-  ['the lineage stops at a block of the model itself', LINEAGE(['orders', 'status', 'Not sure', 'status']), false],
+  ['a union takes it from two parents', LINEAGE([Q('stg_orders'), 'status', 'Transformation', 'status'], [Q('stg_payments'), 'status', 'Transformation', 'status']), false],
+  ['the lineage names two parent columns', LINEAGE([Q('stg_orders'), 'status', 'Original', 'status'], [Q('stg_payments'), 'status', 'Original', 'status']), false],
+  ['the compiled SQL reads a table of the parent\'s name from another schema', LINEAGE([Q('stg_payments'), 'status', 'Not sure', 'status']), false, 'select * from "db"."main"."stg_orders" join "raw"."stg_orders" using (order_id) join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL also reads the parent\'s table in a schema whose name only ends like the parent\'s after a dash', LINEAGE(), false, 'select x.status from "db"."main"."stg_orders" p join "db"."not-main"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL also reads the parent\'s table in a quoted schema that differs only in case or by a dot', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status']), false, 'select x.status from "db"."main"."stg_orders" p join "db"."MAIN"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL reads a schema whose name differs from the parent\'s only by a non-ASCII letter', LINEAGE(), false, 'select x.status from "db"."main"."stg_orders" p join "db"."émain"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL reads the parent\'s schema and table in two databases', LINEAGE(), false, 'select x.status from "db"."main"."stg_orders" p join "archive"."main"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL reads the parent\'s table in another schema with a line comment right after it', LINEAGE(), false, 'select x.status from main.stg_orders p join raw.stg_orders-- archive input\n x on p.id = x.id join main.stg_payments q on q.id = p.id'],
+  ['the compiled SQL has a block comment that names the parent\'s relation', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), false, 'select status from raw.stg_orders-- actual source\n/* main.stg_orders */ join main.stg_payments using (order_id)'],
+  ['the compiled SQL has a quoted schema that holds a newline', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), false, 'select status from "other\nmain".stg_orders join main.stg_payments using (order_id)'],
+  ['the compiled SQL has a quoted name with a doubled quote that reads as another schema', LINEAGE(), false, 'select p.status from "ma""in"."stg_orders" p join "main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL has a backslash-escaped quote', LINEAGE(), false, 'select p.status from "ma\\"in"."stg_orders" p join "main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL has a doubled backtick in a quoted name', LINEAGE(), false, 'select p.status from `ma``in`.`stg_orders` p join `main`.`stg_payments` q on q.id = p.id'],
+  ['the compiled SQL reads one parent from another database than the other', LINEAGE(), false, 'select a.status from "archive"."main"."stg_orders" a join "db"."main"."stg_payments" p on p.order_id = a.order_id'],
+  ['the compiled SQL names the parent unquoted while the manifest quotes it', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), false, 'select status from db.main.stg_orders join db.main.stg_payments using (order_id)'],
+  ['the compiled SQL spells the parent in another case than the manifest', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), false, 'select status from "db"."main"."STG_ORDERS" join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL reads a database whose name only ends like the parent\'s database', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), false, 'select status from "otherdb"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL puts a database before the parent\'s relation with spaces around the dot', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), false, 'select status from archive . "main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL puts a server before the parent\'s whole relation with a space after the dot', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), false, 'select status from remote_server. "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL reads a column of a joined table that is not a parent', LINEAGE(), false, 'select x.status from "db"."main"."stg_orders" p join "raw"."other" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL reads a table-valued function of the parent\'s name', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Original', 'status']), false, 'select status from "db"."main"."stg_orders"() join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL reads the parent through a database link', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), false, 'select status from "db"."main"."stg_orders"@remote join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL joins a table with a comma', LINEAGE(), false, 'select x.status from "db"."main"."stg_orders" p, "raw"."other" x join "db"."main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL joins a table with a comma after a join condition', LINEAGE(), false, 'select x.status from "db"."main"."stg_orders" p join "db"."main"."stg_payments" q on p.id = q.id, "raw"."other" x'],
+  ['the compiled SQL has a string literal that spells the parent\'s relation', LINEAGE(), false, 'select x.status, \'"db"."main"."stg_orders" \' as marker from "raw"."other" x join "db"."main"."stg_payments" q on q.id = x.id'],
+  ['the parent\'s relation is not in the compiled SQL', LINEAGE(), false, 'select * from "other"."x"."stg_orders"'],
+  ['the column is a calculation', LINEAGE([Q('stg_orders'), 'status', 'Transformation', 'status']), false],
+  ['the lineage stops at a block of the model itself', LINEAGE([Q('orders'), 'status', 'Original', 'status']), false],
 ] as readonly (readonly [string, string | undefined, boolean, string?])[]
 for (const [what, lineage, compiledStale, compiledSql] of CANNOT_TELL) {
   test(`/propagate says it can't tell, and offers nothing, when ${what}`, async ($, on) => {
@@ -1487,7 +1488,7 @@ test('/propagate names the parent the lineage points at when two parents have th
     'model.b.stg': { ...node('stg', { status: 'B.' }), alias: 'stg_b', unique_id: 'model.b.stg', relation_name: '"db"."main"."stg_b"' },
     'model.shop.report': node('report', { status: 'C.' }, { depends_on: { nodes: ['model.a.stg', 'model.b.stg'] }, original_file_path: 'models/report.sql' }),
   }
-  await start($, on, { schemaText: '', reach: NO_REACH, manifest, lineage: LINEAGE(['stg_b', 'status', 'Original', 'status']), compiledSql: 'select status from "db"."main"."stg_a" join "db"."main"."stg_b" using (id)' })
+  await start($, on, { schemaText: '', reach: NO_REACH, manifest, lineage: LINEAGE([Q('stg_b'), 'status', 'Original', 'status']), compiledSql: 'select status from "db"."main"."stg_a" join "db"."main"."stg_b" using (id)' })
   const out: any = await propagate($, 'report.status')
   expect(out.text).toContain('which says "B."')
   expect(out.text).not.toContain('"A."')
