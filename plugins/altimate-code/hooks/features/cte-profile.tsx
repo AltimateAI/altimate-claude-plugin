@@ -13,7 +13,7 @@ import type { CteProfileState, CteRow, CteTier } from '../../types'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { creditsRefusal, later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
-import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, rememberModelFile, readsAtStart, resolveModelFile } from '../model-file'
+import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, nameOfPath, rememberModelFile, readsAtStart, resolveModelFile } from '../model-file'
 import { setStatusPart } from '../status-line'
 import { clip, cteSpan, fit, fitMiddle, shortPath } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -205,7 +205,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
   const current = () => generation === sessionGeneration
   try {
     // The reads when the run began: a read that lands while the list is coming is another model's.
-    const readAtStart = readsAtStart(model)
+    const readAtStart = readsAtStart(nameOfPath(model))
     const listed = await runTool($, TOOL, { model }, { cliOnly: true }).catch(failedCall)
     if (!current()) return
     const list = Array.isArray(listed.metadata?.ctes) ? (listed.metadata.ctes as { name: string; line: number; clause: number; position: number; reads?: unknown }[]) : null
