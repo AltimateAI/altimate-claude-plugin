@@ -1508,12 +1508,13 @@ for (const [what, lineage, compiledStale, compiledSql] of CANNOT_TELL) {
   })
 }
 
-for (const sql of ['select current_date from "db"."main"."stg_orders"', 'select CURRENT_DATE as "current_date" from "db"."main"."stg_orders"']) {
+for (const sql of ['select current_date from "db"."main"."stg_orders"', 'select CURRENT_DATE as "current_date" from "db"."main"."stg_orders"', 'select current_role from "db"."main"."stg_orders"', 'select current_schema from "db"."main"."stg_orders"', 'select current_catalog from "db"."main"."stg_orders"']) {
   test(`/propagate says it can't tell for a constant with the name of a parent column: ${sql.slice(7, 30)}`, async ($, on) => {
-    const manifest = JAFFLE_PARENTS("select current_date from {{ ref('stg_orders') }}", { current_date: 'Today.' })
-    manifest['model.shop.stg_orders'] = node('stg_orders', { current_date: 'Today.' }, { patch_path: 'shop://models/staging/schema.yml' })
+    const name = sql.match(/current_\w+/i)![0].toLowerCase()
+    const manifest = JAFFLE_PARENTS(`select ${name} from {{ ref('stg_orders') }}`, { [name]: 'Today.' })
+    manifest['model.shop.stg_orders'] = node('stg_orders', { [name]: 'Today.' }, { patch_path: 'shop://models/staging/schema.yml' })
     await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest, compiledSql: sql })
-    const out: any = await propagate($, 'orders.current_date')
+    const out: any = await propagate($, 'orders.' + name)
     expect(out.text).not.toContain('it comes from')
     expect(out.text).not.toContain('[ Copy')
   })

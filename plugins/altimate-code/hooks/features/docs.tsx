@@ -1122,7 +1122,7 @@ function mentionsColumn(node: RawNode, yamlText: string | null, column: string):
 }
 
 // Words that can stand alone in a select list without being a column.
-const NOT_A_COLUMN = new Set(['null', 'true', 'false', 'current_date', 'current_time', 'current_timestamp', 'localtime', 'localtimestamp', 'current_user', 'user', 'session_user', 'default'])
+const NOT_A_COLUMN = new Set(['null', 'true', 'false', 'current_date', 'current_time', 'current_timestamp', 'localtime', 'localtimestamp', 'current_user', 'user', 'session_user', 'current_role', 'current_schema', 'current_catalog', 'system_user', 'default'])
 const IDENT = /^[A-Za-z_][\w$]*$/
 const FUNCTION_READ = /\b(?:from|join)\s+(?:(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[\w$]+)\s*\.\s*)*(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[\w$]+)\s*\(/i
 
