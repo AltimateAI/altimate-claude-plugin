@@ -1520,6 +1520,18 @@ for (const sql of ['select current_date from "db"."main"."stg_orders"', 'select 
   })
 }
 
+const NILADIC_NAMES = ['sysdate', 'getdate', 'systimestamp', 'systime', 'sysdatetime', 'utc_date', 'utc_time', 'utc_timestamp', 'curdate', 'curtime', 'now', 'pi', 'localtime', 'localtimestamp', 'current_date', 'current_time', 'current_timestamp', 'current_user', 'session_user', 'user', 'current_role', 'current_schema', 'current_catalog', 'current_database', 'current_warehouse', 'current_account', 'current_region', 'current_session', 'current_transaction', 'system_user', 'rowid', 'rownum', 'level']
+for (const name of NILADIC_NAMES) {
+  test(`/propagate says it can't tell for the niladic function ${name} named like a parent column`, async ($, on) => {
+    const manifest = JAFFLE_PARENTS(`select ${name} from {{ ref('stg_orders') }}`, { [name]: 'Value.' })
+    manifest['model.shop.stg_orders'] = node('stg_orders', { [name]: 'Value.' }, { patch_path: 'shop://models/staging/schema.yml' })
+    await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest, compiledSql: `select ${name.toUpperCase()} from "db"."main"."stg_orders"` })
+    const out: any = await propagate($, 'orders.' + name)
+    expect(out.text).toContain("can't tell which model " + name + " comes from")
+    expect(out.text).not.toContain('[ Copy')
+  })
+}
+
 test("/propagate says it can't tell when the parent has two columns that differ only in case", async ($, on) => {
   const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: TABLE_DOC })
   manifest['model.shop.stg_orders'] = node('stg_orders', { status: 'a', Status: 'b' })
