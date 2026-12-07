@@ -1162,7 +1162,7 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   }
   const sql = await $.fs.read(compiledPath).catch(() => null)
   if (!sql || !String(sql).trim()) return null
-  const text = String(sql).toLowerCase()
+  const text = String(sql).toLowerCase().replace(/["`]/g, '')
   const count = (needle: string) => text.split(needle).length - 1
   // The parents' columns, so the parser can place a bare or starred column in one of them. The parser prints a table by its last name
   // alone, so every table the SQL reads under a parent's name must be that parent's own relation: otherwise nothing is offered.
@@ -1170,10 +1170,11 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   for (const parent of parents) {
     const key = (parent.alias ?? parent.name)!.toLowerCase()
     if (tables[key]) return null
-    const relation = (parent.relation_name ?? '').toLowerCase()
-    if (!relation || count(relation) === 0) return null
-    const last = relation.split('.').pop()!
-    if (count(last) !== count(relation)) return null
+    // Schema and table, not the database: the manifest and the compiled SQL may come from different targets of one project.
+    const parts = (parent.relation_name ?? '').toLowerCase().replace(/["`]/g, '').split('.')
+    if (parts.length < 2) return null
+    const relation = parts.slice(-2).join('.')
+    if (count(relation) === 0 || count(parts[parts.length - 1]!) !== count(relation)) return null
     tables[key] = { columns: Object.values(parent.columns ?? {}).flatMap(one => (one.name ? [{ name: one.name, type: 'VARCHAR' }] : [])) }
   }
   const result = await runTool($, 'altimate_core_column_lineage', { sql: String(sql), schema_context: { tables } }, { cliOnly: true, until: (await $.clock.now()) + 20_000 }).catch(() => null)

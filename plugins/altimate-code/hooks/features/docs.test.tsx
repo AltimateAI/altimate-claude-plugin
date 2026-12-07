@@ -1388,6 +1388,13 @@ test('/propagate follows a column renamed in the model to the parent column the 
   expect(out.text).toContain('orders.order_status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
 })
 
+test('/propagate still names the parent when the compiled SQL was built on another database than the manifest, since schema and table match', async ($, on) => {
+  const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '{{ doc("orders_status") }}' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: STATUS_FROM_STG, manifest, compiledSql: 'select status from "other_db"."main"."stg_orders" join "other_db"."main"."stg_payments" using (order_id)' })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('stg_orders.status')
+})
+
 const CANNOT_TELL = [
   ['the lineage tool fails', undefined, false],
   ['the compiled SQL is older than the model', STATUS_FROM_STG, true],
