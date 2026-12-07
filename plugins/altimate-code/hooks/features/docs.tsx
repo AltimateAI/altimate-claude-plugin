@@ -8,10 +8,13 @@
 import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
-import type { DocsCandidate, DocsCoverageView, DocsGroup, DocsState } from '../../types'
+import type { DocsCandidate, DocsCoverageView, DocsGroup, DocsState, SqlGraphView } from '../../types'
 import { creditsRefusal, later, runTool, within } from '../altimate-cli'
 import { appOnly } from '../dbt-mods-core'
 import { projectRoot } from '../bash-edits'
+import { analyse } from '../sql-graph-local'
+import { localGraph } from '../sql-graph-source'
+import { blanked } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import { nextCheckOf, type CheckLanded } from '../dbt-mods'
@@ -1118,77 +1121,100 @@ function mentionsColumn(node: RawNode, yamlText: string | null, column: string):
   return new RegExp(`(?<![\\w])${name}(?![\\w])`, 'i').test(node.raw_code ?? node.raw_sql ?? '')
 }
 
-/** The edges the lineage tool printed for one output column: `"table"."column" → output (Kind)`. */
-function lineageEdges(text: string, output: string): { table: string[]; column: string; kind: string }[] | null {
-  const out: { table: string[]; column: string; kind: string }[] = []
-  for (const line of text.split('\n')) {
-    const edge = /^\s*((?:"[^"]+"\s*\.\s*)+"[^"]+")\s*→\s*(\S+)\s*\(([^)]*)\)\s*$/.exec(line)
-    // An edge line that cannot be read, or one for an output whose name differs only in case, could belong to this column: nothing is offered.
-    if (!edge) { if (line.includes('→')) return null; continue }
-    if (edge[2] !== output) { if (sameName(edge[2]!, output)) return null; continue }
-    const names = [...edge[1]!.matchAll(/"([^"]+)"/g)].map(one => one[1]!)
-    if (names.length < 2) return null
-    out.push({ table: names.slice(0, -1), column: names[names.length - 1]!, kind: edge[3]!.trim() })
+// Words that can stand alone in a select list without being a column.
+const NOT_A_COLUMN = new Set(['null', 'true', 'false', 'current_date', 'current_time', 'current_timestamp', 'localtime', 'localtimestamp', 'current_user', 'user', 'session_user', 'default'])
+const IDENT = /^[A-Za-z_][\w$]*$/
+const FUNCTION_READ = /\b(?:from|join)\s+(?:(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[\w$]+)\s*\.\s*)*(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[\w$]+)\s*\(/i
+
+/**
+ * Follows one output column of a block of the model's SQL graph back to the base relation it is read from, block by block, with
+ * no SQL read of its own beyond the graph's own reader: a plain column, a renamed one, or one a `select *` passes on. A relation
+ * that is not a block, a computed column, an ambiguous reader, a set operation or a subquery in FROM ends the trace (null).
+ */
+function traceColumn(graph: SqlGraphView, id: string, column: string, depth = 0): { parts: string[]; column: string } | null {
+  if (depth > 24) return null
+  const ctes = graph.nodes.filter(one => one.type === 'cte')
+  const at = graph.nodes.find(one => one.id === id)
+  if (!at) return null
+  const analysis = analyse(at.sql)
+  if (analysis.uncertain || analysis.derived || analysis.sets || !analysis.items) return null
+  // A table function in FROM or JOIN is not a table the graph's reader lists: the block's other reads would look like all of them.
+  if (FUNCTION_READ.test(blanked(at.sql))) return null
+  const stars = analysis.items.filter(one => one.star !== null)
+  const named = analysis.items.filter(one => one.star === null && sameName(one.name, column))
+  // The block's columns are known (the graph leaves them all out when any is not) and name this one once; or they are unknown and
+  // the column can only come through an unmodified star, whose source table's own columns settle it at the end of the trace.
+  if (at.columns.length > 0 ? at.columns.filter(one => sameName(one.name, column)).length !== 1 : named.length > 0 || stars.length === 0) return null
+  if (stars.some(one => one.modified)) return null
+  const reads = analysis.reads.filter(one => one.depth === 0)
+  let read: (typeof reads)[number] | undefined
+  let source = column
+  if (named.length === 1) {
+    const item = named[0]!
+    const expression = item.expression
+    if (expression === null || sameName(expression, item.name)) {
+      if (!IDENT.test(item.name) || reads.length !== 1) return null
+      read = reads[0]
+    } else {
+      const names = expression.split('.')
+      if (!names.every(one => IDENT.test(one))) return null
+      source = names[names.length - 1]!
+      if (names.length === 1) {
+        if (NOT_A_COLUMN.has(source.toLowerCase()) || reads.length !== 1) return null
+        read = reads[0]
+      } else {
+        const qualifier = names.slice(0, -1).join('.').toLowerCase()
+        const hit = reads.filter(one => (one.alias ? one.alias.toLowerCase() === qualifier : one.parts.join('.').toLowerCase() === qualifier || one.parts[one.parts.length - 1]!.toLowerCase() === qualifier))
+        if (hit.length !== 1) return null
+        read = hit[0]
+      }
+    }
+  } else if (named.length === 0 && stars.length > 0) {
+    // Only an unqualified star over one table, or a star qualified by one table's name or alias, tells which table passes it on.
+    const hit = new Set<(typeof reads)[number]>()
+    for (const star of stars) {
+      if (star.star === '') for (const one of reads) hit.add(one)
+      else for (const one of reads) if ((one.alias ? one.alias : one.parts[one.parts.length - 1]!).toLowerCase() === star.star!.split('.').pop()!.toLowerCase()) hit.add(one)
+    }
+    if (hit.size !== 1) return null
+    read = [...hit][0]
+  } else return null
+  if (!read) return null
+  const index = ctes.findIndex(one => one.id === id)
+  // A block read by one name only: an earlier block of the model's own (the one in scope), else a relation.
+  if (read.parts.length === 1) {
+    const earlier = ctes.slice(0, id === 'final' ? ctes.length : Math.max(index, 0)).filter(one => one.name.toLowerCase() === read!.parts[0]!.toLowerCase())
+    if (earlier.length === 1) return traceColumn(graph, earlier[0]!.id, source, depth + 1)
+    if (ctes.some(one => one.name.toLowerCase() === read!.parts[0]!.toLowerCase())) return null
   }
-  return out
+  return { parts: read.parts, column: source }
 }
 
 /**
- * The parent column the SQL parser's column lineage says a column of the model is read from, taken from the model's
- * compiled SQL (a file at least as new as the model's own). Null, and nothing offered, when the compiled SQL is
- * missing or older, the tool is missing, fails or runs out of time, the column is a calculation (or one the parser
- * is not sure of), or the lineage names a table that is not one parent or more than one column.
+ * The parent column the model's SQL graph (the one /sql-graph draws) says a column of the model is read from, followed through
+ * the model's blocks to a base relation that is exactly one parent's relation. Null, and nothing offered, when there is no
+ * current graph, any step is unsure, unreadable or computed, the column has more than one source, or the relation is no
+ * parent's or is several parents'.
  */
 async function lineageParent($: EngineInterface, project: Project, node: RawNode, parents: RawNode[], column: string): Promise<{ parent: RawNode; column: string } | null> {
-  if (!node.package_name || !node.original_file_path) return null
-  const compiledPath = `${project.manifest.replace(/[\\/][^\\/]*$/, '')}/compiled/${node.package_name}/${node.original_file_path.replace(/^[\\/]+/, '')}`
-  const compiledStat = await $.fs.stat(compiledPath).catch(() => null)
-  if (!compiledStat) return null
-  // The compiled SQL must be at least as new as everything that compiles into it: the model, the project file and every macro.
-  const inputs = [`${project.root}/${node.original_file_path}`, `${project.root}/dbt_project.yml`]
-  const queue = [`${project.root}/macros`]
-  for (let seen = 0; queue.length; ) {
-    const dir = queue.shift()!
-    for (const entry of await $.fs.list(dir).catch(() => [])) {
-      if (++seen > 400) return null
-      if (entry.kind === 'dir') queue.push(`${dir}/${entry.name}`)
-      else inputs.push(`${dir}/${entry.name}`)
-    }
-  }
-  for (const path of inputs) {
-    const stat = await $.fs.stat(path).catch(() => null)
-    if (stat && stat.mtimeMs > compiledStat.mtimeMs) return null
-  }
-  const sql = await $.fs.read(compiledPath).catch(() => null)
-  if (!sql || !String(sql).trim()) return null
-  // The parser is told every parent under its fully qualified relation, exactly as the manifest spells it. A relation that cannot be
-  // written as plain dotted names (a quote, a dot or a dash inside a name) cannot be keyed without ambiguity: nothing is offered.
-  const tables: Record<string, { columns: { name: string; type: string }[] }> = {}
-  const relationOf = new Map<RawNode, string[]>()
+  if (!node.name || !node.original_file_path) return null
+  const local = await localGraph($, node.name, `${project.root}/${node.original_file_path}`).catch(() => null)
+  if (!local || !('graph' in local) || local.graph.incomplete) return null
+  const traced = traceColumn(local.graph, 'final', column)
+  if (!traced) return null
+  // The base relation must equal one parent's relation exactly, part by part, as the manifest spells it.
+  const relations = new Map<RawNode, string[]>()
   for (const parent of parents) {
     const spelled = parent.relation_name ?? ''
     if (!/^(?:(["`])?[A-Za-z0-9_$]+\1\.)+(["`])?[A-Za-z0-9_$]+\2$/.test(spelled)) return null
-    const parts = spelled.replace(/["`]/g, '').split('.')
-    const key = parts.join('.')
-    if (tables[key]) return null
-    relationOf.set(parent, parts)
-    tables[key] = { columns: Object.values(parent.columns ?? {}).flatMap(one => (one.name ? [{ name: one.name, type: 'VARCHAR' }] : [])) }
+    relations.set(parent, spelled.replace(/["`]/g, '').split('.'))
   }
-  const result = await runTool($, 'altimate_core_column_lineage', { sql: String(sql), schema_context: { tables } }, { cliOnly: true, until: (await $.clock.now()) + 20_000 }).catch(() => null)
-  if (!result?.ok || typeof result.text !== 'string') return null
-  const edges = lineageEdges(result.text, column)
-  // Only the parser's own confirmation counts: a column it is not sure of, or a calculation, is not a copy.
-  if (!edges || !edges.length || edges.some(edge => edge.kind !== 'Original' && edge.kind !== 'Alias')) return null
-  const found = new Map<string, { table: string[]; column: string }>()
-  for (const edge of edges) found.set(JSON.stringify([edge.table, edge.column]), edge)
-  if (found.size !== 1) return null
-  const [only] = [...found.values()]
-  // The source's qualified table must equal one parent's relation exactly, both sides as the parser printed them.
-  const parent = parents.filter(one => JSON.stringify(relationOf.get(one)) === JSON.stringify(only!.table))
-  if (parent.length !== 1) return null
-  // The column is the parent's own, by the exact spelling: two columns that differ only in case are not told apart.
-  const own = Object.values(parent[0]!.columns ?? {}).filter(one => one.name && sameName(one.name, only!.column))
-  return own.length === 1 && own[0]!.name === only!.column ? { parent: parent[0]!, column: only!.column } : null
+  const hit = parents.filter(one => JSON.stringify(relations.get(one)) === JSON.stringify(traced.parts))
+  if (hit.length !== 1) return null
+  // The column is one the parent's manifest lists, spelled the same: columns that differ only in case are not told apart.
+  const own = Object.values(hit[0]!.columns ?? {}).filter(one => one.name && sameName(one.name, traced.column))
+  if (own.length !== 1 || own[0]!.name !== traced.column) return null
+  return { parent: hit[0]!, column: traced.column }
 }
 
 type Upstream = { node: RawNode; model: string; column: string; raw: string; file: string; candidate: DocsCandidate }

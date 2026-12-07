@@ -1376,9 +1376,10 @@ const JAFFLE_PARENTS = (orders: string, ordersColumns: Record<string, string>) =
   'model.shop.orders': node('orders', ordersColumns, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, original_file_path: 'models/orders.sql', raw_code: orders }),
 })
 
-test('/propagate names the one parent a column comes from when the model has two parents', async ($, on) => {
-  const lineage = LINEAGE([Q('stg_orders'), 'status', 'Original', 'status'], [Q('stg_orders'), 'order_id', 'Original', 'order_id'])
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: '{{ doc("orders_status") }}', order_id: 'The order key.' }) })
+const JAFFLE_COMPILED = JAFFLE_ORDERS_SQL.replace("{{ ref('stg_orders') }}", '"db"."main"."stg_orders"').replace("{{ ref('stg_payments') }}", '"db"."main"."stg_payments"')
+
+test("/propagate follows orders.status and orders.order_id through the CTE chain to stg_orders, not stg_payments", async ($, on) => {
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, compiledSql: JAFFLE_COMPILED, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: '{{ doc("orders_status") }}', order_id: 'The order key.', amount: 'Total.' }) })
   const status: any = await propagate($, 'orders.status')
   expect(status.text).toContain('orders.status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
   expect(status.text).not.toContain('stg_payments')
@@ -1387,10 +1388,18 @@ test('/propagate names the one parent a column comes from when the model has two
   expect(key.text).not.toContain('stg_payments')
 })
 
+test("/propagate says it can't tell for orders.amount: it is a sum computed in a CTE, so no parent is named", async ($, on) => {
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, compiledSql: JAFFLE_COMPILED, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: 'x', order_id: 'The order key.', amount: 'Total.' }) })
+  const out: any = await propagate($, 'orders.amount')
+  expect(out.text).not.toContain('comes from')
+  expect(out.text).not.toContain('stg_payments')
+  expect(out.text).not.toContain('[ Copy')
+})
+
 test('/propagate follows a column renamed in the model to the parent column the lineage says it was read from', async ($, on) => {
   const lineage = LINEAGE([Q('stg_orders'), 'status', 'Alias', 'order_status'])
   const manifest = JAFFLE_PARENTS("select status as order_status from {{ ref('stg_orders') }}", { order_status: '{{ doc("orders_status") }}' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage, manifest })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage, manifest, compiledSql: 'select status as order_status from "db"."main"."stg_orders"' })
   const out: any = await propagate($, 'orders.order_status')
   expect(out.text).toContain('orders.order_status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
 })
@@ -1461,6 +1470,13 @@ const CANNOT_TELL = [
   ['the lineage names a relation whose dotted name only reads like the parent\'s', LINEAGE(['db"."main.stg_orders', 'status', 'Original', 'status']), false],
   ['the column is a calculation', LINEAGE([Q('stg_orders'), 'status', 'Transformation', 'status']), false],
   ['the lineage stops at a block of the model itself', LINEAGE([Q('orders'), 'status', 'Original', 'status']), false],
+  ['the graph is marked incomplete by a subquery in FROM', LINEAGE(), false, 'select status from (select * from "db"."main"."stg_orders") s'],
+  ['a CTE reads two tables and the column is unqualified', LINEAGE(), false, 'with a as (select status from "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)) select * from a'],
+  ['a CTE takes the column from a union of the two parents', LINEAGE(), false, 'with a as (select status from "db"."main"."stg_orders" union all select status from "db"."main"."stg_payments") select * from a'],
+  ['a CTE passes the column through a star with an exclusion', LINEAGE(), false, 'with a as (select * exclude (order_id) from "db"."main"."stg_orders") select * from a'],
+  ['a CTE computes the column', LINEAGE(), false, 'with a as (select upper(status) as status from "db"."main"."stg_orders") select * from a'],
+  ['a CTE reads the column through an alias that names no table', LINEAGE(), false, 'with a as (select z.status from "db"."main"."stg_orders" p join "db"."main"."stg_payments" q using (order_id)) select * from a'],
+  ['the column goes through two stars over a join of both parents', LINEAGE(), false, 'with a as (select * from "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)) select * from a'],
 ] as readonly (readonly [string, string | undefined, boolean, string?])[]
 for (const [what, lineage, compiledStale, compiledSql] of CANNOT_TELL) {
   test(`/propagate says it can't tell, and offers nothing, when ${what}`, async ($, on) => {
@@ -1491,7 +1507,7 @@ test('/propagate names the parent the lineage points at when two parents have th
     'model.b.stg': { ...node('stg', { status: 'B.' }), alias: 'stg_b', unique_id: 'model.b.stg', relation_name: '"db"."main"."stg_b"' },
     'model.shop.report': node('report', { status: 'C.' }, { depends_on: { nodes: ['model.a.stg', 'model.b.stg'] }, original_file_path: 'models/report.sql' }),
   }
-  await start($, on, { schemaText: '', reach: NO_REACH, manifest, lineage: LINEAGE([Q('stg_b'), 'status', 'Original', 'status']), compiledSql: 'select status from "db"."main"."stg_a" join "db"."main"."stg_b" using (id)' })
+  await start($, on, { schemaText: '', reach: NO_REACH, manifest, lineage: LINEAGE([Q('stg_b'), 'status', 'Original', 'status']), compiledSql: 'select b.status from "db"."main"."stg_a" a join "db"."main"."stg_b" b using (id)' })
   const out: any = await propagate($, 'report.status')
   expect(out.text).toContain('which says "B."')
   expect(out.text).not.toContain('"A."')
