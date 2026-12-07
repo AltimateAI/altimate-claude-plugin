@@ -1520,7 +1520,7 @@ for (const sql of ['select current_date from "db"."main"."stg_orders"', 'select 
   })
 }
 
-const NILADIC_NAMES = ['sysdate', 'getdate', 'systimestamp', 'systime', 'sysdatetime', 'utc_date', 'utc_time', 'utc_timestamp', 'curdate', 'curtime', 'now', 'pi', 'localtime', 'localtimestamp', 'current_date', 'current_time', 'current_timestamp', 'current_user', 'session_user', 'user', 'current_role', 'current_schema', 'current_catalog', 'current_database', 'current_warehouse', 'current_account', 'current_region', 'current_session', 'current_transaction', 'system_user', 'rowid', 'rownum', 'level']
+const NILADIC_NAMES = ['sysdate', 'getdate', 'systimestamp', 'systime', 'sysdatetime', 'utc_date', 'utc_time', 'utc_timestamp', 'curdate', 'curtime', 'now', 'pi', 'localtime', 'localtimestamp', 'current_date', 'current_time', 'current_timestamp', 'current_user', 'session_user', 'user', 'current_role', 'current_schema', 'current_catalog', 'current_database', 'current_warehouse', 'current_account', 'current_region', 'current_session', 'current_transaction', 'system_user', 'rowid', 'rownum', 'level', 'uid']
 for (const name of NILADIC_NAMES) {
   test(`/propagate says it can't tell for the niladic function ${name} named like a parent column`, async ($, on) => {
     const manifest = JAFFLE_PARENTS(`select ${name} from {{ ref('stg_orders') }}`, { [name]: 'Value.' })
