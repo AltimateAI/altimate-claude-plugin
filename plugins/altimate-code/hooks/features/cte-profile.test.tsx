@@ -690,3 +690,9 @@ test('a versioned model with a file per version resolves to its latest version',
   const nodes = Object.fromEntries([node(1), node(2)])
   await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers_v1.sql': 'select 1', '/proj/custom/customers_v2.sql': CUSTOMERS } })
 })
+
+test('a latest version the manifest names resolves even when versions are not numbers', async ($, on) => {
+  const node = (v: string, latest: string) => [`model.shop.customers.v${v}`, { resource_type: 'model', name: 'customers', package_name: 'shop', version: v, latest_version: latest, original_file_path: `custom/customers_${v}.sql` }]
+  const nodes = Object.fromEntries([node('2023-01', '2024-01'), node('2024-01', '2024-01')])
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers_2023-01.sql': 'select 1', '/proj/custom/customers_2024-01.sql': CUSTOMERS } })
+})
