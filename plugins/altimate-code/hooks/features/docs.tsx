@@ -1163,9 +1163,10 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   const sql = await $.fs.read(compiledPath).catch(() => null)
   if (!sql || !String(sql).trim()) return null
   // A quoted name that is not plainly lower-case (a dot, a dash, a capital) can be a different relation than the same name unquoted: nothing is offered.
-  const plain = (value: string) => ![...value.matchAll(/(["`])((?:(?!\1).)*)\1/g)].some(quoted => /[^a-z0-9_$]/.test(quoted[2]!))
+  const plain = (value: string) => ![...value.matchAll(/(["`])((?:(?!\1)[^])*)\1/g)].some(quoted => /[^a-z0-9_$]/.test(quoted[2]!))
   // Any non-ASCII character can hide a look-alike identifier: nothing is offered.
-  if (!plain(String(sql)) || /[^\x00-\x7f]/.test(String(sql))) return null
+  // A comment can carry a relation's text, or hide one: counting text cannot tell, so nothing is offered when the SQL has one.
+  if (!plain(String(sql)) || /[^\x00-\x7f]/.test(String(sql)) || /--|\/\*/.test(String(sql))) return null
   const text = String(sql).toLowerCase().replace(/["`]/g, '')
   // Whole identifiers only: `main.stg_orders` is not inside `notmain.stg_orders`, nor `stg_orders` inside `stg_orders_old`.
   const count = (needle: string) => text.match(new RegExp(`(?<![\\w$-])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$-])`, 'g'))?.length ?? 0
