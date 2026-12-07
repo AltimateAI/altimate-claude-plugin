@@ -335,7 +335,7 @@ const MAX_SHOWN = 200
 const DOC_REF = /\{\{\s*doc\s*\(\s*(["'])([^"']+)\1\s*(?:,\s*(["'])([^"']*)\3\s*)?\)\s*\}\}/g
 const DOC_BLOCK = /\{%-?\s*docs\s+([\w.-]+)\s*-?%\}([\s\S]*?)\{%-?\s*enddocs\s*-?%\}/g
 
-type RawNode = { resource_type?: string; alias?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }>; depends_on?: { nodes?: string[] } }
+type RawNode = { resource_type?: string; alias?: string; relation_name?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }>; depends_on?: { nodes?: string[] } }
 type LoadedManifest = { nodes: Record<string, RawNode>; docs: Record<string, { name?: string; block_contents?: string; package_name?: string }> }
 
 async function loadManifest($: EngineInterface, path: string): Promise<LoadedManifest | null> {
@@ -1118,8 +1118,6 @@ function mentionsColumn(node: RawNode, yamlText: string | null, column: string):
   return new RegExp(`(?<![\\w])${name}(?![\\w])`, 'i').test(node.raw_code ?? node.raw_sql ?? '')
 }
 
-type Source = { model: string; column: string }
-
 /** A name as the lineage tool prints it: its quotes taken off. */
 const bare = (name: string) => name.replace(/^"|"$/g, '')
 
@@ -1142,18 +1140,40 @@ function lineageEdges(text: string, output: string): { table: string; column: st
  * missing or older, the tool is missing, fails or runs out of time, the column is a calculation (or one the parser
  * is not sure of), or the lineage names a table that is not one parent or more than one column.
  */
-async function lineageParent($: EngineInterface, project: Project, node: RawNode, parents: RawNode[], column: string): Promise<Source | null> {
+async function lineageParent($: EngineInterface, project: Project, node: RawNode, parents: RawNode[], column: string): Promise<{ parent: RawNode; column: string } | null> {
   if (!node.package_name || !node.original_file_path) return null
   const compiledPath = `${project.manifest.replace(/[\\/][^\\/]*$/, '')}/compiled/${node.package_name}/${node.original_file_path.replace(/^[\\/]+/, '')}`
-  const [compiledStat, sourceStat] = await Promise.all([$.fs.stat(compiledPath).catch(() => null), $.fs.stat(`${project.root}/${node.original_file_path}`).catch(() => null)])
-  if (!compiledStat || (sourceStat && sourceStat.mtimeMs > compiledStat.mtimeMs)) return null
+  const compiledStat = await $.fs.stat(compiledPath).catch(() => null)
+  if (!compiledStat) return null
+  // The compiled SQL must be at least as new as everything that compiles into it: the model, the project file and every macro.
+  const inputs = [`${project.root}/${node.original_file_path}`, `${project.root}/dbt_project.yml`]
+  const queue = [`${project.root}/macros`]
+  for (let seen = 0; queue.length; ) {
+    const dir = queue.shift()!
+    for (const entry of await $.fs.list(dir).catch(() => [])) {
+      if (++seen > 400) return null
+      if (entry.kind === 'dir') queue.push(`${dir}/${entry.name}`)
+      else inputs.push(`${dir}/${entry.name}`)
+    }
+  }
+  for (const path of inputs) {
+    const stat = await $.fs.stat(path).catch(() => null)
+    if (stat && stat.mtimeMs > compiledStat.mtimeMs) return null
+  }
   const sql = await $.fs.read(compiledPath).catch(() => null)
   if (!sql || !String(sql).trim()) return null
-  // The parents' columns, so the parser can place a bare or starred column in one of them.
+  const text = String(sql).toLowerCase()
+  const count = (needle: string) => text.split(needle).length - 1
+  // The parents' columns, so the parser can place a bare or starred column in one of them. The parser prints a table by its last name
+  // alone, so every table the SQL reads under a parent's name must be that parent's own relation: otherwise nothing is offered.
   const tables: Record<string, { columns: { name: string; type: string }[] }> = {}
   for (const parent of parents) {
     const key = (parent.alias ?? parent.name)!.toLowerCase()
     if (tables[key]) return null
+    const relation = (parent.relation_name ?? '').toLowerCase()
+    if (!relation || count(relation) === 0) return null
+    const last = relation.split('.').pop()!
+    if (count(last) !== count(relation)) return null
     tables[key] = { columns: Object.values(parent.columns ?? {}).flatMap(one => (one.name ? [{ name: one.name, type: 'VARCHAR' }] : [])) }
   }
   const result = await runTool($, 'altimate_core_column_lineage', { sql: String(sql), schema_context: { tables } }, { cliOnly: true, until: (await $.clock.now()) + 20_000 }).catch(() => null)
@@ -1161,11 +1181,14 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   const edges = lineageEdges(result.text, column)
   if (!edges || !edges.length || edges.some(edge => edge.kind === 'Transformation')) return null
   const found = new Map<string, { table: string; column: string }>()
-  for (const edge of edges) found.set(`${edge.table.toLowerCase()}\u0000${edge.column.toLowerCase()}`, edge)
+  for (const edge of edges) found.set(`${edge.table}\u0000${edge.column}`, edge)
   if (found.size !== 1) return null
   const [only] = [...found.values()]
   const parent = parents.filter(one => sameName(bare(only!.table), one.alias ?? one.name!))
-  return parent.length === 1 ? { model: parent[0]!.name!, column: only!.column } : null
+  if (parent.length !== 1) return null
+  // The column is the parent's own, by the exact spelling: two columns that differ only in case are not told apart.
+  const own = Object.values(parent[0]!.columns ?? {}).filter(one => one.name && sameName(one.name, only!.column))
+  return own.length === 1 && own[0]!.name === only!.column ? { parent: parent[0]!, column: only!.column } : null
 }
 
 type Upstream = { node: RawNode; model: string; column: string; raw: string; file: string; candidate: DocsCandidate }
@@ -1199,9 +1222,8 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
   }
   // The parser's lineage names the parent column; otherwise nothing is offered and the models that have a column of that name are only listed.
   if (traced) {
-    const parent = parents.find(one => sameName(one.name!, traced.model))
-    const one = parent ? await build(parent, traced.column) : null
-    return { found: one ? [one] : [], unsure: one ? [] : [traced.model] }
+    const one = await build(traced.parent, traced.column)
+    return { found: one ? [one] : [], unsure: one ? [] : [traced.parent.name!] }
   }
   const unsure: string[] = []
   for (const parent of parents) if (await build(parent, column)) unsure.push(parent.name!)

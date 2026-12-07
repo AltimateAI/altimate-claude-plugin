@@ -237,6 +237,8 @@ type Options = {
   manifest?: Record<string, unknown>
   /** What the column lineage tool prints for the model's compiled SQL; the tool fails when absent. */
   lineage?: string
+  /** The compiled SQL the model has, in place of one that reads both staging models by their relation names. */
+  compiledSql?: string
   /** The compiled SQL is older than the model's file. */
   compiledStale?: boolean
   /** The manifest's doc blocks. */
@@ -318,6 +320,7 @@ async function start($: any, on: any, options: Options = {}) {
   let heldManifest = options.holdManifest
   on('fs.read', (_: unknown, e: { path: string }) => {
     if (e.path === `${ROOT}/dbt_project.yml`) return { value: "name: 'shop'\n" }
+    if (e.path.includes('/target/compiled/')) return { value: options.compiledSql ?? 'select * from "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)' }
     if (e.path === MANIFEST_PATH && options.manifest && heldManifest) {
       const wait = heldManifest
       heldManifest = undefined
@@ -1065,6 +1068,7 @@ const node = (name: string, columns: Record<string, string>, extra: Record<strin
   package_name: 'shop',
   name,
   unique_id: `model.shop.${name}`,
+  relation_name: `"db"."main"."${name}"`,
   columns: Object.fromEntries(Object.entries(columns).map(([column, description]) => [column, { name: column, description }])),
   ...extra,
 })
@@ -1389,14 +1393,16 @@ const CANNOT_TELL = [
   ['the compiled SQL is older than the model', STATUS_FROM_STG, true],
   ['a union takes it from two parents', LINEAGE(['stg_orders', 'status', 'Transformation', 'status'], ['stg_payments', 'status', 'Transformation', 'status']), false],
   ['the lineage names two parent columns', LINEAGE(['stg_orders', 'status', 'Not sure', 'status'], ['stg_payments', 'status', 'Not sure', 'status']), false],
+  ['the compiled SQL reads a table of the parent\'s name from another schema', STATUS_FROM_STG, false, 'select * from "db"."main"."stg_orders" join "raw"."stg_orders" using (order_id) join "db"."main"."stg_payments" using (order_id)'],
+  ['the parent\'s relation is not in the compiled SQL', STATUS_FROM_STG, false, 'select * from "other"."x"."stg_orders"'],
   ['the column is a calculation', LINEAGE(['stg_orders', 'status', 'Transformation', 'status']), false],
   ['the lineage stops at a block of the model itself', LINEAGE(['orders', 'status', 'Not sure', 'status']), false],
-] as const
-for (const [what, lineage, compiledStale] of CANNOT_TELL) {
+] as readonly (readonly [string, string | undefined, boolean, string?])[]
+for (const [what, lineage, compiledStale, compiledSql] of CANNOT_TELL) {
   test(`/propagate says it can't tell, and offers nothing, when ${what}`, async ($, on) => {
     const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: TABLE_DOC })
     manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
-    await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest, ...(lineage !== undefined && { lineage }), compiledStale })
+    await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest, ...(lineage !== undefined && { lineage }), ...(compiledSql && { compiledSql }), compiledStale })
     const out: any = await propagate($, 'orders.status')
     expect(out.text).toContain("can't tell which model status comes from")
     expect(out.text).not.toContain('[ Copy')
@@ -1405,3 +1411,24 @@ for (const [what, lineage, compiledStale] of CANNOT_TELL) {
     await pane.unmount()
   })
 }
+
+test("/propagate says it can't tell when the parent has two columns that differ only in case", async ($, on) => {
+  const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: TABLE_DOC })
+  manifest['model.shop.stg_orders'] = node('stg_orders', { status: 'a', Status: 'b' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest, lineage: STATUS_FROM_STG })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain("can't tell which model status comes from")
+  expect(out.text).not.toContain('[ Copy')
+})
+
+test('/propagate names the parent the lineage points at when two parents have the same model name in different packages', async ($, on) => {
+  const manifest = {
+    'model.a.stg': { ...node('stg', { status: 'A.' }), alias: 'stg_a', unique_id: 'model.a.stg', relation_name: '"db"."main"."stg_a"' },
+    'model.b.stg': { ...node('stg', { status: 'B.' }), alias: 'stg_b', unique_id: 'model.b.stg', relation_name: '"db"."main"."stg_b"' },
+    'model.shop.report': node('report', { status: 'C.' }, { depends_on: { nodes: ['model.a.stg', 'model.b.stg'] }, original_file_path: 'models/report.sql' }),
+  }
+  await start($, on, { schemaText: '', reach: NO_REACH, manifest, lineage: LINEAGE(['stg_b', 'status', 'Original', 'status']), compiledSql: 'select status from "db"."main"."stg_a" join "db"."main"."stg_b" using (id)' })
+  const out: any = await propagate($, 'report.status')
+  expect(out.text).toContain('which says "B."')
+  expect(out.text).not.toContain('"A."')
+})
