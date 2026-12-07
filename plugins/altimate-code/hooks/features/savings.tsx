@@ -220,7 +220,6 @@ export function isDatabricksConfig(path: string, text: string): boolean {
 }
 const DATABRICKS_SUBCOMMANDS = new Set(['warehouses', 'clusters', 'bundle', 'jobs'])
 const isDatabricks = (word: string) => /(^|\/)databricks$/.test(word)
-// xargs options that take their value as the next word (`-n 1`, `-I {}`, `-P 4`; BSD's `-J %`, `-R`, `-S`).
 
 /**
  * Whether a shell line runs the Databricks CLI's `warehouses`, `clusters`, `bundle` or `jobs` command,

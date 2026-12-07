@@ -230,6 +230,7 @@ export function simpleCommands(line: string): string[][] {
   return [...commands, ...nested]
 }
 
+// xargs options that take their value as the next word (`-n 1`, `-I {}`, `-P 4`; BSD's `-J %`, `-R`, `-S`).
 const XARGS_VALUE_OPTIONS = new Set(['-n', '-I', '-P', '-L', '-s', '-d', '-E', '-a', '-J', '-R', '-S', '--max-args', '--max-procs', '--max-lines', '--max-chars', '--delimiter', '--arg-file'])
 
 /** Where a simple command's program is: past its leaders (`leaderEnd`), and past `xargs` with its options, which runs the command after them. */
