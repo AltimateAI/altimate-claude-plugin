@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { nothingToReport } from '../inert-features'
-import { cteCount, inputsOf, nodeLabel, nodesFrom, orderNodes } from './sql-graph'
+import { cteCount, inputsOf, nodeLabel, orderNodes } from './sql-graph'
 
 const ROOT = '/repo'
 const FILE = `${ROOT}/models/fct_orders.sql`
@@ -677,17 +677,22 @@ for (const rows of [30, 50])
     await ui.unmount()
   })
 
-test('the node list becomes a window that follows the selection when the pane is short', async ($, on) => {
+test('a short pane still draws every node: the SQL hides behind "n: show SQL" before the node list is ever a window', async ($, on) => {
   const { clock } = await start($, on, { compiled: BIG })
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 24 } }, surface: 'terminal' })
-  const all = 14
-  const first = nodeKeys(await ui.findAll({ type: 'Button' }))
-  expect(first.length).toBeLessThan(all)
   await reach(ui, clock, 'node-cte:long_one')
-  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toContain('node-cte:long_one')
-  expect(await ui.find({ type: 'Text', text: /· nodes \d+–\d+ of \d+$/ })).toBeDefined()
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(ORDER)
+  expect(await ui.find({ type: 'Text', text: /· nodes \d+–\d+ of \d+$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Code' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^long_one · CTE · formatted SQL/ })).toBeUndefined()
+  const show: any = await ui.find({ key: 'sql-show' })
+  expect(show.props.hotkey).toBe('n')
+  await ui.press({ key: 'sql-show' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^long_one · CTE · formatted SQL · (?:rows|lines) 1–/ })).toBeDefined()
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(ORDER)
   await ui.unmount()
 })
 
@@ -775,14 +780,4 @@ test('on the desktop a long SQL is a window of its own and the node list is unaf
   await clock.settle()
   expect(await ui.find({ key: 'sql-up' })).toBeDefined()
   await ui.unmount()
-})
-
-test('the node window always holds the selected row, even when it is only one or two rows tall', () => {
-  for (const size of [1, 2, 3, 5]) {
-    let from = 0
-    for (const at of [0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0]) {
-      from = nodesFrom(from, 7, size, at)
-      expect(at >= from && at < from + size).toBe(true)
-    }
-  }
 })

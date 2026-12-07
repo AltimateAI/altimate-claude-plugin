@@ -12,21 +12,43 @@ const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer)\s+)*(?:join|group\s+by
 /** Control characters out, as one line. */
 const flat = (text: string) => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()
 
-/** `text` cut to `max` characters with an ellipsis; padded to it when `pad`. */
+/** `text` cut to `max` terminal cells with an ellipsis; padded to it when `pad`. */
 export function fit(text: string, max: number, pad = false): string {
   const one = flat(text)
-  const cut = one.length > max ? `${one.slice(0, Math.max(0, max - 1))}…` : one
-  return pad ? cut.padEnd(max) : cut
+  const cut = cellWidth(one) > max ? (max <= 0 ? '' : `${headCells(graphemes(one), max - 1)}…`) : one
+  return pad ? cut + ' '.repeat(Math.max(0, max - cellWidth(cut))) : cut
 }
 
 /** Like fit, but a cut name keeps its end: names that share a start (customer_orders, customer_payments) stay apart. */
 export function fitMiddle(text: string, max: number, pad = false): string {
   const one = flat(text)
-  if (one.length <= max || max < 5) return fit(text, max, pad)
+  if (cellWidth(one) <= max || max < 5) return fit(text, max, pad)
   const tail = Math.floor((max - 1) / 2)
-  const cut = `${one.slice(0, max - 1 - tail)}…${one.slice(one.length - tail)}`
-  return pad ? cut.padEnd(max) : cut
+  const chars = graphemes(one)
+  const end: string[] = []
+  let used = 0
+  for (let i = chars.length - 1; i >= 0 && used + cells(chars[i]!) <= tail; i--) {
+    used += cells(chars[i]!)
+    end.unshift(chars[i]!)
+  }
+  const cut = `${headCells(chars, max - 1 - used)}…${end.join('')}`
+  return pad ? cut + ' '.repeat(Math.max(0, max - cellWidth(cut))) : cut
 }
+
+/** The leading graphemes that fit `room` cells. */
+function headCells(chars: readonly string[], room: number): string {
+  let used = 0
+  let out = ''
+  for (const ch of chars) {
+    if (used + cells(ch) > room) break
+    used += cells(ch)
+    out += ch
+  }
+  return out
+}
+
+/** How many terminal cells a string takes. */
+export const cellWidth = (text: string): number => widthOf(graphemes(text))
 
 /** Whether a node is a clause of a CTE (a join, a group by, a filter) rather than a relation or a CTE. */
 const isClause = (node: Node) => !KNOWN.includes(node.type.toLowerCase()) && CLAUSE.test(node.name.trim())
@@ -244,12 +266,14 @@ export function cteSpan(source: string, name: string, line?: number): Span | nul
 
 /** Where a node's columns come from, one short line each: `name ← expression`, else `name ← input`, else its type. */
 export function columnSources(node: Node, inputs: readonly string[], limit: number, width: number): string[] {
-  const nameW = Math.min(24, Math.max(4, ...node.columns.map(column => column.name.length)))
+  // A narrow pane gives the name up before the origin, down to a floor.
+  const nameW = Math.min(24, Math.max(4, ...node.columns.map(column => cellWidth(flat(column.name)))), Math.max(4, width - 14))
   const lines = node.columns.slice(0, limit).map(column => {
     const expression = column.expression ? flat(column.expression) : ''
     const same = expression && expression.toLowerCase() === column.name.toLowerCase()
     const origin = expression && !same ? expression : inputs.length === 1 ? inputs[0]! : column.datatype ? column.datatype : inputs.length ? inputs.join(', ') : ''
-    return `${fit(column.name, nameW, true)}  ${origin ? `← ${fit(origin, Math.max(8, width - nameW - 5))}` : ''}`.trimEnd()
+    const room = width - nameW - 5
+    return `${fit(column.name, nameW, true)}  ${origin && room >= 2 ? `← ${fit(origin, room)}` : ''}`.trimEnd()
   })
   const more = node.columns.length - limit
   return more > 0 ? [...lines, `… ${more} more ${more === 1 ? 'column' : 'columns'}`] : lines
@@ -479,37 +503,31 @@ export function windowAround(total: number, size: number, selected: number): { f
   return windowOf(total, size, selected - Math.floor(size / 2))
 }
 
-export type PaneBudget = { nodeRows: number; columnRows: number; sqlRows: number }
+export type PaneBudget = { nodeRows: number; columnRows: number; sqlRows: number; sqlHidden: boolean }
 
-const SQL_MIN = 6
 const SQL_FLOOR = 2
-// A node list this short is drawn whole even when that leaves the SQL fewer than 6 rows; a longer one is a window.
-const NODES_WHOLE = 10
-const NODE_MIN = 3
-const COLUMN_MIN = 2
 const COLUMN_MAX = 7 // plus the "… N more columns" line: at most 8 lines
 
 /**
  * How many lines each block of the terminal pane gets so the whole pane is at most `height` lines.
- * `fixed` is what is always drawn (title, table header, footer, any notes); the blocks are the node list
- * (all of it, else a window), the column block (at most 8 columns, plus its "more" line), and the SQL
- * (at least 6 rows). Short of room, the columns give up lines first (down to 2), then the SQL (down to 2 rows), then the columns entirely, and only then the node list, which is a window of at least 3 rows and moves only when the selection reaches its edge.
+ * `fixed` is what is always drawn (title, table header, footer, any notes). The node list is always drawn
+ * whole, never as a window; the other blocks give way to it: the SQL shrinks to its floor first, then the
+ * column block collapses to its one summary line, then the SQL is hidden behind a key (unless `sqlOpen`).
+ * Only a node list too long for the height on its own makes the pane taller than `height`; the host then
+ * scrolls to the focused node.
  */
-export function paneBudget(input: { height: number; fixed: number; nodes: number; columns: number; reads: boolean; sqlTotal: number; hasChosen: boolean }): PaneBudget {
-  const avail = Math.max(0, input.height - input.fixed)
-  if (!input.hasChosen) return { nodeRows: Math.min(input.nodes, avail), columnRows: 0, sqlRows: 0 }
+export function paneBudget(input: { height: number; fixed: number; nodes: number; columns: number; reads: boolean; sqlTotal: number; hasChosen: boolean; sqlOpen?: boolean }): PaneBudget {
+  const rest = Math.max(0, input.height - input.fixed) - input.nodes
+  if (!input.hasChosen) return { nodeRows: input.nodes, columnRows: 0, sqlRows: 0, sqlHidden: false }
   const columnBlock = (shown: number) => (shown === 0 && !input.reads && input.columns === 0 ? 0 : 1 + (input.reads ? 1 : 0) + shown + (input.columns > shown ? 1 : 0))
-  const sqlBlock = (rows: number) => 2 + rows
-  let columns = Math.min(input.columns, COLUMN_MAX)
-  let sqlWant = Math.min(Math.max(input.sqlTotal, 1), SQL_MIN)
-  const left = () => avail - nodes - columnBlock(columns) - sqlBlock(sqlWant)
-  // A short node list is drawn whole whenever the smallest columns and SQL blocks fit beside it, a long one leaves the SQL its 6 rows: a window that moves while the arrow keys walk it is the last resort.
-  const squeeze = input.nodes <= NODES_WHOLE ? Math.min(sqlWant, SQL_FLOOR) : sqlWant
-  let nodes = Math.min(input.nodes, Math.max(NODE_MIN, avail - columnBlock(Math.min(columns, COLUMN_MIN)) - sqlBlock(squeeze)))
-  while (left() < 0 && columns > Math.min(input.columns, COLUMN_MIN)) columns--
-  while (left() < 0 && sqlWant > Math.min(sqlWant, SQL_FLOOR)) sqlWant--
-  while (left() < 0 && columns > 0) columns--
-  if (left() < 0) nodes = Math.max(Math.min(input.nodes, 1), nodes + left())
-  const sql = Math.max(1, avail - nodes - columnBlock(columns) - 2)
-  return { nodeRows: nodes, columnRows: columns, sqlRows: Math.min(sql, Math.max(input.sqlTotal, 1)) }
+  const total = Math.max(input.sqlTotal, 1)
+  const floor = Math.min(total, SQL_FLOOR)
+  const full = Math.min(input.columns, COLUMN_MAX)
+  const sqlSpace = (columns: number) => rest - columnBlock(columns) - 2
+  const give = (columns: number, space: number): PaneBudget => ({ nodeRows: input.nodes, columnRows: columns, sqlRows: Math.min(total, Math.max(space, floor)), sqlHidden: false })
+  if (sqlSpace(full) >= floor) return give(full, sqlSpace(full))
+  if (sqlSpace(0) >= floor || input.sqlOpen) return give(0, sqlSpace(0))
+  let columns = 0
+  while (columns < full && rest - columnBlock(columns + 1) >= 0) columns++
+  return { nodeRows: input.nodes, columnRows: columns, sqlRows: 0, sqlHidden: true }
 }

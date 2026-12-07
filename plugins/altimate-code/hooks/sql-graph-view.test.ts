@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { orderNodes } from './features/sql-graph'
-import { collapseBlankLines, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
+import { cellWidth, fit, collapseBlankLines, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
 
 const node = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, name: id, type, sql: '', columns: [], ...extra })
 // The model of the live screenshot: two refs, four CTEs, a group by and a left join, and the final select.
@@ -305,32 +305,41 @@ test('windowOf holds a window inside the rows; windowAround centres on the selec
   expect(windowAround(20, 6, 19)).toEqual({ from: 14, to: 20 })
 })
 
-test('paneBudget fits every block in the height: all the nodes when they fit, columns at most 8, the SQL at least 6 rows', () => {
-  for (const height of [30, 50])
-    for (const nodes of [3, 14, 40]) {
-      const b = paneBudget({ height, fixed: 5, nodes, columns: 20, reads: true, sqlTotal: 60, hasChosen: true })
-      const total = 5 + b.nodeRows + (1 + 1 + b.columnRows + 1) + 2 + b.sqlRows
-      expect(total).toBeLessThanOrEqual(height)
-      expect(b.columnRows).toBeLessThanOrEqual(8)
-      expect(b.sqlRows).toBeGreaterThanOrEqual(6)
-      expect(b.nodeRows).toBeLessThanOrEqual(nodes)
+test('paneBudget always draws every node; the SQL gives way first, then the columns, then the SQL is hidden', () => {
+  const run = (height: number, nodes: number, sqlOpen = false) => paneBudget({ height, fixed: 5, nodes, columns: 20, reads: true, sqlTotal: 60, hasChosen: true, sqlOpen })
+  for (const height of [14, 18, 24, 30, 50])
+    for (const nodes of [3, 8, 14]) {
+      const b = run(height, nodes)
+      expect(b.nodeRows).toBe(nodes)
+      const total = 5 + nodes + (1 + 1 + b.columnRows + 1) + (b.sqlHidden ? 0 : 2 + b.sqlRows)
+      if (nodes + 5 + 3 <= height) expect(total).toBeLessThanOrEqual(height)
+      expect(b.columnRows).toBeLessThanOrEqual(7)
     }
-  expect(paneBudget({ height: 50, fixed: 5, nodes: 3, columns: 2, reads: true, sqlTotal: 12, hasChosen: true }).nodeRows).toBe(3)
+  expect(run(50, 3)).toMatchObject({ columnRows: 7, sqlHidden: false })
+  expect(run(50, 3).sqlRows).toBeGreaterThanOrEqual(6)
+  // 24 rows with 12 nodes: no room for both; the column block collapses to its summary line before the SQL goes.
+  expect(run(24, 8).sqlRows).toBeGreaterThanOrEqual(2)
+  expect(run(18, 8)).toMatchObject({ sqlHidden: true })
+  expect(run(18, 8, true)).toMatchObject({ sqlHidden: false, columnRows: 0 })
 })
 
-test('paneBudget on a short pane keeps at least three node rows so the arrow keys have rows to move to, and still fits', () => {
-  for (const height of [18, 20, 24]) {
-    const b = paneBudget({ height, fixed: 7, nodes: 7, columns: 9, reads: true, sqlTotal: 14, hasChosen: true })
-    const total = 7 + b.nodeRows + (1 + 1 + b.columnRows + 1) + 2 + b.sqlRows
-    expect(b.nodeRows).toBeGreaterThanOrEqual(3)
-    expect(total).toBeLessThanOrEqual(height)
+test('paneBudget never exceeds the height unless the node list alone does', () => {
+  for (let height = 8; height <= 40; height++)
+    for (const nodes of [1, 5, 12, 25]) {
+      const b = paneBudget({ height, fixed: 5, nodes, columns: 9, reads: false, sqlTotal: 30, hasChosen: true })
+      const total = 5 + b.nodeRows + (b.columnRows === 0 ? 2 : 1 + b.columnRows + 1) + (b.sqlHidden ? 0 : 2 + b.sqlRows)
+      expect(b.nodeRows).toBe(nodes)
+      if (5 + nodes + 2 <= height) expect(total).toBeLessThanOrEqual(height)
+    }
+})
+
+test('fit and fitMiddle clip to terminal cells, so wide characters do not wrap', () => {
+  const name = '顧客注文履歴テーブル名'
+  for (const max of [5, 8, 11, 16]) {
+    expect(cellWidth(fit(name, max))).toBeLessThanOrEqual(max)
+    expect(cellWidth(fitMiddle(name, max))).toBeLessThanOrEqual(max)
+    expect(cellWidth(fitMiddle(name, max, true))).toBe(max)
   }
-})
-
-test('paneBudget counts the "more columns" line, so the column block is at most eight lines, and a hidden block costs nothing', () => {
-  const b = paneBudget({ height: 40, fixed: 5, nodes: 3, columns: 20, reads: false, sqlTotal: 60, hasChosen: true })
-  expect(b.columnRows + 1).toBeLessThanOrEqual(8)
-  const hidden = paneBudget({ height: 14, fixed: 5, nodes: 3, columns: 9, reads: false, sqlTotal: 60, hasChosen: true })
-  const lines = 5 + hidden.nodeRows + (hidden.columnRows === 0 && 9 > 0 ? 2 : 1 + hidden.columnRows + 1) + 2 + hidden.sqlRows
-  expect(lines).toBeLessThanOrEqual(14)
+  const node = { id: 'n', name: 'n', type: 'cte', columns: [{ name: '顧客名前', expression: '顧客名前の長い式を含むもの' }] } as any
+  for (const width of [16, 24, 40]) for (const line of columnSources(node, [], 5, width)) expect(cellWidth(line)).toBeLessThanOrEqual(width)
 })
