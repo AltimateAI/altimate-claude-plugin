@@ -1508,6 +1508,39 @@ test('/propagate does not count a comma inside a string literal as a column sepa
   expect(out.text).not.toContain('stg_payments.order_id')
 })
 
+test('/propagate ignores a join written inside a dollar-quoted string: the real alias still names the parent', async ($, on) => {
+  const sql = "select o.status from {{ ref('stg_orders') }} o join {{ ref('stg_payments') }} p on o.order_id = p.order_id where p.note = $$ join {{ ref('stg_payments') }} o $$"
+  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
+  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('stg_payments.status')
+})
+
+test('/propagate ignores a join inside a tagged dollar quote on a join condition', async ($, on) => {
+  const sql = "select o.status from {{ ref('stg_orders') }} o join {{ ref('stg_payments') }} p on p.note = $q$ join {{ ref('stg_payments') }} o $q$"
+  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
+  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('stg_payments.status')
+})
+
+test("/propagate says it can't tell when a dollar quote is never closed", async ($, on) => {
+  const sql = "select o.status from {{ ref('stg_orders') }} o join {{ ref('stg_payments') }} p on p.note = $$ join {{ ref('stg_payments') }} o"
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(sql, { status: TABLE_DOC }) })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('stg_orders.status')
+  expect(out.text).not.toContain('stg_payments.status')
+})
+
+test("/propagate says it can't tell for a nested comment or an unmatched backtick", async ($, on) => {
+  const sql = "select o.status from {{ ref('stg_orders') }} o /* a /* b */ join {{ ref('stg_payments') }} o */ join {{ ref('stg_payments') }} p on o.order_id = p.order_id"
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(sql, { status: TABLE_DOC }) })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('stg_payments.status')
+})
+
 test('/propagate offers nothing for the one parent that has the column when the SQL it reads through a macro does not say', async ($, on) => {
   const sql = "select {{ pick_status() }} as status from {{ ref('stg_orders') }} join {{ ref('stg_payments') }} using (order_id)"
   await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(sql, { status: TABLE_DOC }) })

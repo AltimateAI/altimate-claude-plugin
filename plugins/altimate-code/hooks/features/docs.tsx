@@ -1171,7 +1171,13 @@ function selectOutputs(body: string): string[] | null {
 
 /** SQL with its comments gone and each string literal made inert, so a comma or a join inside either is never read as SQL. */
 function bareSql(text: string): string {
-  return text.replace(/'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\//g, hit => (hit.startsWith("'") ? "'_'" : ' '))
+  return text.replace(/\$(\w*)\$[\s\S]*?\$\1\$|'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\//g, hit => (hit.startsWith('$') || hit.startsWith("'") ? "'_'" : ' '))
+}
+
+/** Whether bareSql left something the hand lexer does not understand: an unclosed dollar quote, string or comment, a nested comment, or a backtick or bracket identifier with no matching end. */
+function unreadable(bare: string): boolean {
+  const left = bare.replace(/"[^"]*"|`[^`]*`|\[[^\]]*\]/g, ' ')
+  return /\$\w*\$|'|\/\*|\*\/|[`"[\]]/.test(left)
 }
 
 /** Whether a model's SQL puts the column in its select list, as itself or under that name; reading it in a join or filter does not count. */
@@ -1194,6 +1200,7 @@ export function traceColumn(code: string, column: string): Source[] | null {
     .replace(/\{\{\s*ref\s*\(\s*(?:(["'])[^"']*\1\s*,\s*)?(["'])([^"']+)\2[^)]*\)\s*\}\}/g, (_all, _q1, _q2, name: string) => ` __ref__${name} `)
     .replace(/\{\{[\s\S]*?\}\}/g, ' __expr__ ')
     .replace(/\{%[\s\S]*?%\}/g, ' '))
+  if (unreadable(text)) return null
   const ctes = new Map<string, string>()
   let rest = text
   const head = /^\s*with\s+/i.exec(text)
