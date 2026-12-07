@@ -684,3 +684,9 @@ test('a model in a sibling project is found though another project\'s file was r
   expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
   await ui.unmount()
 })
+
+test('a versioned model with a file per version resolves to its latest version', async ($, on) => {
+  const node = (v: number) => [`model.shop.customers.v${v}`, { resource_type: 'model', name: 'customers', package_name: 'shop', version: v, latest_version: 2, original_file_path: `custom/customers_v${v}.sql` }]
+  const nodes = Object.fromEntries([node(1), node(2)])
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers_v1.sql': 'select 1', '/proj/custom/customers_v2.sql': CUSTOMERS } })
+})

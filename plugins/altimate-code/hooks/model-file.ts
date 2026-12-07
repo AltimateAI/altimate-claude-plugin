@@ -42,7 +42,7 @@ export function forgetModelFiles() {
   remembered.clear()
 }
 
-type ManifestNode = { resource_type?: string; name?: string; package_name?: string; original_file_path?: string }
+type ManifestNode = { resource_type?: string; name?: string; package_name?: string; original_file_path?: string; version?: string | number | null; latest_version?: string | number | null }
 
 async function fromManifest($: EngineInterface, root: string, model: string): Promise<string | null> {
   const text = await $.fs.read(`${root}/target/manifest.json`).catch(() => null)
@@ -59,8 +59,14 @@ async function fromManifest($: EngineInterface, root: string, model: string): Pr
     const own = projectLayout(String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))).name
     found = found.filter(node => node.package_name === own)
   }
-  // Versions of a model are nodes of one name that may share a file: one file is one answer.
-  const files = [...new Set(found.map(node => node.original_file_path!.replace(/^\.?\/+/, '')))]
+  // Versions of a model are nodes of one name, each with its own file (or sharing one): the model is its latest version.
+  let files = [...new Set(found.map(node => node.original_file_path!.replace(/^\.?\/+/, '')))]
+  if (files.length > 1) {
+    const versioned = found.filter(node => node.version !== undefined && node.version !== null)
+    const latest = versioned.find(node => node.latest_version != null && String(node.version) === String(node.latest_version)) ?? [...versioned].sort((x, y) => Number(y.version) - Number(x.version))[0]
+    if (versioned.length !== found.length || !latest || !Number.isFinite(Number(latest.version))) return null
+    files = [latest.original_file_path!.replace(/^\.?\/+/, '')]
+  }
   if (files.length !== 1) return null
   const path = `${root}/${files[0]}`
   return (await $.fs.exists(path).catch(() => false)) ? path : null
