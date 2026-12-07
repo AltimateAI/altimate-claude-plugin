@@ -11,7 +11,7 @@ import { bashChanged, MTIME_SLACK_MS, WRITES } from './bash-edits'
 import { doctorFacts, noteProblem, type DoctorFacts } from './last-problem'
 import { normalize, projectName, runnerOf } from './package-runner'
 import { desktopTable, type Cell } from './desktop-table'
-import { cellFit, clampOffset, columnsLabel, drawRow, lastOffset, recordLines, scrollsByColumn, visibleColumns, wideWidths } from './query-wide'
+import { cellFit, clampOffset, columnsLabel, drawRow, lastOffset, recordLines, ROW_WINDOW, rowWindowTop, scrollsByColumn, SELECT_GUTTER, SELECT_MARK, visibleColumns, wideWidths } from './query-wide'
 import { modelContextToastText } from './model-context-copy'
 import { emptyState, isApp, notice, paneHeader, section } from './desktop-kit'
 import { deferShowArgs } from './features/defer'
@@ -2667,11 +2667,17 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       return Math.max(1, n)
     })()
     const rowCount = result && !result.error ? result.rows.length : 0
-    const wide = !!result && !result.error && rowCount > 0 && scrollsByColumn(result, width)
-    const wideWidthsNow = wide ? wideWidths(result!, width) : []
-    const wideShown = wide ? visibleColumns(wideWidthsNow, width, view.col) : []
+    // Two cells at the left of every row hold the selection mark, so a row is told apart without relying on inverse video.
+    const room = Math.max(1, width - SELECT_GUTTER)
+    const wide = !!result && !result.error && rowCount > 0 && scrollsByColumn(result, room)
+    const wideWidthsNow = wide ? wideWidths(result!, room) : []
+    const wideShown = wide ? visibleColumns(wideWidthsNow, room, view.col) : []
     const pickedRow = Math.min(Math.max(0, view.row), Math.max(0, rowCount - 1))
-    const recording = wide && view.record
+    const recording = rowCount > 0 && view.record
+    const windowTop = rowWindowTop(pickedRow, rowCount)
+    const windowEnd = Math.min(rowCount, windowTop + ROW_WINDOW)
+    const mark = (r: number) => (r === pickedRow ? SELECT_MARK : '  ')
+    const rowWindowNote = (from: number, to: number, total: number) => (total > ROW_WINDOW ? <Text key="results-window" dimColor>{`rows ${from + 1}–${to} of ${total}`}</Text> : null)
     const table = (() => {
       if (!result) return <Text dimColor>Run /dbt-show &lt;model&gt;, or ask Claude to `dbt show` a model.</Text>
       if (result.error) return <Text color="error">{result.error.slice(0, 600)}</Text>
@@ -2680,7 +2686,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
         return (
           <Box flexDirection="column">
             <Text dimColor wrap="truncate-end">{`row ${pickedRow + 1} of ${rowCount}`}</Text>
-            {recordLines(result, pickedRow, width).map((one, i) => <Text key={`record-${i}`} wrap="truncate-end">{one}</Text>)}
+            {recordLines(result, pickedRow, room).map((one, i) => <Text key={`record-${i}`} wrap="truncate-end">{one}</Text>)}
           </Box>
         )
       }
@@ -2688,37 +2694,45 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
         const cells = (row: unknown[]) => drawRow(row, wideWidthsNow, wideShown)
         return (
           <Box flexDirection="column">
-            <Text bold wrap="truncate-end">{drawRow(result.columns, wideWidthsNow, wideShown)}</Text>
-            <Text dimColor wrap="truncate-end">{wideShown.map(i => '─'.repeat(wideWidthsNow[i]!)).join('─┼─')}</Text>
-            {result.rows.map((row, r) => (
-              <Text key={`row-${r}`} inverse={r === pickedRow} wrap="truncate-end">{cells(row)}</Text>
+            <Text bold wrap="truncate-end">{'  ' + drawRow(result.columns, wideWidthsNow, wideShown)}</Text>
+            <Text dimColor wrap="truncate-end">{'  ' + wideShown.map(i => '─'.repeat(wideWidthsNow[i]!)).join('─┼─')}</Text>
+            {result.rows.slice(windowTop, windowEnd).map((row, i) => (
+              <Text key={`row-${windowTop + i}`} bold={windowTop + i === pickedRow} inverse={windowTop + i === pickedRow} wrap="truncate-end">{mark(windowTop + i) + cells(row)}</Text>
             ))}
+            {rowWindowNote(windowTop, windowEnd, rowCount)}
           </Box>
         )
       }
-      const widths = columnWidths(result, width)
+      const widths = columnWidths(result, room)
       const line = (cells: string[]) => cells.map((cell, i) => cell.padEnd(widths[i]!)).join(' │ ')
       return (
         <Box flexDirection="column">
-          <Text bold wrap="truncate-end">{line(result.columns.map((name, i) => cellText(name, widths[i]!)))}</Text>
-          <Text dimColor wrap="truncate-end">{widths.map(one => '─'.repeat(one)).join('─┼─')}</Text>
-          {result.rows.map((row, r) => (
-            <Text key={`row-${r}`} wrap="truncate-end">{line(row.map((cell, i) => cellText(cell, widths[i]!)))}</Text>
+          <Text bold wrap="truncate-end">{'  ' + line(result.columns.map((name, i) => cellText(name, widths[i]!)))}</Text>
+          <Text dimColor wrap="truncate-end">{'  ' + widths.map(one => '─'.repeat(one)).join('─┼─')}</Text>
+          {result.rows.slice(windowTop, windowEnd).map((row, i) => (
+            <Text key={`row-${windowTop + i}`} bold={windowTop + i === pickedRow} inverse={windowTop + i === pickedRow} wrap="truncate-end">{mark(windowTop + i) + line(row.map((cell, c) => cellText(cell, widths[c]!)))}</Text>
           ))}
+          {rowWindowNote(windowTop, windowEnd, rowCount)}
         </Box>
       )
     })()
     // Only keys that act. A key at its end does the wrap-around and says so: a Button that goes away under a press drops the pane's focus.
-    const lastCol = wide ? lastOffset(wideWidthsNow, width) : 1
-    const atCol = wide ? clampOffset(view.col, wideWidthsNow, width) : 1
+    const lastCol = wide ? lastOffset(wideWidthsNow, room) : 1
+    const atCol = wide ? clampOffset(view.col, wideWidthsNow, room) : 1
     const moveCol = (by: number) => setView({ col: by < 0 ? (atCol <= 1 ? lastCol : atCol - 1) : atCol >= lastCol ? 1 : atCol + 1 })
-    const moveRow = (by: number) => setView({ row: by < 0 ? (pickedRow <= 0 ? rowCount - 1 : pickedRow - 1) : pickedRow >= rowCount - 1 ? 0 : pickedRow + 1 })
-    const keys = wide ? (
+    // The selection stops at the first and last row; the key stays drawn there so a press never removes the focused key.
+    const moveRow = (by: number) => setView({ row: Math.min(rowCount - 1, Math.max(0, pickedRow + by)) })
+    const dot = (key: string) => <Text key={key} dimColor>·</Text>
+    const keys = rowCount > 0 ? (
       <Box columnGap={1} flexWrap="wrap">
-        {!recording && <Button key="results-left" plain hotkey="h" label="← columns" onPress={() => moveCol(-1)} />}
-        {!recording && <Button key="results-right" plain hotkey="l" label="→ columns" onPress={() => moveCol(1)} />}
+        {wide && !recording && <Button key="results-left" plain hotkey="h" label="← columns" onPress={() => moveCol(-1)} />}
+        {wide && !recording && dot('results-dot-left')}
+        {wide && !recording && <Button key="results-right" plain hotkey="l" label="→ columns" onPress={() => moveCol(1)} />}
+        {wide && !recording && dot('results-dot-right')}
         {rowCount > 1 && <Button key="results-up" plain hotkey="k" label="↑ row" onPress={() => moveRow(-1)} />}
+        {rowCount > 1 && dot('results-dot-up')}
         {rowCount > 1 && <Button key="results-down" plain hotkey="j" label="↓ row" onPress={() => moveRow(1)} />}
+        {rowCount > 1 && dot('results-dot-down')}
         <Button key="results-record" plain hotkey="t" label={recording ? 'table view' : 'record view'} onPress={() => setView({ record: !view.record })} />
       </Box>
     ) : null
@@ -2731,7 +2745,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
             {result && !result.error && !busy ? (
               <Text dimColor>
                 {'  '}
-                {result.rows.length} row{result.rows.length === 1 ? '' : 's'} · {wide ? (recording ? `record ${pickedRow + 1} of ${rowCount}` : columnsLabel(wideShown, result.columns.length)) : shownColumns < result.columns.length ? `${shownColumns} of ${result.columns.length} columns fit · widen the pane or select fewer columns` : cut ? `${result.columns.length} columns · long values are shortened` : `${result.columns.length} columns`}{result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)}s` : ''} · {result.by === 'claude' ? "Claude's dbt show" : 'your query'}{result.flags ? ` · ${result.flags}` : ''}
+                {result.rows.length} row{result.rows.length === 1 ? '' : 's'} · {recording ? `record ${pickedRow + 1} of ${rowCount}` : wide ? columnsLabel(wideShown, result.columns.length) : shownColumns < result.columns.length ? `${shownColumns} of ${result.columns.length} columns fit · widen the pane or select fewer columns` : cut ? `${result.columns.length} columns · long values are shortened` : `${result.columns.length} columns`}{result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)}s` : ''} · {result.by === 'claude' ? "Claude's dbt show" : 'your query'}{result.flags ? ` · ${result.flags}` : ''}
               </Text>
             ) : null}
           </Text>

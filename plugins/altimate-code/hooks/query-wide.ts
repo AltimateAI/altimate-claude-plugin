@@ -104,3 +104,11 @@ export function recordLines(result: Shape, row: number, room: number): string[] 
   const values = result.rows[row] ?? []
   return result.columns.map((name, i) => `${cellFit(name, names, true)} · ${cellFit(values[i], Math.max(1, room - names - 3))}`)
 }
+
+/** Rows drawn at once in the terminal table; the window follows the selected row. */
+export const ROW_WINDOW = 20
+/** The two cells at the left of every row: the selected row carries the mark. */
+export const SELECT_GUTTER = 2
+export const SELECT_MARK = '▸ '
+/** The first row drawn: the selected row stays inside the window, centred once the table is longer than it. */
+export const rowWindowTop = (picked: number, total: number) => Math.max(0, Math.min(picked - Math.floor(ROW_WINDOW / 2), total - ROW_WINDOW))

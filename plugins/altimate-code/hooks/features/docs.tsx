@@ -8,10 +8,13 @@
 import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
-import type { DocsCandidate, DocsCoverageView, DocsGroup, DocsState } from '../../types'
+import type { DocsCandidate, DocsCoverageView, DocsGroup, DocsState, SqlGraphView } from '../../types'
 import { creditsRefusal, later, runTool, within } from '../altimate-cli'
 import { appOnly } from '../dbt-mods-core'
 import { projectRoot } from '../bash-edits'
+import { analyse } from '../sql-graph-local'
+import { localGraph } from '../sql-graph-source'
+import { blanked } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import { nextCheckOf, type CheckLanded } from '../dbt-mods'
@@ -335,7 +338,7 @@ const MAX_SHOWN = 200
 const DOC_REF = /\{\{\s*doc\s*\(\s*(["'])([^"']+)\1\s*(?:,\s*(["'])([^"']*)\3\s*)?\)\s*\}\}/g
 const DOC_BLOCK = /\{%-?\s*docs\s+([\w.-]+)\s*-?%\}([\s\S]*?)\{%-?\s*enddocs\s*-?%\}/g
 
-type RawNode = { resource_type?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }>; depends_on?: { nodes?: string[] } }
+type RawNode = { resource_type?: string; alias?: string; relation_name?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }>; depends_on?: { nodes?: string[] } }
 type LoadedManifest = { nodes: Record<string, RawNode>; docs: Record<string, { name?: string; block_contents?: string; package_name?: string }> }
 
 async function loadManifest($: EngineInterface, path: string): Promise<LoadedManifest | null> {
@@ -1100,40 +1103,166 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** Whether a model's schema file lists the column, or its SQL names it, described or not. */
+/** The lines of one model's entry in a schema file: its columns are never another model's. */
+function modelBlock(yamlText: string, model: string): string {
+  const lines = yamlText.replace(/\r\n?/g, '\n').split('\n')
+  const start = lines.findIndex(line => new RegExp(`^\\s*-\\s+name:\\s*['"]?${escapeRe(model)}['"]?\\s*(?:#.*)?$`, 'i').test(line))
+  if (start < 0) return ''
+  const dash = lines[start]!.search(/\S/)
+  let end = start + 1
+  while (end < lines.length && !(lines[end]!.trim() !== '' && lines[end]!.search(/\S/) <= dash && lines[end]!.trim().startsWith('-'))) end++
+  return lines.slice(start, end).join('\n')
+}
+
+/** Whether a model's own entry in its schema file lists the column, or its SQL names it, described or not. */
 function mentionsColumn(node: RawNode, yamlText: string | null, column: string): boolean {
   const name = escapeRe(column)
-  if (yamlText != null && new RegExp(`^\\s*-\\s+name:\\s*['"]?${name}['"]?\\s*(?:#.*)?$`, 'im').test(yamlText)) return true
+  if (yamlText != null && node.name && new RegExp(`^\\s*-\\s+name:\\s*['"]?${name}['"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(yamlText, node.name))) return true
   return new RegExp(`(?<![\\w])${name}(?![\\w])`, 'i').test(node.raw_code ?? node.raw_sql ?? '')
+}
+
+// Words that can stand alone in a select list without being a column.
+const NOT_A_COLUMN = new Set(['null', 'true', 'false', 'default', 'sysdate', 'getdate', 'systimestamp', 'systime', 'sysdatetime', 'utc_date', 'utc_time', 'utc_timestamp', 'curdate', 'curtime', 'now', 'pi', 'localtime', 'localtimestamp', 'current_date', 'current_time', 'current_timestamp', 'current_user', 'session_user', 'user', 'current_role', 'current_schema', 'current_catalog', 'current_database', 'current_warehouse', 'current_account', 'current_region', 'current_session', 'current_transaction', 'system_user', 'rowid', 'rownum', 'level', 'uid'])
+const IDENT = /^[A-Za-z_][\w$]*$/
+const FUNCTION_READ = /\b(?:from|join)\s+(?:(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[\w$]+)\s*\.\s*)*(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[\w$]+)\s*\(/i
+
+/**
+ * Follows one output column of a block of the model's SQL graph back to the base relation it is read from, block by block, with
+ * no SQL read of its own beyond the graph's own reader: a plain column, a renamed one, or one a `select *` passes on. A relation
+ * that is not a block, a computed column, an ambiguous reader, a set operation or a subquery in FROM ends the trace (null).
+ */
+function traceColumn(graph: SqlGraphView, id: string, column: string, depth = 0): { parts: string[]; column: string } | null {
+  if (depth > 24) return null
+  const ctes = graph.nodes.filter(one => one.type === 'cte')
+  const at = graph.nodes.find(one => one.id === id)
+  if (!at) return null
+  const analysis = analyse(at.sql)
+  if (analysis.uncertain || analysis.derived || analysis.sets || !analysis.items) return null
+  // A table function in FROM or JOIN is not a table the graph's reader lists: the block's other reads would look like all of them.
+  if (FUNCTION_READ.test(blanked(at.sql))) return null
+  const stars = analysis.items.filter(one => one.star !== null)
+  const named = analysis.items.filter(one => one.star === null && sameName(one.name, column))
+  // The block's columns are known (the graph leaves them all out when any is not) and name this one once; or they are unknown and
+  // the column can only come through an unmodified star of the model's own final select, whose source table's own columns settle it
+  // at the end of the trace. A block's own column list (`with c(a, b) as ...`) renames columns the graph does not mark when they
+  // are unknown, so only the final select may have unknown columns.
+  const own = at.columns.filter(one => sameName(one.name, column))
+  if (at.columns.length > 0 ? own.length !== 1 : id !== 'final' || named.length > 0 || stars.length === 0) return null
+  if (stars.some(one => one.modified)) return null
+  if (at.columns.length > 0) {
+    // A renamed column (a column list on the block) has a name that is not its select item's: the order of the names must match.
+    if (stars.length === 0 ? analysis.items.length !== at.columns.length || analysis.items.some((one, i) => one.name !== at.columns[i]!.name) : named.length > 0) return null
+    const origin = own[0]!.expression
+    if (stars.length > 0 && origin && !sameName(origin.split('.').pop()!, own[0]!.name)) return null
+  }
+  const reads = analysis.reads.filter(one => one.depth === 0)
+  let read: (typeof reads)[number] | undefined
+  let source = column
+  if (named.length === 1) {
+    const item = named[0]!
+    const expression = item.expression
+    if (expression === null || sameName(expression, item.name)) {
+      if (!IDENT.test(item.name) || NOT_A_COLUMN.has(item.name.toLowerCase()) || reads.length !== 1) return null
+      read = reads[0]
+    } else {
+      const names = expression.split('.')
+      if (!names.every(one => IDENT.test(one))) return null
+      source = names[names.length - 1]!
+      if (names.length === 1) {
+        if (NOT_A_COLUMN.has(source.toLowerCase()) || reads.length !== 1) return null
+        read = reads[0]
+      } else {
+        const qualifier = names.slice(0, -1).join('.').toLowerCase()
+        const hit = reads.filter(one => (one.alias ? one.alias.toLowerCase() === qualifier : one.parts.join('.').toLowerCase() === qualifier || one.parts[one.parts.length - 1]!.toLowerCase() === qualifier))
+        if (hit.length !== 1) return null
+        read = hit[0]
+      }
+    }
+  } else if (named.length === 0 && stars.length > 0) {
+    // Only an unqualified star over one table, or a star qualified by one table's name or alias, tells which table passes it on.
+    const hit = new Set<(typeof reads)[number]>()
+    for (const star of stars) {
+      if (star.star === '') for (const one of reads) hit.add(one)
+      else for (const one of reads) if ((one.alias ? one.alias : one.parts[one.parts.length - 1]!).toLowerCase() === star.star!.split('.').pop()!.toLowerCase()) hit.add(one)
+    }
+    if (hit.size !== 1) return null
+    read = [...hit][0]
+  } else return null
+  if (!read) return null
+  const index = ctes.findIndex(one => one.id === id)
+  // A block read by one name only: an earlier block of the model's own (the one in scope), else a relation.
+  if (read.parts.length === 1) {
+    const earlier = ctes.slice(0, id === 'final' ? ctes.length : Math.max(index, 0)).filter(one => one.name.toLowerCase() === read!.parts[0]!.toLowerCase())
+    if (earlier.length === 1) return traceColumn(graph, earlier[0]!.id, source, depth + 1)
+    if (ctes.some(one => one.name.toLowerCase() === read!.parts[0]!.toLowerCase())) return null
+  }
+  return { parts: read.parts, column: source }
+}
+
+/**
+ * The parent column the model's SQL graph (the one /sql-graph draws) says a column of the model is read from, followed through
+ * the model's blocks to a base relation that is exactly one parent's relation. Null, and nothing offered, when there is no
+ * current graph, any step is unsure, unreadable or computed, the column has more than one source, or the relation is no
+ * parent's or is several parents'.
+ */
+async function lineageParent($: EngineInterface, project: Project, node: RawNode, parents: RawNode[], column: string): Promise<{ parent: RawNode; column: string } | null> {
+  if (!node.name || !node.original_file_path) return null
+  const local = await localGraph($, node.name, `${project.root}/${node.original_file_path}`).catch(() => null)
+  if (!local || !('graph' in local) || local.graph.incomplete) return null
+  const traced = traceColumn(local.graph, 'final', column)
+  if (!traced) return null
+  // The base relation must equal one parent's relation exactly, part by part, as the manifest spells it.
+  const relations = new Map<RawNode, string[]>()
+  for (const parent of parents) {
+    const spelled = parent.relation_name ?? ''
+    if (!/^(?:(["`])?[A-Za-z0-9_$]+\1\.)+(["`])?[A-Za-z0-9_$]+\2$/.test(spelled)) return null
+    relations.set(parent, spelled.replace(/["`]/g, '').split('.'))
+  }
+  const hit = parents.filter(one => JSON.stringify(relations.get(one)) === JSON.stringify(traced.parts))
+  if (hit.length !== 1) return null
+  // The column is one the parent's manifest lists, spelled the same: columns that differ only in case are not told apart.
+  const own = Object.values(hit[0]!.columns ?? {}).filter(one => one.name && sameName(one.name, traced.column))
+  if (own.length !== 1 || own[0]!.name !== traced.column) return null
+  return { parent: hit[0]!, column: traced.column }
 }
 
 type Upstream = { node: RawNode; model: string; column: string; raw: string; file: string; candidate: DocsCandidate }
 
-/** The columns this one comes from: the same-named column of each model it reads, with the description each has now (the schema file beats the older manifest). */
-async function upstreamOf($: EngineInterface, project: Project, manifest: LoadedManifest, node: RawNode, column: string): Promise<Upstream[]> {
-  const out: Upstream[] = []
+/** The columns this one comes from, with the description each has now (the schema file beats the older manifest), and the models that have a column of this name but that the SQL does not settle. */
+async function upstreamOf($: EngineInterface, project: Project, manifest: LoadedManifest, node: RawNode, column: string): Promise<{ found: Upstream[]; unsure: string[] }> {
+  const parents: RawNode[] = []
   for (const id of node.depends_on?.nodes ?? []) {
     const parent = manifest.nodes[id]
-    if (!parent || parent.resource_type !== 'model' || !parent.name) continue
+    if (parent && parent.resource_type === 'model' && parent.name) parents.push(parent)
+  }
+  const traced = await lineageParent($, project, node, parents, column)
+  const build = async (parent: RawNode, wanted: string): Promise<Upstream | null> => {
     const patch = parent.patch_path ? `${project.root}/${parent.patch_path.replace(/^[^:]*:\/\//, '')}` : null
     const text = patch ? await $.fs.read(patch).catch(() => null) : null
-    let written = text != null ? describedColumns(String(text)).find(one => sameName(one.model, parent.name!) && sameName(one.column, column)) : undefined
+    let written = text != null ? describedColumns(String(text)).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
     let file = patch
     if (!written) {
       // A description added to a schema file after the last compile: the manifest does not know the file yet.
-      const found = await schemaFileWith($, project, parent.name, column)
+      const found = await schemaFileWith($, project, parent.name!, wanted)
       if (found) {
         file = found.path
-        written = describedColumns(found.text).find(one => sameName(one.model, parent.name!) && sameName(one.column, column))
+        written = describedColumns(found.text).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted))
       }
     }
-    const known = columnOf(parent, column)
-    if (!known && !written && !mentionsColumn(parent, text != null ? String(text) : null, column)) continue
+    const known = columnOf(parent, wanted)
+    if (!known && !written && !(text != null && parent.name && new RegExp(`^\\s*-\\s+name:\\s*['\"]?${escapeRe(wanted)}['\"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(String(text), parent.name))) ) return null
     const raw = written ? written.description : text != null ? '' : collapse(known?.description ?? '')
-    const name = written?.column ?? known?.name ?? column
-    out.push({ node: parent, model: parent.name, column: name, raw, file: tidy(file ?? `${project.root}/${parent.original_file_path ?? ''}`), candidate: { model: parent.name, id: parent.unique_id ?? id, column: name, lens: UNSURE } })
+    const name = written?.column ?? known?.name ?? wanted
+    return { node: parent, model: parent.name!, column: name, raw, file: tidy(file ?? `${project.root}/${parent.original_file_path ?? ''}`), candidate: { model: parent.name!, id: parent.unique_id ?? '', column: name, lens: UNSURE } }
   }
-  return out
+  // The parser's lineage names the parent column; otherwise nothing is offered and the models that have a column of that name are only listed.
+  if (traced) {
+    const one = await build(traced.parent, traced.column)
+    return { found: one ? [one] : [], unsure: one ? [] : [traced.parent.name!] }
+  }
+  const unsure: string[] = []
+  for (const parent of parents) if (await build(parent, column)) unsure.push(parent.name!)
+  return { found: [], unsure }
 }
 
 /** `/propagate model.column`: that column's description and where it can go, for any column, written this session or not. */
@@ -1248,7 +1377,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const raw = yamlText != null ? (written?.description ?? '') : collapse(known?.description ?? '')
   if (!raw) {
     if (!current()) return `${ownName}.${column2}: a newer /propagate request replaced this one.`
-    const parents = await upstreamOf($, project, manifest, node, column2)
+    const { found: parents, unsure } = await upstreamOf($, project, manifest, node, column2)
     const above = parents.filter(one => one.raw)
     for (const one of parents) if (!one.raw) await dropChosen(one.model, one.column)
     await dropChosen(ownName, column2)
@@ -1261,9 +1390,10 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       await offerChain(above.map(one => ({ source: { model: one.model, column: one.column, raw: one.raw, file: one.file }, target: { model: ownName, column: column2, id: node.unique_id } })))
       return [...lines, 'Open the pane to copy it here.'].join('\n')
     }
-    note = `${ownName}.${column2} has no description to copy.`
+    const doubt = unsure.length ? ` I can't tell which model ${column2} comes from (${unsure.join(' or ')}), so nothing is offered.` : ''
+    note = `${ownName}.${column2} has no description to copy.${doubt}`
     await dropGroup(ownName, column2, project.manifest)
-    return `${ownName}.${column2} has no description to copy.`
+    return `${ownName}.${column2} has no description to copy.${doubt}`
   }
   const wanted = await resolveDescription($, project, manifest, raw)
   const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: node.unique_id ?? (await modelRef($, project, ownName)), column: column2, change_type: 'modify' }, { until: (await $.clock.now()) + 20_000, cliOnly: true }).catch(() => null)
@@ -1290,7 +1420,14 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const stuck = untracedNames(result.metadata).filter(name => !all.some(one => one.model === name))
   const tail = stuck.length ? [`${stuck.join(', ')} could not be traced: run \`dbt compile\` first.`] : []
   if (!rows.length) {
-    const above = await upstreamOf($, project, manifest, node, column2)
+    const { found: above, unsure } = await upstreamOf($, project, manifest, node, column2)
+    if (!above.length && unsure.length) {
+      const doubt = `${label} is the end of its chain, but I can't tell which model ${column2} comes from (${unsure.join(' or ')}), so nothing is offered.`
+      for (const name of unsure) await dropChosen(name, column2)
+      note = doubt
+      await dropGroup(ownName, column2, project.manifest)
+      return [head, doubt, ...tail].join('\n')
+    }
     if (above.length) {
       // The end of a chain: what it has is compared with what it comes from, and a copy either way is a button in the pane.
       for (const one of above) await dropChosen(one.model, one.column)

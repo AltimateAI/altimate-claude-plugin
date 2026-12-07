@@ -12,21 +12,43 @@ const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer)\s+)*(?:join|group\s+by
 /** Control characters out, as one line. */
 const flat = (text: string) => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()
 
-/** `text` cut to `max` characters with an ellipsis; padded to it when `pad`. */
+/** `text` cut to `max` terminal cells with an ellipsis; padded to it when `pad`. */
 export function fit(text: string, max: number, pad = false): string {
   const one = flat(text)
-  const cut = one.length > max ? `${one.slice(0, Math.max(0, max - 1))}…` : one
-  return pad ? cut.padEnd(max) : cut
+  const cut = cellWidth(one) > max ? (max <= 0 ? '' : `${headCells(graphemes(one), max - 1)}…`) : one
+  return pad ? cut + ' '.repeat(Math.max(0, max - cellWidth(cut))) : cut
 }
 
 /** Like fit, but a cut name keeps its end: names that share a start (customer_orders, customer_payments) stay apart. */
 export function fitMiddle(text: string, max: number, pad = false): string {
   const one = flat(text)
-  if (one.length <= max || max < 5) return fit(text, max, pad)
+  if (cellWidth(one) <= max || max < 5) return fit(text, max, pad)
   const tail = Math.floor((max - 1) / 2)
-  const cut = `${one.slice(0, max - 1 - tail)}…${one.slice(one.length - tail)}`
-  return pad ? cut.padEnd(max) : cut
+  const chars = graphemes(one)
+  const end: string[] = []
+  let used = 0
+  for (let i = chars.length - 1; i >= 0 && used + cells(chars[i]!) <= tail; i--) {
+    used += cells(chars[i]!)
+    end.unshift(chars[i]!)
+  }
+  const cut = `${headCells(chars, max - 1 - used)}…${end.join('')}`
+  return pad ? cut + ' '.repeat(Math.max(0, max - cellWidth(cut))) : cut
 }
+
+/** The leading graphemes that fit `room` cells. */
+function headCells(chars: readonly string[], room: number): string {
+  let used = 0
+  let out = ''
+  for (const ch of chars) {
+    if (used + cells(ch) > room) break
+    used += cells(ch)
+    out += ch
+  }
+  return out
+}
+
+/** How many terminal cells a string takes. */
+export const cellWidth = (text: string): number => widthOf(graphemes(text))
 
 /** Whether a node is a clause of a CTE (a join, a group by, a filter) rather than a relation or a CTE. */
 const isClause = (node: Node) => !KNOWN.includes(node.type.toLowerCase()) && CLAUSE.test(node.name.trim())
@@ -244,15 +266,17 @@ export function cteSpan(source: string, name: string, line?: number): Span | nul
 
 /** Where a node's columns come from, one short line each: `name ← expression`, else `name ← input`, else its type. */
 export function columnSources(node: Node, inputs: readonly string[], limit: number, width: number): string[] {
-  const nameW = Math.min(24, Math.max(4, ...node.columns.map(column => column.name.length)))
+  // A narrow pane gives the name up before the origin, down to a floor.
+  const nameW = Math.min(24, Math.max(4, ...node.columns.map(column => cellWidth(flat(column.name)))), Math.max(4, width - 14))
   const lines = node.columns.slice(0, limit).map(column => {
     const expression = column.expression ? flat(column.expression) : ''
     const same = expression && expression.toLowerCase() === column.name.toLowerCase()
     const origin = expression && !same ? expression : inputs.length === 1 ? inputs[0]! : column.datatype ? column.datatype : inputs.length ? inputs.join(', ') : ''
-    return `${fit(column.name, nameW, true)}  ${origin ? `← ${fit(origin, Math.max(8, width - nameW - 5))}` : ''}`.trimEnd()
+    const room = width - nameW - 5
+    return `${fit(column.name, nameW, true)}  ${origin && room >= 2 ? `← ${fit(origin, room)}` : ''}`.trimEnd()
   })
   const more = node.columns.length - limit
-  return more > 0 ? [...lines, `… ${more} more ${more === 1 ? 'column' : 'columns'}`] : lines
+  return more > 0 ? [...lines, fit(`… ${more} more ${more === 1 ? 'column' : 'columns'}`, width)] : lines
 }
 
 /** The relative path to show for a model file: from `models/` (or `snapshots/`, `analyses/`) when it is inside one, else its name. */
@@ -443,4 +467,69 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
     }
   })
   return { rows, wrapped }
+}
+
+/** Formatted SQL for display: at most one blank line in a row, none inside a select list (from `select` to `from`), none at either end. Lines inside a quoted string that spans lines are left as they are. */
+export function collapseBlankLines(sql: string): string {
+  const lines = sql.split('\n')
+  const masked = maskBlockComments(lines)
+  const out: string[] = []
+  let quote = ''
+  let inSelect = false
+  lines.forEach((line, i) => {
+    const open = quote
+    quote = scanQuote(masked[i], quote, commentSuffix(masked[i], quote))
+    const blank = line.trim() === ''
+    if (!blank || open) {
+      if (!open) {
+        if (/^\s*select\b/i.test(line)) inSelect = true
+        if (/^\s*from\b/i.test(line)) inSelect = false
+      }
+      out.push(line)
+    } else if (!inSelect && out.length > 0 && out[out.length - 1]!.trim() !== '') out.push('')
+  })
+  while (out.length && out[out.length - 1]!.trim() === '') out.pop()
+  return out.join('\n')
+}
+
+/** The rows `from..from+size` of `total`, with `from` held inside what leaves a full window. */
+export function windowOf(total: number, size: number, from: number): { from: number; to: number } {
+  const start = Math.max(0, Math.min(from, Math.max(0, total - size)))
+  return { from: start, to: Math.min(total, start + Math.max(0, size)) }
+}
+
+/** The window of `size` rows that keeps `selected` in view, centred where it can be. */
+export function windowAround(total: number, size: number, selected: number): { from: number; to: number } {
+  return windowOf(total, size, selected - Math.floor(size / 2))
+}
+
+export type PaneBudget = { nodeRows: number; columnRows: number; sqlRows: number; sqlHidden: boolean; detail: boolean; canOpen: boolean }
+
+const SQL_FLOOR = 2
+const COLUMN_MAX = 7 // plus the "… N more columns" line: at most 8 lines
+
+/**
+ * How many lines each block of the terminal pane gets so the whole pane is at most `height` lines.
+ * `fixed` is what is always drawn (title, table header, footer, any notes). The node list is always drawn
+ * whole, never as a window; the other blocks give way to it: the SQL shrinks to its floor first, then the
+ * column block collapses to its one summary line, then the SQL is hidden behind a key (unless `sqlOpen`).
+ * Only a node list too long for the height on its own makes the pane taller than `height`; the host then
+ * scrolls to the focused node.
+ */
+export function paneBudget(input: { height: number; fixed: number; nodes: number; columns: number; reads: boolean; sqlTotal: number; hasChosen: boolean; sqlOpen?: boolean }): PaneBudget {
+  const rest = Math.max(0, input.height - input.fixed) - input.nodes
+  if (!input.hasChosen) return { nodeRows: input.nodes, columnRows: 0, sqlRows: 0, sqlHidden: false, detail: false, canOpen: false }
+  const columnBlock = (shown: number) => (shown === 0 && !input.reads && input.columns === 0 ? 0 : 1 + (input.reads ? 1 : 0) + shown + (input.columns > shown ? 1 : 0))
+  const total = Math.max(input.sqlTotal, 1)
+  const floor = Math.min(total, SQL_FLOOR)
+  const full = Math.min(input.columns, COLUMN_MAX)
+  const sqlSpace = (columns: number) => rest - columnBlock(columns) - 2
+  const give = (columns: number, space: number): PaneBudget => ({ nodeRows: input.nodes, columnRows: columns, sqlRows: Math.min(total, Math.max(space, floor)), sqlHidden: false, detail: true, canOpen: false })
+  if (sqlSpace(full) >= floor) return give(full, sqlSpace(full))
+  if (sqlSpace(0) >= floor) return give(0, sqlSpace(0))
+  // The SQL was asked for: it takes the room the reads and column lines would have.
+  if (input.sqlOpen && rest >= 3) return { nodeRows: input.nodes, columnRows: 0, sqlRows: Math.min(total, Math.max(1, rest - 2)), sqlHidden: false, detail: false, canOpen: false }
+  let columns = 0
+  while (columns < full && rest - columnBlock(columns + 1) >= 0) columns++
+  return { nodeRows: input.nodes, columnRows: columns, sqlRows: 0, sqlHidden: true, detail: columnBlock(columns) <= rest, canOpen: rest >= 3 }
 }
