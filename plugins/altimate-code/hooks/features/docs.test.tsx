@@ -1456,6 +1456,9 @@ const CANNOT_TELL = [
   ['the compiled SQL joins a table with a comma after a join condition', LINEAGE(), false, 'select x.status from "db"."main"."stg_orders" p join "db"."main"."stg_payments" q on p.id = q.id, "raw"."other" x'],
   ['the compiled SQL has a string literal that spells the parent\'s relation', LINEAGE(), false, 'select x.status, \'"db"."main"."stg_orders" \' as marker from "raw"."other" x join "db"."main"."stg_payments" q on q.id = x.id'],
   ['the parent\'s relation is not in the compiled SQL', LINEAGE(), false, 'select * from "other"."x"."stg_orders"'],
+  ['an edge the lineage printed for the column cannot be read', LINEAGE([Q('stg_orders'), 'status', 'Original', 'status'], [Q('stg_payments'), 'bad"column', 'Alias', 'status']), false],
+  ['the lineage has an edge only for an output named in another case', LINEAGE([Q('stg_orders'), 'status', 'Original', 'STATUS']), false],
+  ['the lineage names a relation whose dotted name only reads like the parent\'s', LINEAGE(['db"."main.stg_orders', 'status', 'Original', 'status']), false],
   ['the column is a calculation', LINEAGE([Q('stg_orders'), 'status', 'Transformation', 'status']), false],
   ['the lineage stops at a block of the model itself', LINEAGE([Q('orders'), 'status', 'Original', 'status']), false],
 ] as readonly (readonly [string, string | undefined, boolean, string?])[]

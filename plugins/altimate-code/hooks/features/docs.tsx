@@ -1123,7 +1123,9 @@ function lineageEdges(text: string, output: string): { table: string[]; column: 
   const out: { table: string[]; column: string; kind: string }[] = []
   for (const line of text.split('\n')) {
     const edge = /^\s*((?:"[^"]+"\s*\.\s*)+"[^"]+")\s*→\s*(\S+)\s*\(([^)]*)\)\s*$/.exec(line)
-    if (!edge || !sameName(edge[2]!, output)) continue
+    // An edge line that cannot be read, or one for an output whose name differs only in case, could belong to this column: nothing is offered.
+    if (!edge) { if (line.includes('→')) return null; continue }
+    if (edge[2] !== output) { if (sameName(edge[2]!, output)) return null; continue }
     const names = [...edge[1]!.matchAll(/"([^"]+)"/g)].map(one => one[1]!)
     if (names.length < 2) return null
     out.push({ table: names.slice(0, -1), column: names[names.length - 1]!, kind: edge[3]!.trim() })
@@ -1178,11 +1180,11 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   // Only the parser's own confirmation counts: a column it is not sure of, or a calculation, is not a copy.
   if (!edges || !edges.length || edges.some(edge => edge.kind !== 'Original' && edge.kind !== 'Alias')) return null
   const found = new Map<string, { table: string[]; column: string }>()
-  for (const edge of edges) found.set(`${edge.table.join('.')}\u0000${edge.column}`, edge)
+  for (const edge of edges) found.set(JSON.stringify([edge.table, edge.column]), edge)
   if (found.size !== 1) return null
   const [only] = [...found.values()]
   // The source's qualified table must equal one parent's relation exactly, both sides as the parser printed them.
-  const parent = parents.filter(one => relationOf.get(one)!.join('.') === only!.table.join('.'))
+  const parent = parents.filter(one => JSON.stringify(relationOf.get(one)) === JSON.stringify(only!.table))
   if (parent.length !== 1) return null
   // The column is the parent's own, by the exact spelling: two columns that differ only in case are not told apart.
   const own = Object.values(parent[0]!.columns ?? {}).filter(one => one.name && sameName(one.name, only!.column))
