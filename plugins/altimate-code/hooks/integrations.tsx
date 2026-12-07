@@ -715,6 +715,8 @@ export const register: Register = (on, options) => {
       try {
         // `/integrations restore` brings the offers back without opening the pane, and says what is offered.
         if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
+          // With offers off the band never draws, so nothing is brought back and nothing is claimed shown.
+          if (!((await readOffer($)) ?? options.integrationsBand !== false)) return { text: 'Offers are off, so no offer shows. Turn offers on (the "Offer found integrations" plugin setting, or Settings in the desktop pane), then run /integrations restore.' }
           await saveDismissed($, {})
           await update($, isBandHidden, () => false)
           if (!(await readStatus($))) return { text: 'Still looking for integrations on this machine: the offers will show when it finishes.' }
@@ -856,6 +858,7 @@ export const register: Register = (on, options) => {
     // Only a dismissal that still holds: one for a provider found elsewhere or with another account is a new offer.
     const turnedDown = await readDismissed($)
     const stillTurnedDown = (current?.providers ?? []).filter(one => turnedDown[one.id] === offerKey(one))
+    const offering = (await readOffer($)) ?? options.integrationsBand !== false
     const running = await read($, busy)
     const note = await read($, message)
     const open = await read($, expanded)
@@ -880,7 +883,7 @@ export const register: Register = (on, options) => {
         dismissedCount: stillTurnedDown.length,
         details: await read($, detailsOf),
         errorShown: await read($, errorDetails),
-        offering: (await readOffer($)) ?? options.integrationsBand !== false,
+        offering,
       })
     }
 
@@ -958,9 +961,22 @@ export const register: Register = (on, options) => {
         {stillTurnedDown.length > 0 && (
           <Box key="offers-dismissed" flexDirection="column">
             <Text dimColor>You dismissed the offer to connect {stillTurnedDown.map(one => one.name).join(', ')} to your Altimate workspace.</Text>
-            <Box>
-              <Button key="restore-offers" label="Show offers again" onPress={() => later($, () => saveDismissed($, {}))} />
-            </Box>
+            {offering ? (
+              <Box>
+                <Button
+                  key="restore-offers"
+                  label="Show offers again"
+                  onPress={() =>
+                    later($, async () => {
+                      await saveDismissed($, {})
+                      await update($, isBandHidden, () => false)
+                    })
+                  }
+                />
+              </Box>
+            ) : (
+              <Text key="offers-off" dimColor>Offers are off, so {stillTurnedDown.length === 1 ? 'it stays' : 'they stay'} hidden. Turn offers on to see {stillTurnedDown.length === 1 ? 'it' : 'them'} again.</Text>
+            )}
           </Box>
         )}
         {isApp(e) ? (
@@ -1349,7 +1365,7 @@ function desktopPane($: EngineInterface, state: DesktopState) {
 
   // The connect or update form opens under its own row.
   const formFor = (one: Provider, kind: 'attention' | 'connected' | 'available') =>
-    open?.provider === one.id && (kind !== 'available' || one.state !== 'connected' || open.mode === 'connect') ? (
+    open?.provider === one.id && (kind !== 'available' || one.state !== 'connected') ? (
       <Box key={`form-${kind}-${one.id}`} flexDirection="column" marginTop={1}>
         <Text weight="bold">{open.mode === 'update' ? `Update ${one.name}` : `Connect ${one.name}`}</Text>
         {formBlock($, { ui, one, open, fields, inForm, draft, running, signedOut, indent: '' })}

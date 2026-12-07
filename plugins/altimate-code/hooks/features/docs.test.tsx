@@ -280,6 +280,9 @@ type Options = {
     /** The check's manifest is rewritten (by another plugin run) while its coverage is read. */
     rewrittenWhileRead?: boolean
   }
+  /** Folder listings and file texts the project has besides the ones the test's other options give. */
+  listing?: Record<string, { name: string; kind: string }[]>
+  files?: Record<string, string>
   /** The surfaces the session draws on, as `$.session.surfaces()` answers. */
   surfaces?: string[]
 }
@@ -297,7 +300,9 @@ async function start($: any, on: any, options: Options = {}) {
   let clearing = false
   let reachTries = 0
   let downstreamReads = 0
-  on('command.register', () => ({ value: { command: 'propagate' } }))
+  const registered: any[] = []
+  const compiles: string[] = []
+  on('command.register', (_: unknown, e: any) => (registered.push(e), { value: { command: 'propagate' } }))
   if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('session.end', () => ({ sessionId: 'test' }))
@@ -327,6 +332,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('fs.stat', (_: unknown, e: { path: string }) => ({ value: { kind: 'file', size: 100, mtimeMs: options.compiledStale && e.path.includes('/target/compiled/') ? 0 : options.editNewer && e.path.endsWith('.sql') ? 2 : e.path.includes('.altimate-plugin') ? checkManifestAt : 1, isLink: false } }))
   let heldManifest = options.holdManifest
   on('fs.read', (_: unknown, e: { path: string }) => {
+    if (options.files?.[e.path] !== undefined) return { value: options.files[e.path] }
     if (e.path === `${ROOT}/dbt_project.yml`) return { value: "name: 'shop'\n" }
     if (e.path.includes('/target/compiled/') && options.compiledOf) for (const [file, sql] of Object.entries(options.compiledOf)) if (e.path.endsWith(`/${file}`)) return { value: sql }
     if (e.path.includes('/target/compiled/')) return { value: options.compiledSql ?? defaultCompiledSql(options.manifest) }
@@ -354,7 +360,7 @@ async function start($: any, on: any, options: Options = {}) {
     if (e.path === DOWNSTREAM) return { value: downstreamReads++ % 3 === 0 ? DOWNSTREAM_BEFORE : (options.downstream ?? DOWNSTREAM_AFTER) }
     return { value: 'select 1' }
   })
-  on('fs.list', (_: unknown, e: { path: string }) => ({ value: options.listed && e.path === `${ROOT}/models` ? [{ name: 'staging', kind: 'dir' }] : options.listed && e.path === `${ROOT}/models/staging` ? [{ name: 'schema.yml', kind: 'file' }] : [] }))
+  on('fs.list', (_: unknown, e: { path: string }) => ({ value: options.listing?.[e.path] ?? (options.listed && e.path === `${ROOT}/models` ? [{ name: 'staging', kind: 'dir' }] : options.listed && e.path === `${ROOT}/models/staging` ? [{ name: 'schema.yml', kind: 'file' }] : []) }))
   on('tool.list', () => ({ value: [] }))
   on('mcp.connect', () => ({ value: { isConnected: true, server: 'plugin:altimate-code:altimate-code' } }))
   let held = options.holdReach
@@ -374,6 +380,7 @@ async function start($: any, on: any, options: Options = {}) {
   const previewOf = () => ({ data: { is_inline: false, node_name: options.check!.node, output_format: 'json', preview: JSON.stringify(options.check!.rows), unique_id: `model.shop.${options.check!.node}` }, info: { code: 'Q041', level: 'info', msg: '…' } })
   on('process.run', (_: unknown, e: { argv: readonly string[] }) => {
     const [, command, , tool] = e.argv
+    if (e.argv.includes('compile')) compiles.push(e.argv.join(' '))
     // The edit's check: dbt show previews the model as the edit left it.
     if (e.argv[0] === 'dbt' && command === 'show' && options.check) {
       if (shows === 0 && options.check.holdFirst) {
@@ -425,6 +432,8 @@ async function start($: any, on: any, options: Options = {}) {
   await clock.settle()
   return {
     clock,
+    registered,
+    compiles,
     toasts,
     calls,
     toolArgs,
@@ -1449,10 +1458,9 @@ test("/propagate says it can't tell when an unquoted manifest relation only ends
 })
 
 const CANNOT_TELL = [
-  ['the lineage tool fails', undefined, false],
   ['the compiled SQL is older than the model', STATUS_FROM_STG, true],
-  ['a union takes it from two parents', LINEAGE([Q('stg_orders'), 'status', 'Transformation', 'status'], [Q('stg_payments'), 'status', 'Transformation', 'status']), false],
-  ['the lineage names two parent columns', LINEAGE([Q('stg_orders'), 'status', 'Original', 'status'], [Q('stg_payments'), 'status', 'Original', 'status']), false],
+  ['a union takes it from two parents', LINEAGE(), false, 'select status from "db"."main"."stg_orders" union all select status from "db"."main"."stg_payments"'],
+  ['the column name is in both parents and is not qualified', LINEAGE(), false, 'select status from "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
   ['the compiled SQL reads a table of the parent\'s name from another schema', LINEAGE([Q('stg_payments'), 'status', 'Not sure', 'status']), false, 'select * from "db"."main"."stg_orders" join "raw"."stg_orders" using (order_id) join "db"."main"."stg_payments" using (order_id)'],
   ['the compiled SQL also reads the parent\'s table in a schema whose name only ends like the parent\'s after a dash', LINEAGE(), false, 'select x.status from "db"."main"."stg_orders" p join "db"."not-main"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
   ['the compiled SQL also reads the parent\'s table in a quoted schema that differs only in case or by a dot', LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status']), false, 'select x.status from "db"."main"."stg_orders" p join "db"."MAIN"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
@@ -1477,11 +1485,7 @@ const CANNOT_TELL = [
   ['the compiled SQL joins a table with a comma after a join condition', LINEAGE(), false, 'select x.status from "db"."main"."stg_orders" p join "db"."main"."stg_payments" q on p.id = q.id, "raw"."other" x'],
   ['the compiled SQL has a string literal that spells the parent\'s relation', LINEAGE(), false, 'select x.status, \'"db"."main"."stg_orders" \' as marker from "raw"."other" x join "db"."main"."stg_payments" q on q.id = x.id'],
   ['the parent\'s relation is not in the compiled SQL', LINEAGE(), false, 'select * from "other"."x"."stg_orders"'],
-  ['an edge the lineage printed for the column cannot be read', LINEAGE([Q('stg_orders'), 'status', 'Original', 'status'], [Q('stg_payments'), 'bad"column', 'Alias', 'status']), false],
-  ['the lineage has an edge only for an output named in another case', LINEAGE([Q('stg_orders'), 'status', 'Original', 'STATUS']), false],
-  ['the lineage names a relation whose dotted name only reads like the parent\'s', LINEAGE(['db"."main.stg_orders', 'status', 'Original', 'status']), false],
-  ['the column is a calculation', LINEAGE([Q('stg_orders'), 'status', 'Transformation', 'status']), false],
-  ['the lineage stops at a block of the model itself', LINEAGE([Q('orders'), 'status', 'Original', 'status']), false],
+  ['the column is a calculation', LINEAGE(), false, 'select upper(status) as status from "db"."main"."stg_orders"'],
   ['the graph is marked incomplete by a subquery in FROM', LINEAGE(), false, 'select status from (select * from "db"."main"."stg_orders") s'],
   ['a CTE reads two tables and the column is unqualified', LINEAGE(), false, 'with a as (select status from "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)) select * from a'],
   ['a CTE takes the column from a union of the two parents', LINEAGE(), false, 'with a as (select status from "db"."main"."stg_orders" union all select status from "db"."main"."stg_payments") select * from a'],
@@ -1551,4 +1555,163 @@ test('/propagate names the parent the lineage points at when two parents have th
   const out: any = await propagate($, 'report.status')
   expect(out.text).toContain('which says "B."')
   expect(out.text).not.toContain('"A."')
+})
+
+// ---------------------------------------------------------------------------------------------------
+// Which request, conversation, package and version an offer belongs to
+// ---------------------------------------------------------------------------------------------------
+
+test('/propagate takes the model.column it is given as an argument', async ($, on) => {
+  const { registered } = await start($, on)
+  expect(registered.find(one => one.name === 'propagate')?.argumentHint).toBe('<model.column>')
+})
+
+test('a /propagate still waiting for its trace when the conversation is cleared offers nothing in the new one', async ($, on) => {
+  const clear = playsClear($, on)
+  let release: () => void = () => undefined
+  const holdReach = new Promise<void>(resolve => { release = resolve })
+  const { clock } = await start($, on, { schemaText: ON_DEMAND, docs: DOCS, manifest: NODES('', 'Something else.'), holdReach })
+  const older = propagate($, 'stg_orders.customer_id')
+  await clock.settle()
+  await clear()
+  release()
+  const out: any = await older
+  await clock.settle()
+  expect(out.text).toContain('replaced this one')
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Button', text: /fct_orders\.customer_id/ })).toBeUndefined()
+  await pane.unmount()
+})
+
+test("/propagate names the parent the SQL reads when another parent of the model is ephemeral and has no relation", async ($, on) => {
+  const manifest: any = CHAIN('Other.', 'Paid.')
+  manifest['model.shop.orders'].depends_on = { nodes: ['model.shop.eph', 'model.shop.stg_orders'] }
+  manifest['model.shop.eph'] = node('eph', {}, { relation_name: null, raw_code: 'select 1' })
+  await start($, on, { reach: NO_REACH, compiledSql: 'select status from "db"."main"."stg_orders"', manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('it comes from stg_orders.status')
+})
+
+test('/propagate takes the latest version of a versioned model, not the first one the manifest lists', async ($, on) => {
+  const manifest = {
+    'model.shop.orders.v1': node('orders', { status: 'Old.' }, { unique_id: 'model.shop.orders.v1', version: 1, latest_version: 2 }),
+    'model.shop.orders.v2': node('orders', { status: 'New.' }, { unique_id: 'model.shop.orders.v2', version: 2, latest_version: 2 }),
+  }
+  await start($, on, { reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('orders.status: "New."')
+})
+
+test('untraced models of one name in two packages are both offered', async ($, on) => {
+  const manifest = {
+    ...NODES('The key of a customer.', 'The key of a customer.'),
+    'model.a.shared': node('shared', { customer_id: '' }, { package_name: 'a', unique_id: 'model.a.shared' }),
+    'model.b.shared': node('shared', { customer_id: '' }, { package_name: 'b', unique_id: 'model.b.shared' }),
+  }
+  const reach = { column_reach: { models: [], untraced: [{ name: 'shared', unique_id: 'model.a.shared' }, { name: 'shared', unique_id: 'model.b.shared' }], exposures: [] } }
+  await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(out.text.split('- shared.customer_id: no description').length - 1).toBe(2)
+})
+
+test("a doc reference to another package is not filled in from the project's own doc file, one to the project's package is", async ($, on) => {
+  const manifest = { 'model.shop.stg_orders': node('stg_orders', { customer_id: '{{ doc("vendor", "key") }}', status: '{{ doc("shop", "key") }}' }) }
+  await start($, on, { reach: NO_REACH, manifest, listing: { [`${ROOT}/models`]: [{ name: 'docs.md', kind: 'file' }] }, files: { [`${ROOT}/models/docs.md`]: '{% docs key %}Local key.{% enddocs %}' } })
+  const other: any = await propagate($, 'stg_orders.customer_id')
+  expect(other.text).not.toContain('Local key.')
+  const own: any = await propagate($, 'stg_orders.status')
+  expect(own.text).toContain('stg_orders.status: "Local key."')
+})
+
+test("an unqualified doc reference reads the project's block before another package's of the same name", async ($, on) => {
+  const docs = { 'doc.vendor.key': { name: 'key', package_name: 'vendor', block_contents: 'Vendor key.' }, 'doc.shop.key': { name: 'key', package_name: 'shop', block_contents: 'Project key.' } }
+  await start($, on, { reach: NO_REACH, docs, manifest: { 'model.shop.stg_orders': node('stg_orders', { customer_id: '{{ doc("key") }}' }) } })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(out.text).toContain('stg_orders.customer_id: "Project key."')
+})
+
+test('a doc file is found after a folder of more than 300 model files', async ($, on) => {
+  const listing = { [`${ROOT}/models`]: [...Array.from({ length: 350 }, (_x, i) => ({ name: `m${i}.sql`, kind: 'file' })), { name: 'docs.md', kind: 'file' }] }
+  await start($, on, { reach: NO_REACH, listing, files: { [`${ROOT}/models/docs.md`]: '{% docs late %}Late.{% enddocs %}' }, manifest: { 'model.shop.stg_orders': node('stg_orders', { customer_id: '{{ doc("late") }}' }) } })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(out.text).toContain('stg_orders.customer_id: "Late."')
+})
+
+test('/propagate reads a parent of another package from the manifest, not from a project file of the same path', async ($, on) => {
+  const manifest: any = CHAIN('Vendor text.', '')
+  manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], package_name: 'vendor', patch_path: 'vendor://models/staging/schema.yml' }
+  const schemaText = 'models:\n  - name: stg_orders\n    columns:\n      - name: status\n        description: Root text.\n'
+  await start($, on, { schemaText, reach: NO_REACH, lineage: STATUS_FROM_STG, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('which says "Vendor text."')
+})
+
+test('desktop: a copy to the column a column comes from is a column that may use the description, in the pane and the band', async ($, on) => {
+  const { clock } = await start($, on, { surfaces: ['desktop'], reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: CHAIN('', 'Status of the order.') })
+  await propagate($, 'orders.status')
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: "1 column may use orders.status's description" })).toBeDefined()
+  await pane.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+  expect(await band.find({ type: 'Text', text: /orders\.status's description may go to 1 column/ })).toBeDefined()
+  await band.unmount()
+})
+
+test('desktop: the button of one copy sends that copy and leaves the ticks of the other offers as they were', async ($, on) => {
+  const { clock, submitted } = await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: CHAIN('Status of the order.', TABLE_DOC) })
+  await propagate($, 'orders.status')
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: `docs-pick-${MANIFEST_PATH}|orders.status>model.shop.stg_orders.status` })
+  await clock.settle()
+  await pane.press({ key: `docs-copy-${MANIFEST_PATH}|stg_orders.status>model.shop.orders.status` })
+  await clock.settle()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).not.toContain('"stg_orders.status" (')
+  expect(await pane.find({ type: 'Button', text: '\u2611' })).toBeDefined()
+  await pane.unmount()
+})
+
+test('a copy the person chose once is not a choice of a later offer for the same column', async ($, on) => {
+  let reach: any = NO_REACH
+  let down = TABLE_DOC
+  const options: any = { docs: ORDERS_DOCS, lineage: STATUS_FROM_STG, get reach() { return reach }, get manifest() { return CHAIN('Status of the order.', down) } }
+  const { clock, submitted } = await start($, on, options)
+  await propagate($, 'orders.status')
+  await clock.settle()
+  const first = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await first.press({ key: 'docs-dismiss' })
+  await clock.settle()
+  await first.unmount()
+  down = ''
+  reach = { column_reach: { models: [{ name: 'orders', unique_id: 'model.shop.orders', columns: ['status'], lens_types: { status: 'Original' } }], untraced: [], exposures: [] } }
+  await propagate($, 'stg_orders.status')
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'docs-apply' })
+  await clock.settle()
+  await pane.unmount()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('"orders.status"')
+  expect(submitted[0]).not.toContain('the person chose this copy')
+})
+
+test('the coverage counts a description written to a column the manifest spells in another case', async ($, on) => {
+  const coverage = { success: true, model: 'stg_orders', has_description: true, output_columns: ['ORDER_ID', 'CUSTOMER_ID'], documented: ['ORDER_ID'], missing: ['CUSTOMER_ID'], percent: 50 }
+  const { clock } = await start($, on, { coverage })
+  await $.tool.call(SQL_EDIT)
+  await clock.settle()
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /stg_orders: 2 of 2 columns documented \(100%\)/ })).toBeDefined()
+  await pane.unmount()
+})
+
+test('/propagate over a model whose compiled SQL is older than its file never starts a dbt compile', async ($, on) => {
+  const { compiles } = await start($, on, { reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: CHAIN('Other.', 'Paid.'), compiledStale: true })
+  const out: any = await propagate($, 'orders.status')
+  expect(compiles).toEqual([])
+  expect(out.text).not.toContain('it comes from')
 })

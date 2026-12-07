@@ -9,10 +9,10 @@ import { runDbtSubcommand } from './dbt-mods'
 import { manifestFile, projectName } from './package-runner'
 import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
 
-// A manifest this large is not read here: the graph is then built with the tables as written.
-const MAX_MANIFEST_BYTES = 48 * 1024 * 1024
+// $.fs.read refuses files over 4 MiB: a larger manifest cannot be read here, and /sql-graph says so.
+const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
-type RawNode = ManifestNode & { alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string }
+type RawNode = ManifestNode & { alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
 type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byRelation: Map<string, RawNode[]> }
 
 const cache = new Map<string, Loaded>()
@@ -20,9 +20,10 @@ const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path
 const key = (parts: readonly string[]) => parts.join('.').replace(/["`[\]]/g, '').toLowerCase()
 const TABLES = new Set(['model', 'seed', 'snapshot', 'source'])
 
-async function load($: EngineInterface, manifest: string): Promise<Loaded | null> {
+async function load($: EngineInterface, manifest: string): Promise<Loaded | 'large' | null> {
   const stat = await $.fs.stat(manifest).catch(() => null)
-  if (!stat || stat.kind !== 'file' || stat.size > MAX_MANIFEST_BYTES) return null
+  if (!stat || stat.kind !== 'file') return null
+  if (stat.size > MAX_MANIFEST_BYTES) return 'large'
   const hit = cache.get(manifest)
   if (hit && hit.mtimeMs === stat.mtimeMs) return hit
   let raw: { nodes?: Record<string, RawNode>; sources?: Record<string, RawNode> }
@@ -104,35 +105,58 @@ async function manifestOf($: EngineInterface, root: string): Promise<string> {
   return manifestFile($, root)
 }
 
-/** The model-like nodes of the manifest the project at `root` writes (its target-path, a runner's manifest, the size limit and the cache all as /sql-graph has them); null when there is none. */
+/** The model-like nodes of the manifest the project at `root` writes (its target-path, a runner's manifest, the 4 MiB limit and the cache all as /sql-graph has them); null when there is none. */
 export async function manifestNodes($: EngineInterface, root: string): Promise<(ManifestNode & { original_file_path?: string; version?: string | number | null; latest_version?: string | number | null })[] | null> {
-  return (await load($, await manifestOf($, root)))?.nodes ?? null
+  const loaded = await load($, await manifestOf($, root))
+  return loaded && loaded !== 'large' ? loaded.nodes : null
 }
 
-/** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or the model file is newer. */
-async function compiledOf($: EngineInterface, loaded: Loaded, root: string, node: RawNode): Promise<string | null> {
+/** The ephemeral models a node reads, directly or through other ephemeral ones: dbt writes their SQL into the node's own compiled SQL. */
+function ephemeralParents(loaded: Loaded, node: RawNode): RawNode[] {
+  const byId = new Map(loaded.nodes.map(one => [one.unique_id, one]))
+  const found: RawNode[] = []
+  const queue = [...(node.depends_on?.nodes ?? [])]
+  for (const id of queue) {
+    const parent = byId.get(id)
+    if (parent?.config?.materialized !== 'ephemeral' || found.includes(parent)) continue
+    found.push(parent)
+    queue.push(...(parent.depends_on?.nodes ?? []))
+  }
+  return found
+}
+
+/** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or a file it was built from is newer. `inputs` is when the project's settings and macros last changed. */
+async function compiledOf($: EngineInterface, loaded: Loaded, root: string, node: RawNode, inputs: () => Promise<number>): Promise<string | null> {
   const relative = node.original_file_path
   if (!relative) return null
-  const source = await $.fs.stat(`${root}/${relative}`).catch(() => null)
+  // The model's own file and those of the ephemeral models inlined into it.
+  let source = 0
+  for (const one of [node, ...ephemeralParents(loaded, node)]) if (one.original_file_path) source = Math.max(source, (await $.fs.stat(`${root}/${one.original_file_path}`).catch(() => null))?.mtimeMs ?? 0)
   const file = `${dirname(loaded.manifest)}/compiled/${node.package_name ?? ''}/${relative}`
   const stat = await $.fs.stat(file).catch(() => null)
   if (stat && stat.kind === 'file') {
-    if (source && source.mtimeMs > stat.mtimeMs) return null
-    if ((await inputsChanged($, root)) > stat.mtimeMs) return null
+    if (source > stat.mtimeMs) return null
+    if ((await inputs()) > stat.mtimeMs) return null
     return String(await $.fs.read(file).catch(() => '')) || null
   }
   const code = node.compiled_code ?? node.compiled_sql
   if (typeof code !== 'string' || !code.trim()) return null
-  return (source && source.mtimeMs > loaded.mtimeMs) || (await inputsChanged($, root)) > loaded.mtimeMs ? null : code
+  return source > loaded.mtimeMs || (await inputs()) > loaded.mtimeMs ? null : code
 }
 
-function catalogOf($: EngineInterface, loaded: Loaded, root: string): Catalog {
+/** `inputsChanged` for one graph: the folders are walked once, however many tables the graph reads. */
+function inputsOnce($: EngineInterface, root: string): () => Promise<number> {
+  let walked: Promise<number> | null = null
+  return () => (walked ??= inputsChanged($, root))
+}
+
+function catalogOf($: EngineInterface, loaded: Loaded, root: string, inputs: () => Promise<number>): Catalog {
   return {
     find(parts) {
       const hits = loaded.byRelation.get(key(parts)) ?? []
       return hits.length === 1 ? hits[0]! : null
     },
-    compiled: node => compiledOf($, loaded, root, node as RawNode),
+    compiled: node => compiledOf($, loaded, root, node as RawNode, inputs),
   }
 }
 
@@ -140,29 +164,38 @@ function catalogOf($: EngineInterface, loaded: Loaded, root: string): Catalog {
 export type LocalGraph = { graph: SqlGraphView; root: string } | { message: string }
 
 /** The model's SQL graph from its compiled SQL; a message that says what is missing otherwise. */
-export async function localGraph($: EngineInterface, model: string, file: string | null): Promise<LocalGraph> {
+/** `compile: false` never runs dbt: a model with no current compiled SQL is then said so, not compiled. */
+export async function localGraph($: EngineInterface, model: string, file: string | null, options: { compile?: boolean } = {}): Promise<LocalGraph> {
   const folders = await roots($, file)
   if (folders.length === 0) return { message: `No dbt project found for ${model}: open the project's folder, or read the model's file first.` }
   let compiled = false
   let sawModel = false
+  let tooLarge: string | null = null
   for (const root of folders) {
     const pkg = await projectName($, root)
     for (let attempt = 0; attempt < 2; attempt++) {
       // Looked for again after a compile: a custom target-path has no manifest before it.
       const manifest = await manifestOf($, root)
-      const loaded = await load($, manifest)
+      const read = await load($, manifest)
+      if (read === 'large') {
+        tooLarge = root
+        break
+      }
+      const loaded = read
       const node = loaded ? modelNode(loaded, model, pkg, file) : null
-      const sql = loaded && node ? await compiledOf($, loaded, root, node) : null
+      const inputs = inputsOnce($, root)
+      const sql = loaded && node ? await compiledOf($, loaded, root, node, inputs) : null
       if (loaded && node && sql) {
-        const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root))
+        const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root, inputs))
         return graph ? { graph, root } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
       }
       if (node) sawModel = true
       // Nothing to read, or it is older than the model's file: one compile of the project, then look again.
-      if (attempt === 1 || !(await runDbtSubcommand($, root, 'compile').catch(() => false))) break
+      if (attempt === 1 || options.compile === false || !(await runDbtSubcommand($, root, 'compile').catch(() => false))) break
       compiled = true
     }
   }
+  if (tooLarge) return { message: `The manifest of ${tooLarge} is over 4 MiB, more than /sql-graph can read: ${model} has no graph here.` }
   if (compiled) return { message: `dbt compile ran, but ${model} has no compiled SQL: is it a model of this project?` }
   return {
     message: sawModel
@@ -170,4 +203,3 @@ export async function localGraph($: EngineInterface, model: string, file: string
       : `${model} is not in the project's manifest: run dbt compile, then /sql-graph ${model}.`,
   }
 }
-

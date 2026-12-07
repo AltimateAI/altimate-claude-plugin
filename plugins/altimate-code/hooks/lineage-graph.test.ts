@@ -71,6 +71,16 @@ test('a narrow pane keeps names of twelve characters or fewer whole', () => {
   expect(rows.join('\n')).toContain('stg_payments')
 })
 
+test('a folded upstream list says which key unfolds it, bracket included', () => {
+  const nodes: Record<string, unknown> = { 'model.p.big': { resource_type: 'model', name: 'big', depends_on: { nodes: [] as string[] } } }
+  for (let i = 0; i < 6; i++) {
+    nodes[`model.p.parent_${i}`] = { resource_type: 'model', name: `parent_${i}`, depends_on: { nodes: [] } }
+    ;(nodes['model.p.big'] as any).depends_on.nodes.push(`model.p.parent_${i}`)
+  }
+  const rows = text(upstreamArt(buildGraph({ nodes } as any), 'model.p.big'))
+  expect(rows).toContain('+2 more upstream · press [ to show all')
+})
+
 test('upstream brackets each parent’s parents into it, and the parents into the model', () => {
   const graph = buildGraph(MANIFEST)
   expect(text(upstreamArt(graph, 'model.shop.fct_orders'))).toEqual([

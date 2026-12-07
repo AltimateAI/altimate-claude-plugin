@@ -232,22 +232,20 @@ test('the status line is label and value; defer is named by the environment it r
   // A /target equal to the default is just the target.
   expect(statusText({ ...base, target: 'dev' })).toBe('target: dev · defer to prod')
   expect(statusText({ ...base, target: 'prod' })).toBe('target: prod (set by /target) · defer to prod')
-  expect(statusText({ ...base, stateEnv: 'staging' })).toBe('target: dev · defer to staging')
   expect(statusText(base)).not.toMatch(/session|\/work|dbt /)
 })
 
-test('the environment name: the manifest, else the folder without -state, else "state", never a path', () => {
-  expect(deferEnvName('prod', '/work/other-state')).toBe('prod')
-  expect(deferEnvName(null, '/work/prod-state')).toBe('prod')
-  expect(deferEnvName(undefined, '/work/prod-state/')).toBe('prod')
-  expect(deferEnvName(null, '/work/upstate')).toBe('upstate')
-  expect(deferEnvName(null, '/work/estate')).toBe('estate')
-  expect(deferEnvName(null, '/work/prod_state')).toBe('prod_state')
-  expect(deferEnvName(null, '/work/state')).toBe('state')
-  expect(deferEnvName(null, '/work/-state')).toBe('state')
-  expect(deferEnvName(null, null)).toBe('state')
-  expect(deferEnvName('/etc/passwd', '/work/qa-state')).toBe('qa')
-  expect(deferEnvName(null, 'C:\\work\\prod-state')).toBe('prod')
+test('the environment name: the folder without -state, else "state", never a path', () => {
+  expect(deferEnvName('/work/prod-state')).toBe('prod')
+  expect(deferEnvName('/work/prod-state/')).toBe('prod')
+  expect(deferEnvName('/work/upstate')).toBe('upstate')
+  expect(deferEnvName('/work/estate')).toBe('estate')
+  expect(deferEnvName('/work/prod_state')).toBe('prod_state')
+  expect(deferEnvName('/work/state')).toBe('state')
+  expect(deferEnvName('/work/-state')).toBe('state')
+  expect(deferEnvName(null)).toBe('state')
+  expect(deferEnvName('/work/qa-state')).toBe('qa')
+  expect(deferEnvName('C:\\work\\prod-state')).toBe('prod')
 })
 
 test('the flags a command got are explained, defer by what it reads from', () => {
@@ -255,7 +253,7 @@ test('the flags a command got are explained, defer by what it reads from', () =>
   expect(explainAdded('--defer --state prod-state; --target prod', 'prod')).toBe('--defer --state prod-state (reads unbuilt models from prod); --target prod')
   expect(explainAdded('--target prod', 'prod')).toBe('--target prod')
   expect(explainAdded("--defer --state '/my state/o'\\''k' --favor-state; --target prod", 'prod')).toBe("--defer --state '/my state/o'\\''k' --favor-state (reads unselected models from prod, even if built locally); --target prod")
-  expect(DEFER_ON_NOTICE('prod')).toBe("Defer is on: models outside your selection are read from prod when dev lacks them (always, with --favor-state). /defer off to stop.")
+  expect(DEFER_ON_NOTICE('prod')).toBe("Defer is on: models outside your selection are read from prod when your target lacks them (always, with --favor-state). /defer off to stop.")
   expect(DEFER_ON_NOTICE('prod', 'staging')).toBe('Defer is on: models outside your selection are read from prod when staging lacks them (always, with --favor-state). /defer off to stop.')
 })
 
@@ -616,12 +614,12 @@ test('the replies are plain words on both surfaces, with the commands that chang
   expect(await reply('target', 'reset')).toContain('Target back to the profile default (dev).')
 })
 
-test('the status says what the state folder was built for, from its manifest, else the run it came from', async ($, on) => {
+test('the status names the environment from the state folder; its manifest is not read', async ($, on) => {
   start($, on, DEFER)
   stateFiles = { '/work/prod-state/manifest.json': JSON.stringify({ metadata: { env: 'production' } }) }
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'defer', args: 'status', ...composer })
-  expect(await statusRowShows($, /target: dev · defer to production$/)).toBe(true)
+  expect(await statusRowShows($, /target: dev · defer to prod$/)).toBe(true)
 })
 
 test('the first time defer is on in a session, one line says what it does, once', async ($, on) => {

@@ -243,3 +243,28 @@ test('a lateral function and a nested recursive WITH add no table edge and mark 
   expect(rec?.incomplete).toBe(true)
   expect(rec?.nodes.map(node => node.id)).not.toContain('rel:t')
 })
+
+test('a table read deep in one chain has the same columns when a later block reads it directly', async () => {
+  const chain = ['a', 'b', 'c', 'd', 'e']
+  const nodes = Object.fromEntries(chain.map(name => [`"db"."main"."${name}"`, table(name)]))
+  const sql: Record<string, string> = {
+    'model.shop.a': 'select * from "db"."main"."b"',
+    'model.shop.b': 'select * from "db"."main"."c"',
+    'model.shop.c': 'select * from "db"."main"."d"',
+    'model.shop.d': 'select * from "db"."main"."e"',
+    'model.shop.e': 'select id from "db"."main"."seed"',
+  }
+  const deep: Catalog = { find: parts => nodes[parts.map(part => `"${part}"`).join('.')] ?? null, compiled: async node => sql[node.unique_id ?? ''] ?? null }
+  const graph = (await buildGraph('with x as (select * from "db"."main"."a"), y as (select * from "db"."main"."d") select * from y', 'm', undefined, deep))!
+  expect(graph.nodes.find(node => node.id === 'cte:y')!.columns.map(column => column.name)).toEqual(['id'])
+  expect(graph.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)).toEqual(['id'])
+})
+
+test('a table function after a comma in FROM marks the block uncertain and not followable, so its columns are not traced to the table alone', () => {
+  const one = analyse('select t.id, x from "db"."main"."stg_orders" t, unnest(t.arr) as u(x)')
+  expect(one.uncertain).toBe(true)
+  expect(one.derived).toBe(true)
+  const plainList = analyse('select * from "db"."main"."stg_orders" a, "db"."main"."stg_payments" b')
+  expect(plainList.uncertain).toBe(false)
+  expect(plainList.derived).toBe(false)
+})

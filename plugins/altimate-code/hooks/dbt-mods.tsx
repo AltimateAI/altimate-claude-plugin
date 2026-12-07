@@ -1062,9 +1062,12 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
       if (select === null || select === current.select) await update($, failureAtom, () => null)
       // A compound line (its selections joined by |) has no one verb per selection: it clears nothing in part.
       else if (!select.includes('|') && !/(?:^|\s)--(?:exclude|selector)\b/.test(select) && !/(?:^|\s)--(?:exclude|selector)\b/.test(current.select ?? '')) {
-        // A pass that names some of the failed models answers for those only: the band keeps the rest, and goes when none are left.
-        const named = new Set(select.split(/[\s|]+/).map(one => one.replace(/^[+@]+|\+\d*$/g, '').replace(/\.v\d+$/, '')).filter(Boolean))
-        const left = current.failures.filter(one => one.kind === 'project' || one.kind === 'test' || !named.has(one.name))
+        // A pass that names some of the failed nodes answers for those only: the band keeps the rest, and goes when none are left.
+        // A test goes with the model it is attached to, when the pass ran tests (a model run proves none); a version (`orders.v2`) is a node of its own, told by the unique id, so a
+        // failure that records none is not taken for it, and a model's tests are not cleared by one of its versions.
+        const named = new Set(select.split(/[\s|]+/).map(one => one.replace(/^[+@]+|\+\d*$/g, '')).filter(Boolean))
+        const answers = (one: (typeof current.failures)[number]) => [...named].some(word => (one.kind === 'test' ? (verb === 'test' || verb === 'build') && (word === (one.model ?? one.name) || word === one.name) : word === one.name || (/\.v\d+$/.test(word) && one.id.endsWith(`.${word}`))))
+        const left = current.failures.filter(one => one.kind === 'project' || !answers(one))
         if (left.length === 0) await update($, failureAtom, () => null)
         else if (left.length < current.failures.length) await update($, failureAtom, view => (view ? { ...view, failures: left } : view))
       }
@@ -2357,8 +2360,8 @@ export async function dbtModsEditAfter($: EngineInterface, e: { tool: string; ag
   // The conversation this edit belongs to, taken before the edit ran, so a /clear during it is seen.
   const asked = takeStart(startKey(e, path))?.asked ?? generation
   const agentId = agentOf(e)
-  if (/\.sql$/i.test(path)) editedModels.add(modelOfPath(path))
   if (/\.sql$/i.test(path)) {
+    editedModels.add(modelOfPath(path))
     const lines = await checkModel($, path, asked, agentId)
     if (lines) return lines
   }
@@ -2588,7 +2591,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
                 }
                 const wide = scrollsByColumn(result, 100)
                 const cap = wide ? WIDE_DESKTOP_MAX : 40
-                const head = (name: string) => (wide ? cellFit(name, cap, true).padEnd(6) : cellText(name, 40))
+                const head = (name: string) => (wide ? cellFit(name, cap).padEnd(6) : cellText(name, 40))
                 const open = (r: number, text: string): Cell => ({ node: <Button key={`results-open-${r}`} plain label={text} onPress={() => setView({ row: r, record: true })} />, text })
                 const table = (key: string, from: number, to: number) =>
                   desktopTable({ Box, Text }, {
@@ -2628,7 +2631,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
               title: RESULTS_TITLE,
               subtitle: result ? result.title.slice(0, 60) : undefined,
               status: busy ? { text: busy, tone: 'neutral' } : result?.error ? { text: 'The query failed', tone: 'error' } : counted ? { text: counted, tone: 'neutral' } : undefined,
-              note: result?.replayable === false ? "Run again isn't available: this query depended on Claude's shell." : undefined,
+              note: [result?.replayable === false ? "Run again isn't available: this query depended on Claude's shell." : null, result?.flags ? `Ran with ${result.flags}` : null].filter(Boolean).join(' · ') || undefined,
               actions: result
                 ? [
                     !busy && result.replayable !== false ? <Button key="results-rerun" variant="secondary" label="Run again" onPress={() => { const asked = generation; later($, async () => void (await rerun($, result, asked))) }} /> : null,

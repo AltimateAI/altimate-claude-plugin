@@ -943,6 +943,8 @@ test('the graph view draws boxes a press follows; [v] cycles the views and [l] t
   const narrow = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 40 }, surface: 'terminal' })
   expect(await narrow.find({ type: 'Text', text: 'UPSTREAM · manifest' })).toBeDefined()
   expect(await narrow.find({ type: 'Text', text: /GRAPH/ })).toBeUndefined()
+  // Below the width the graph needs the view cannot change, so there is no [v] to press.
+  expect(await narrow.find({ type: 'Button', key: 'lineage-view' })).toBeUndefined()
   await narrow.unmount()
 })
 

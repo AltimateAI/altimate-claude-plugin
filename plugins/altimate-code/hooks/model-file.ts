@@ -10,6 +10,8 @@ import { manifestNodes } from './sql-graph-source'
 
 const MAX_DIRS = 3000
 const MAX_DEPTH = 12
+/** Folders listed at once while searching. */
+const LISTING_BATCH = 16
 /** A build or package folder: a `.sql` file there is not the model's own. */
 export const NOT_A_MODEL_FILE = /(^|[\\/])(target|dbt_packages|dbt_modules)[\\/]/i
 
@@ -98,27 +100,38 @@ async function searchModels($: EngineInterface, root: string, model: string): Pr
         complete = false
         break
       }
+      // At most MAX_DIRS folders in all: the rest of a level that does not fit is not read, and the search says it was cut short.
+      const room = Math.max(0, MAX_DIRS - seen)
+      if (level.length > room) complete = false
+      const dirs = level.slice(0, room)
+      seen += dirs.length
       const next: string[] = []
-      for (const dir of level) {
-        if (seen++ >= MAX_DIRS) {
-          complete = false
-          break
-        }
-        let entries: Awaited<ReturnType<EngineInterface['fs']['list']>>
-        try {
-          entries = await $.fs.list(dir)
-        } catch {
-          // A folder that is not there holds nothing; one that is there and cannot be read leaves the search open.
-          if (await $.fs.exists(dir).catch(() => true)) complete = false
-          continue
-        }
-        for (const entry of entries) {
-          if (entry.kind === 'dir') {
-            if (!entry.name.startsWith('.') && !NOT_A_MODEL_FILE.test(`/${entry.name}/`)) next.push(`${dir}/${entry.name}`)
-          } else if (entry.name.toLowerCase() === wanted) found.push(`${dir}/${entry.name}`)
+      // A level is listed a few folders at a time, not one by one.
+      for (let at = 0; at < dirs.length; at += LISTING_BATCH) {
+        const batch = await Promise.all(
+          dirs.slice(at, at + LISTING_BATCH).map(async dir => {
+            try {
+              return { dir, entries: await $.fs.list(dir) }
+            } catch {
+              // A folder that is not there holds nothing; one that is there and cannot be read leaves the search open.
+              if (await $.fs.exists(dir).catch(() => true)) complete = false
+              return null
+            }
+          }),
+        )
+        for (const listed of batch) {
+          if (!listed) continue
+          for (const entry of listed.entries) {
+            if (entry.kind === 'dir') {
+              if (!entry.name.startsWith('.') && !NOT_A_MODEL_FILE.test(`/${entry.name}/`)) next.push(`${listed.dir}/${entry.name}`)
+            } else if (entry.name.toLowerCase() === wanted) found.push(`${listed.dir}/${entry.name}`)
+          }
         }
       }
-      if (!complete && seen >= MAX_DIRS) break
+      if (seen >= MAX_DIRS) {
+        if (next.length > 0) complete = false
+        break
+      }
       level = next
     }
   }
@@ -162,9 +175,9 @@ async function projectsFor($: EngineInterface, model: string, at: ReadsAtStart |
   return { roots: [...roots], read, readRoot }
 }
 
-/** The path a person typed: as given when absolute, else joined to the working folder, the session root or a project, whichever has the file; none when no folder has it. */
+/** The path a person typed: as given when absolute and there, else joined to the working folder, the session root or a project, whichever has the file; none when no folder has it. */
 async function explicitFile($: EngineInterface, path: string, at: ReadsAtStart | undefined): Promise<string | null> {
-  if (path.startsWith('/') || /^[a-z]:[\\/]/i.test(path)) return path
+  if (path.startsWith('/') || /^[a-z]:[\\/]/i.test(path)) return (await $.fs.exists(path).catch(() => false)) ? path : null
   const cwd = (await $.session.cwd().catch(() => null)) as string | null
   const sessionRoot = (await $.session.root().catch(() => null)) as string | null
   const { roots } = await projectsFor($, nameOfPath(path), at)

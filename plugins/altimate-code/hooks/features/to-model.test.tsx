@@ -20,7 +20,7 @@ const PANE = {
   props: { title: 'Raw SQL to dbt model', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
-type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; bash?: { stdout: string; isError?: boolean } }
+type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean } }
 
 /** A session with a CLI that answers dbt_map_relations, a file at /repo/q.sql, and the prompts the mod submits. */
 async function start($: any, on: any, setup: Setup = {}) {
@@ -45,7 +45,10 @@ async function start($: any, on: any, setup: Setup = {}) {
   })
   const files = new Set([`${ROOT}/transform/dbt_project.yml`, `${ROOT}/custom/dbt_project.yml`, `${ROOT}/bare/dbt_project.yml`, `${ROOT}/abs/dbt_project.yml`, `${ROOT}/dot/dbt_project.yml`])
   if (setup.rootProject) files.add(`${ROOT}/dbt_project.yml`)
-  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: files.has(e.path) || !!setup.exists?.includes(e.path) }))
+  on('fs.exists', async (_: unknown, e: { path: string }) => {
+    if (setup.holdRead && e.path === `${ROOT}/q.sql`) await setup.holdRead
+    return { value: files.has(e.path) || !!setup.exists?.includes(e.path) }
+  })
   on('fs.read', (_: unknown, e: { path: string }) => {
     if (setup.reads && e.path in setup.reads) return { value: setup.reads[e.path]! }
     if (e.path === `${ROOT}/q.sql` || e.path === `${ROOT}/transform/analyses/q.sql`) return { value: SQL }
@@ -329,7 +332,7 @@ test('an answer the plugin cannot read, such as an unknown match kind, is report
   expect(odd.prompts).toEqual([])
 })
 
-test('the pane shows a case-only match, the extra candidates, the dialect, and says what to do before any mapping', async ($, on) => {
+test('the pane shows a case-only match, the extra candidates (not the dialect), and says what to do before any mapping', async ($, on) => {
   const { clock } = await start($, on, {
     mappings: [
       { raw: 'Raw.Orders', replaceWith: "{{ ref('orders') }}", match: 'case_insensitive', candidates: [1, 2, 3].map(n => ({ replaceWith: `{{ ref('o${n}') }}`, kind: 'model', name: `o${n}`, relationName: `a.b.o${n}`, match: 'case_insensitive' })) },
@@ -508,12 +511,12 @@ test('a compile that fails shows the error line and Explain, which asks Claude t
   await clock.settle()
   prompts.length = 0
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^✗ Compile failed: Compilation Error in model order_totals \(models/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^✗ dbt failed: Compilation Error in model order_totals \(models/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /✓ Created/ })).toBeUndefined()
   await ui.press({ key: 'to-model-explain' })
   await clock.settle()
   expect(prompts).toHaveLength(1)
-  expect(prompts[0]).toContain('dbt could not compile order_totals')
+  expect(prompts[0]).toContain('dbt reported an error for order_totals')
   expect(prompts[0]).toContain("'raw_ordrs' was not found")
   await ui.unmount()
   Object.assign(state.out, { stdout: COMPILED, isError: false })
@@ -586,7 +589,7 @@ test('a command that excludes models says nothing of the model; a later failing 
   await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /✗ Compile failed:/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✗ dbt failed:/ })).toBeDefined()
   expect(await ui.find({ key: 'to-model-explain' })).toBeDefined()
   await ui.unmount()
 })
@@ -711,7 +714,7 @@ test('a build that failed in two models shows the error of this one', async ($, 
   await clock.settle()
   prompts.length = 0
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^✗ Compile failed: Database Error in model order_totals/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^✗ dbt failed: Database Error in model order_totals/ })).toBeDefined()
   await ui.press({ key: 'to-model-explain' })
   await clock.settle()
   expect(prompts[0]).toContain('column amnt does not exist')
@@ -745,7 +748,7 @@ test('state by state: mapped and writing, then written and not compiled with Com
   await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
   await clock.settle()
   const failed = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await failed.find({ type: 'Text', text: /^✗ Compile failed: Compilation Error in model order_totals/ })).toBeDefined()
+  expect(await failed.find({ type: 'Text', text: /^✗ dbt failed: Compilation Error in model order_totals/ })).toBeDefined()
   expect(await failed.find({ key: 'to-model-explain' })).toBeDefined()
   expect(await failed.find({ key: 'to-model-open' })).toBeDefined()
   await failed.unmount()
@@ -876,14 +879,14 @@ test('shellWrite: what counts as writing models/**/<name>.sql from the shell, an
   same('git diff models/marts/order_totals.sql', null)
 })
 
-test('a shell write followed by a compile that fails in the same command shows Compile failed, not Writing', async ($, on) => {
+test('a shell write followed by a compile that fails in the same command shows the failure, not Writing', async ($, on) => {
   const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [MODEL_FILE], bash: { stdout: FAILED, isError: true } })
   await run($, 'order_totals q.sql')
   await clock.settle()
   await $.tool.call({ tool: 'Bash', command: `cat > models/marts/order_totals.sql <<'EOF'\n${MODEL_TEXT}EOF\ndbt compile -s order_totals` })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^✗ Compile failed:/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^✗ dbt failed:/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Writing/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -920,6 +923,145 @@ test('a failed copy chained to a compile is not a write, even over a model that 
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: '● Writing order_totals.sql…' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Compile failed/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /dbt failed/ })).toBeUndefined()
   await ui.unmount()
 })
+
+async function paneText($: any) {
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const created = await ui.find({ type: 'Text', text: /✓ Created/ })
+  const failed = await ui.find({ type: 'Text', text: /✗ / })
+  const title = await ui.find({ type: 'Text', text: /^SQL → model · / })
+  await ui.unmount()
+  return { created: !!created, failed: !!failed, title: title?.text ?? null }
+}
+
+test('a failed compile whose output was piped (no error status) is a failure, not Created', async ($, on) => {
+  const state = { out: { stdout: FAILED } as { stdout: string; isError?: boolean } }
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals 2>&1 | tail -20' })
+  await clock.settle()
+  const pane = await paneText($)
+  expect(pane.created).toBe(false)
+  expect(pane.failed).toBe(true)
+})
+
+for (const [label, stdout, command] of [
+  ['help text', 'Usage: dbt compile [OPTIONS]\n  Generates executable SQL from source, model, test, and analysis files.', 'dbt compile -s order_totals --help'],
+  ['a run that selected nothing', '09:00:00  Running with dbt=1.8.0\n09:00:01  The selection criterion \'order_totals\' does not match any enabled nodes\n09:00:01  Nothing to do.', 'dbt compile -s order_totals'],
+  ['a run of other models', '09:00:00  Running with dbt=1.8.0\n09:00:01  Compiled node raw_orders\n09:00:01  Done.', 'dbt compile'],
+] as const) {
+  test(`a call that does not show the model ran does not complete it: ${label}`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
+
+test('a compile run in another project does not complete or fail this conversion', async ($, on) => {
+  const state = { out: { stdout: COMPILED } as { stdout: string; isError?: boolean } }
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'cd /other && dbt compile -s order_totals' })
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals --project-dir /other' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(false)
+  Object.assign(state.out, { stdout: FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'cd /other && dbt compile -s order_totals' })
+  await clock.settle()
+  expect((await paneText($)).failed).toBe(false)
+})
+
+test('a model of the same name written in another project is not this conversion\'s file', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Write', file_path: '/other/models/marts/order_totals.sql', content: MODEL_TEXT })
+  await $.tool.call({ tool: 'Bash', command: 'cp /tmp/order_totals.sql /other/models/marts/order_totals.sql' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /Wrote/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a completion still reading its file when another /to-model starts does not touch the new conversion', async ($, on) => {
+  let release = () => {}
+  const holdRead = new Promise<void>(resolve => (release = resolve))
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [`${ROOT}/q.sql`], holdRead, bash: { stdout: COMPILED } })
+  await written($, clock)
+  const pending = $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await run($, 'other_model q.sql')
+  await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/marts/other_model.sql`, content: MODEL_TEXT })
+  release()
+  await pending
+  await clock.settle()
+  const pane = await paneText($)
+  expect(pane.title).toBe('SQL → model · other_model')
+  expect(pane.created).toBe(false)
+})
+
+test('editing the model after it compiled takes Created back: it is written and not compiled again', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+  await $.tool.call({ tool: 'Edit', file_path: MODEL_FILE, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /✓ Created|compiles/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /not compiled yet/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('dbt output that quotes the profile is not shown in the failure line or sent back by Explain', async ($, on) => {
+  const out = 'Running with dbt=1.8.0\nRuntime Error\n  Could not load profiles.yml: password: hunter2-secret\n'
+  const { clock, prompts } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: out, isError: true } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  prompts.length = 0
+  const ui = await $.ui.mount({ ...WIDE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /hunter2/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /✗ .*profiles\.yml could not be parsed/ })).toBeDefined()
+  await ui.press({ key: 'to-model-explain' })
+  await clock.settle()
+  expect(prompts.join('\n')).not.toContain('hunter2')
+  await ui.unmount()
+})
+
+test('Use these does not endorse a table that would make the model read itself', async ($, on) => {
+  const self = [{ raw: 'main.order_totals', replaceWith: "{{ ref('order_totals') }}", match: 'partial', candidates: [{ replaceWith: "{{ ref('order_totals') }}", kind: 'model', name: 'order_totals', relationName: 'db.main.order_totals', match: 'partial' }] }]
+  const { clock, prompts } = await start($, on, { mappings: self })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  prompts.length = 0
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'to-model-use' })
+  await clock.settle()
+  expect(prompts[0]).toContain("do not use ref('order_totals')")
+  await ui.unmount()
+})
+
+for (const command of ['dbt build --selector nightly', 'dbt build --selector nightly --select order_totals']) {
+  test(`a selector file may leave the model out, so its success proves nothing: ${command}`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
+
+for (const select of ['2+order_totals', '@order_totals', 'order_totals+2', '+order_totals']) {
+  test(`dbt's graph selector ${select} names the model`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s ${select}` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(true)
+  })
+}

@@ -31,6 +31,7 @@ const KEYWORD = 'where|on|using|group|order|having|limit|union|except|intersect|
 const READ = new RegExp(`\\b(?:((?:(?:natural|left|right|full|inner|cross|outer|semi|anti|asof)\\s+)*)(join)|(from))\\s+(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'gi')
 const READ_AT = new RegExp(READ.source, 'gid')
 const LIST = new RegExp(`^\\s*,\\s*(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'id')
+const FUNCTION_ITEM = new RegExp(`^\\s*,\\s*${TARGET}\\s*\\(`, 'i')
 const PART_ONLY = new RegExp(`(${PART})`, 'g')
 // A word before `from` that makes it part of an expression, not a table: extract(year from d), trim(both from s), x is distinct from y.
 const EXPRESSION_FROM = new Set(['extract', 'substring', 'trim', 'overlay', 'position'])
@@ -165,13 +166,18 @@ export function analyse(source: string): Analysis {
     const names = new Map((parseStatement(sql.slice(m.index!))?.ctes ?? []).map(cte => [cte.name.toLowerCase(), recursive ? m.index! : m.index! + (cte.end ?? 0)] as const))
     if (names.size > 0) nested.push({ names, start: m.index!, end: clauseEndOfParen(depth, m.index!) })
   }
+  let tableFunction = false
   // `from a, (select ...) s, b c`: every comma of the FROM clause, at its own level, starts another relation of the same block.
   const commas = (start: number, level: number) => {
     const end = clauseEnd(bare, depth, start, level)
     for (let i = start; i < end; i++) {
       if (bare[i] !== ',' || depth[i] !== level) continue
       const next = LIST.exec(bare.slice(i))
-      if (!next) continue
+      if (!next) {
+        // `from t, unnest(t.arr)`: a function is no table to read, but the block is no longer just t.
+        if (FUNCTION_ITEM.test(bare.slice(i))) tableFunction = true
+        continue
+      }
       const part = (group: number) => names.slice(i + next.indices![group]![0], i + next.indices![group]![1])
       reads.push({ parts: partsOf(part(1)), alias: next[2] ? unquote(part(2)) : null, join: null, depth: level, at: i })
       i += next[0].length - 1
@@ -205,7 +211,7 @@ export function analyse(source: string): Analysis {
   reads.sort((x, y) => x.at - y.at)
   const set = topLevel(bare, depth, /\b(?:union|intersect|except)\b/i)
   // A WITH inside the block has names of its own: the block's columns are not followed, and those names are not tables.
-  const derived = topLevel(bare, depth, /\b(?:from|join|lateral)\s*\(|,\s*\(\s*(?:select|with)\b/i) !== null || nested.length > 0
+  const derived = topLevel(bare, depth, /\b(?:from|join|lateral)\s*\(|,\s*\(\s*(?:select|with)\b/i) !== null || nested.length > 0 || tableFunction
   const group = topLevel(bare, depth, /\bgroup\s+by\b/i)
   let groupText: string | null = null
   if (group) {
@@ -234,7 +240,7 @@ export function analyse(source: string): Analysis {
   // `union by name` matches columns by name, not by place: the first select does not say what the result has.
   const byName = /\b(?:union|intersect|except)\s+(?:all\s+|distinct\s+)?by\s+name\b/i.test(bare)
   if (byName) items = null
-  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.some(scope => read.at >= (scope.names.get(read.parts[0]!.toLowerCase()) ?? Infinity) && read.at < scope.end))), group: groupText, items, derived, sets: set !== null, uncertain: nested.length > 0 || byName || lateral }
+  return { reads: reads.filter(read => !(read.parts.length === 1 && nested.some(scope => read.at >= (scope.names.get(read.parts[0]!.toLowerCase()) ?? Infinity) && read.at < scope.end))), group: groupText, items, derived, sets: set !== null, uncertain: nested.length > 0 || byName || lateral || tableFunction }
 }
 
 /** A table written in the SQL, for the pane: the manifest's name for it, else as written. */
@@ -258,7 +264,9 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
   // The columns a table has, from its own compiled SQL: only those of a select list with no unknown part.
   const tableColumns = (node: ManifestNode | null, depth: number): Promise<Column[] | null> => {
     if (!node?.unique_id || depth > 3 || active.has(node.unique_id) || node.unique_id === nodeId) return Promise.resolve(null)
-    const cached = memo.get(node.unique_id)
+    // The answer depends on how many tables deeper it may still look, so it is kept per depth.
+    const memoKey = `${node.unique_id}@${depth}`
+    const cached = memo.get(memoKey)
     if (cached) return cached
     active.add(node.unique_id)
     const work = (async () => {
@@ -267,7 +275,7 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
       const inner = text ? parseStatement(text) : null
       return inner ? (await walk(inner, depth + 1)).final : null
     })().finally(() => active.delete(node.unique_id!))
-    memo.set(node.unique_id, work)
+    memo.set(memoKey, work)
     return work
   }
 
@@ -276,7 +284,6 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
     const known: Known = { cte: new Map() }
     const columnsOf = async (analysis: Analysis): Promise<Column[] | null> => {
       if (!analysis.items) return null
-      const sources = new Map<string, Column[] | null>()
       const order: { key: string; label: string; columns: Column[] | null }[] = []
       for (const read of analysis.reads.filter(one => one.depth === 0)) {
         const own = read.parts.length === 1 ? known.cte.get(read.parts[0]!.toLowerCase()) : undefined
@@ -285,8 +292,6 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
         const label = relationLabel(node, read.parts)
         const entry = { key: (read.alias ?? read.parts[read.parts.length - 1]!).toLowerCase(), label, columns }
         order.push(entry)
-        sources.set(entry.key, columns)
-        sources.set(read.parts[read.parts.length - 1]!.toLowerCase(), columns)
       }
       const out: Column[] = []
       for (const item of analysis.items) {

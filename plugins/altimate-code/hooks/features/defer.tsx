@@ -301,17 +301,15 @@ export function effective(state: DeferState | null): RewriteOptions {
   }
 }
 
-/** The environment the state was built from, as a person names it: the manifest's own name for it, else the state folder's name without "-state", else "state". Never a path. */
-export function deferEnvName(known: string | null | undefined, stateDir: string | null | undefined): string {
+/** The environment the state was built from, as a person names it: the state folder's name without "-state", else "state". Never a path. */
+export function deferEnvName(stateDir: string | null | undefined): string {
   const clean = (text: unknown) => (typeof text === 'string' && /^[\w.-]+$/.test(text.trim()) ? text.trim() : null)
-  const given = clean(known)
-  if (given) return given
   const folder = (stateDir ?? '').split(/[\\/]/).filter(Boolean).pop() ?? ''
   const base = folder.replace(/-state$/i, '')
   return clean(base) ?? 'state'
 }
 
-const envOf = (state: DeferState) => deferEnvName(state.stateEnv, state.stateDir)
+const envOf = (state: DeferState) => deferEnvName(state.stateDir)
 
 /** The target the session's dbt commands use, and whether /target chose one other than the profile's default. */
 function targetOf(state: DeferState): { name: string | null; set: boolean } {
@@ -330,20 +328,11 @@ export function statusText(state: DeferState | null): string | null {
 }
 
 /** The line shown once, the first time defer is on in a session. */
-export const DEFER_ON_NOTICE = (env: string, target = 'dev') => `Defer is on: models outside your selection are read from ${env} when ${target} lacks them (always, with --favor-state). /defer off to stop.`
+export const DEFER_ON_NOTICE = (env: string, target = 'your target') => `Defer is on: models outside your selection are read from ${env} when ${target} lacks them (always, with --favor-state). /defer off to stop.`
 
 /** What a dbt command's added flags do: "--defer --state prod-state (reads unbuilt models from prod)". */
 export function explainAdded(text: string, env: string): string {
   return text.replace(/--defer --state (?:'[^']*'|"[^"]*"|\\.|[^\s;'"\\])+(?: --favor-state)?/g, flags => (flags.endsWith('--favor-state') ? `${flags} (reads unselected models from ${env}, even if built locally)` : `${flags} (reads unbuilt models from ${env})`))
-}
-
-/** The environment name recorded in the state folder: the manifest's metadata (env, then target); null when it says none. */
-async function readStateEnv($: EngineInterface, dir: string): Promise<string | null> {
-  const json = async (name: string) => JSON.parse((await $.fs.read(`${dir.replace(/[\\/]+$/, '')}/${name}`)) ?? 'null') as any
-  const manifest = await json('manifest.json').catch(() => null)
-  const meta = manifest?.metadata
-  for (const one of [meta?.env, meta?.target, meta?.env?.target]) if (typeof one === 'string' && one.trim()) return one.trim()
-  return null
 }
 
 async function load($: EngineInterface, previous: DeferState | null): Promise<DeferState> {
@@ -354,7 +343,6 @@ async function load($: EngineInterface, previous: DeferState | null): Promise<De
     favorState: false,
     mode: 'none',
     stateDir: null,
-    stateEnv: null,
     reason: null,
     override: previous?.override ?? null,
     defaultTarget: null,
@@ -372,7 +360,6 @@ async function load($: EngineInterface, previous: DeferState | null): Promise<De
     favorState: data.favorState === true,
     mode: data.mode ?? 'none',
     stateDir: data.stateDir ?? null,
-    stateEnv: data.stateDir ? await readStateEnv($, data.stateDir) : null,
     reason: data.reason ?? null,
     defaultTarget: data.defaultTarget ?? null,
     targets: data.targets ?? [],
@@ -439,7 +426,7 @@ export async function deferShowArgs($: EngineInterface, root: string, args: stri
   if (!state?.projectDir || state.projectDir.replace(/[\\/]+$/, '') !== root.replace(/[\\/]+$/, '')) return { args, note: null }
   const options = effective(state)
   // A word that is the value of an option (inline SQL starting with "--target=prod") is not a flag.
-  const valued = new Set(['--inline', '--select', '-s', '-m', '--models', '--exclude', '--selector', '--vars', '--args', '--limit', '-q'])
+  const valued = new Set(['--inline', '--select', '-s', '-m', '--models', '--exclude', '--selector', '--vars', '--args', '--limit'])
   const flagWords = args.filter((word, at) => !(at > 0 && valued.has(args[at - 1]!)))
   const has = (names: string[]) => flagWords.some(word => names.some(name => word === name || word.startsWith(`${name}=`)))
   // A replay that keeps a target of its own runs somewhere the notice would not name.
@@ -449,7 +436,7 @@ export async function deferShowArgs($: EngineInterface, root: string, args: stri
   // Only a replay that really gets the defer flags is announced: one with its own --no-defer, --state or --project-dir reads elsewhere.
   if (!ownTarget && flags.includes('--defer')) await announceOn($, state)
   const parts: string[] = []
-  if (flags.includes('--defer') && options.stateDir) parts.push(`defer to ${deferEnvName(state.stateEnv, options.stateDir)}`)
+  if (flags.includes('--defer') && options.stateDir) parts.push(`defer to ${deferEnvName(options.stateDir)}`)
   if (flags.includes('--target') && options.target) parts.push(`target ${options.target}`)
   return { args: [...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], note: parts.join(' · ') }
 }

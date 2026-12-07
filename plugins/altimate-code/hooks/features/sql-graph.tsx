@@ -1,4 +1,4 @@
-// SQL graph: /sql-graph lists a model's CTEs, joins and filters.
+// SQL graph: /sql-graph lists a model's CTEs, joins and groupings.
 //
 // The plugin calls each function below at its moment, in the order features/index.ts fixes; one with
 // nothing to do stays a no-op. This feature's own hooks (its commands and panes, each under a matcher
@@ -16,7 +16,7 @@ import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import { forgetModelFiles, readsAtStart, resolveModelFile } from '../model-file'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
-import { cellWidth, collapseBlankLines, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
+import { cellWidth, collapseBlankLines, cutNote, plain, plainLines, sourceText, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader, section } from '../desktop-kit'
@@ -48,8 +48,6 @@ const DESKTOP_SQL_LINES = 20
 // Folders at the top of a dbt project that hold no model, and build or package folders at any depth. A folder inside a model path keeps its name: `models/tests/orders.sql` is a model.
 const NOT_MODEL_TOP = /^(macros|tests|analyses|analysis|snapshots|seeds)$/i
 const NOT_MODEL_ANYWHERE = /^(target|dbt_packages|dbt_modules)$/i
-// The most of a node's SQL the pane draws; a larger statement is cut, and says so.
-const SQL_LIMIT = 20_000
 
 /** Whether a dbt project's folder sits among the installed packages of an enclosing project: a default package folder at any depth, or its `packages-install-path`. */
 async function insideInstalledPackages($: EngineInterface, root: string): Promise<boolean> {
@@ -126,21 +124,12 @@ export function cteCount(sql: string): number {
   ].length
 }
 
-/** Text from the repo, the CLI or the backend drawn as one line of plain characters: escape sequences and control characters out. */
-function plain(text: string): string {
-  return text
-    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, ' ')
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, ' ')
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
-}
-
 /** A node's SQL as drawn: lines kept, escape sequences and other control characters out, and cut at SQL_LIMIT. */
 function sqlText(sql: string): string {
-  const kept = collapseBlankLines(sql.slice(0, SQL_LIMIT).split('\n').map(plain).join('\n'))
-  return sql.length > SQL_LIMIT ? `${kept}\n… ${sql.length - SQL_LIMIT} more characters not shown` : kept
+  return cutNote(sql, collapseBlankLines(plainLines(sql)))
 }
 
-/** The graph's nodes in dependency order: a node comes after everything that feeds it; ties keep the backend's order. */
+/** The graph's nodes in dependency order: a node comes after everything that feeds it; ties keep the listed order. */
 export function orderNodes(graph: SqlGraphView): SqlGraphView['nodes'] {
   const ids = new Set(graph.nodes.map(node => node.id))
   const pending = new Map<string, number>()
@@ -152,7 +141,7 @@ export function orderNodes(graph: SqlGraphView): SqlGraphView['nodes'] {
   }
   const done = new Set<string>()
   const ordered: SqlGraphView['nodes'] = []
-  // Repeated passes in the backend's order: a cycle (which SQL cannot have) falls out as the rest, unsorted.
+  // Repeated passes in the listed order: a cycle (which SQL cannot have) falls out as the rest, unsorted.
   while (ordered.length < graph.nodes.length) {
     const ready = graph.nodes.filter(node => !done.has(node.id) && (pending.get(node.id) ?? 0) === 0)
     const batch = ready.length ? ready : graph.nodes.filter(node => !done.has(node.id))
@@ -164,11 +153,6 @@ export function orderNodes(graph: SqlGraphView): SqlGraphView['nodes'] {
     if (!ready.length) break
   }
   return ordered.length === graph.nodes.length ? ordered : graph.nodes
-}
-
-/** A node's kind in plain words: CTE, model, source; an operator such as LEFT_JOIN as "left join". */
-export function kindWord(type: string): string {
-  return type.toLowerCase() === 'cte' ? 'CTE' : type.replace(/[_\s]+/g, ' ').trim().toLowerCase()
 }
 
 const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer)\s+)*(?:join|group\s+by|order\s+by|where|having|qualify|union|limit|window)\b/i
@@ -221,7 +205,7 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
       const text = own && (await projectRoot($, own, true).catch(() => null)) === normalize(built.root) ? await $.fs.read(own).catch(() => null) : null
       const spans: Record<string, { start: number; end: number; text: string }> = {}
       if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name); if (span) spans[node.id] = span }
-      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, showSql: false, note: null })
+      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: null })
       outcome = 'shown'
     }
   } catch (error) {
@@ -244,7 +228,7 @@ export function register(on: On, context: FeatureContext) {
       } catch (error) {
         return { text: plain(`Could not open the SQL graph: ${String(error)}`) }
       }
-      // One backend call and one warehouse metadata read, per command, never per edit.
+      // The graph is built once per command, never per edit.
       const landed = await within($, COMMAND_WAIT_MS, load($, model))
       // On an app the pane shows the graph itself, so only the "opened" line is dropped.
       if (landed === 'shown' && (await appOnly($))) return {}
@@ -330,7 +314,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const nameOf = new Map(flow.nodes.map(node => [node.id, plain(node.name)]))
   const kind = chosen ? rows.find(row => row.id === chosen.id)?.kind ?? '' : ''
   const span = chosen ? (shown.spans && Object.prototype.hasOwnProperty.call(shown.spans, chosen.id) ? shown.spans[chosen.id] : undefined) : undefined
-  const sql = chosen ? (span ? span.text : chosen.sql ? sqlText(chosen.sql) : '') : ''
+  const sql = chosen ? (span ? sourceText(span.text) : chosen.sql ? sqlText(chosen.sql) : '') : ''
   const lines = sql.split('\n')
   const wrappedSql = wrapSql(sql, span ? span.start : 1, columns)
   const sqlRows = wrappedSql.rows
@@ -363,7 +347,9 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
       await showing($, shown.request, { note: `Asked Claude about ${plain(chosen!.name)}.` })
     })
   const lineRange = span ? ` · lines ${span.start}-${span.end} of ${shown.file ? shortPath(shown.file) : ''}` : sql ? ' · formatted SQL' : ''
-  const where = clipped ? ` · ${unit} ${sqlWindow.from + 1}–${sqlWindow.to} of ${sqlRows.length}` : ''
+  // Rows of the file's own lines are counted from the CTE's first line there, as the gutter does.
+  const base = span && unit === 'lines' ? span.start : 1
+  const where = clipped ? ` · ${unit} ${sqlWindow.from + base}–${sqlWindow.to - 1 + base} of ${sqlRows.length - 1 + base}` : ''
   return (
     <Box key="sql-graph" flexDirection="column">
       <Text key="title" bold>{fitMiddle(`${fileName(shown)} · ${flowSummary(flow)}`, columns)}</Text>
@@ -463,7 +449,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       {paneHeader({ Box, Text }, { key: 'sql-graph-header', title: PANE_TITLE, subtitle: model, status: { text: `${ctes} ${ctes === 1 ? 'CTE' : 'CTEs'} · ${finals} final select${finals === 1 ? '' : 's'}`, tone: 'neutral' } })}
       {section({ Box, Text }, {
         key: 'sql-graph-nodes',
-        title: 'CTEs',
+        title: 'Nodes',
         count: nodes.length,
         children: desktopTable(
           { Box, Text },
@@ -503,9 +489,10 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
 export async function sessionStart($: EngineInterface, e: Args<'session.start'>) {
   forgetModelFiles()
   await update($, stateAtom, () => EMPTY)
+  await update($, scrollAtom, () => null)
   await $.command.register({
     name: COMMAND,
-    description: "Show a dbt model's CTEs, joins and filters as a graph beside the chat",
+    description: "Show a dbt model's CTEs, joins and groupings as a graph beside the chat",
     argumentHint: '[model]',
   })
 }
@@ -519,6 +506,7 @@ export async function turnComplete($: EngineInterface, e: Args<'turn.complete'>,
 export async function sessionEnd($: EngineInterface, e: Args<'session.end'>) {
   forgetModelFiles()
   await update($, stateAtom, () => EMPTY)
+  await update($, scrollAtom, () => null)
 }
 
 /** This feature's line in the band, under the lineage line; null when there is nothing to say. */
@@ -546,7 +534,7 @@ export async function editAfter($: EngineInterface, e: FileCall, result: ToolCal
   if (!(await modelOf($, file.path))) return
   const sql = await $.fs.read(file.path).catch(() => null)
   const count = sql === null ? 0 : cteCount(sql)
-  // One line; the backend is asked only when the person runs /sql-graph.
+  // One line; the graph is built only when the person runs /sql-graph.
   if (count > 0) return [`${count} ${count === 1 ? 'CTE' : 'CTEs'} · /sql-graph`]
 }
 

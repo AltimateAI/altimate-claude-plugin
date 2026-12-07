@@ -42,7 +42,7 @@ altimate-claude-plugin/
 │       ├── agents/
 │       │   └── analyst.md       # read-only data analyst for the MCP tools
 │       ├── hooks/
-│       │   ├── hooks.json       # SessionStart, UserPromptSubmit, Stop and PreToolUse hook config
+│       │   ├── hooks.json       # SessionStart and PreToolUse hook config
 │       │   ├── integrations.tsx # one-click integrations band and /integrations pane (mod)
 │       │   ├── integrations.test.tsx # its tests (claude plugin test .)
 │       │   ├── dbt-mods.tsx     # dbt helpers: compile and validate, Explain/Fix, results pane, model context, doctor
@@ -58,7 +58,7 @@ altimate-claude-plugin/
 │       │   └── warehouse-guard.py # its command parser
 │       ├── commands/
 │       │   ├── altimate.md      # /altimate-code:altimate slash command
-│       │   └── rules.md         # /altimate-code:rules slash command
+│       │   └── review.md        # /altimate-code:review slash command
 │       ├── README.md            # plugin-specific docs
 │       └── CHANGELOG.md         # plugin-specific changelog
 ├── tests/

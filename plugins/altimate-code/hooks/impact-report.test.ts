@@ -554,6 +554,15 @@ describe('where else a column may come from', () => {
   })
 })
 
+describe('a column the manifest from before the task lacks', () => {
+  test('is not said to be unused downstream: its reach was not checked', () => {
+    const view = summaryOf([CHANGE], [{ ...TRACE, down: null, up: null, unchecked: true }], null)
+    const line = summaryLines(view)[2]!
+    expect(line).toBe('  revenue  new column · its reach was not checked')
+    expect(line).not.toMatch(/not used|nothing downstream/)
+  })
+})
+
 describe('the altimate-code floor', () => {
   test('is one constant, a version, named where an altimate-code gives no column answer', () => {
     expect(MIN_ALTIMATE_CODE).toMatch(/^\d+\.\d+\.\d+$/)

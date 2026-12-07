@@ -3,8 +3,9 @@
 // After Claude writes a column description in a model's YAML, the columns downstream that carry the
 // same value are looked up (impact_analysis, column reach) and offered as copies: a line under the
 // edit, a band line, and a /propagate pane with one button per column. Only a column that is the
-// traced one carried as is, or only renamed (lens Original or Alias), is offered; a calculation
-// from it is not. After Claude edits a model's SQL, the model's documentation coverage is shown.
+// traced one carried as is, or only renamed (lens Original or Alias), is offered ticked; one the lineage
+// cannot confirm is offered unticked; a calculation from it is not. /propagate model.column does the same
+// for any column, and offers a copy between a column and the one it comes from as a button. After Claude edits a model's SQL, the model's documentation coverage is shown.
 import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
@@ -338,7 +339,7 @@ const MAX_SHOWN = 200
 const DOC_REF = /\{\{\s*doc\s*\(\s*(["'])([^"']+)\1\s*(?:,\s*(["'])([^"']*)\3\s*)?\)\s*\}\}/g
 const DOC_BLOCK = /\{%-?\s*docs\s+([\w.-]+)\s*-?%\}([\s\S]*?)\{%-?\s*enddocs\s*-?%\}/g
 
-type RawNode = { resource_type?: string; alias?: string; relation_name?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }>; depends_on?: { nodes?: string[] } }
+type RawNode = { resource_type?: string; alias?: string; relation_name?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; version?: string | number | null; latest_version?: string | number | null; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }>; depends_on?: { nodes?: string[] } }
 type LoadedManifest = { nodes: Record<string, RawNode>; docs: Record<string, { name?: string; block_contents?: string; package_name?: string }> }
 
 async function loadManifest($: EngineInterface, path: string): Promise<LoadedManifest | null> {
@@ -380,10 +381,13 @@ async function docFileBlocks($: EngineInterface, root: string, folders: string[]
   while (queue.length > 0 && budget > 0) {
     const dir = queue.shift()!
     for (const entry of await $.fs.list(dir).catch(() => [])) {
+      // Only folders and .md files count against the budget: a folder of many SQL files does not hide the doc file beside it.
+      if (entry.kind !== 'dir' && !/\.md$/i.test(entry.name)) continue
       if (--budget < 0) break
       const path = `${dir}/${entry.name}`
-      if (entry.kind === 'dir') queue.push(path)
-      else if (/\.md$/i.test(entry.name)) {
+      if (entry.kind === 'dir') {
+        if (!/^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(entry.name)) queue.push(path)
+      } else {
         const text = String((await $.fs.read(path).catch(() => '')) ?? '')
         for (const match of text.matchAll(DOC_BLOCK)) out.set(match[1]!, match[2]!.trim())
       }
@@ -396,7 +400,7 @@ async function docFileBlocks($: EngineInterface, root: string, folders: string[]
  * A description as it reads: every `{{ doc("name") }}` replaced by that doc block's text (from the manifest's docs,
  * else the project's .md files). `docs` names the blocks used; one that cannot be found stays as written.
  */
-export async function resolveDescription($: EngineInterface, project: { root: string; models: string[]; docs?: string[] }, manifest: LoadedManifest | null, description: string): Promise<{ text: string; docs: string[] }> {
+export async function resolveDescription($: EngineInterface, project: { root: string; models: string[]; docs?: string[]; package?: string }, manifest: LoadedManifest | null, description: string): Promise<{ text: string; docs: string[] }> {
   if (!/doc\s*\(/.test(description)) return { text: collapse(description), docs: [] }
   const docs: string[] = []
   let files: Map<string, string> | null = null
@@ -405,12 +409,16 @@ export async function resolveDescription($: EngineInterface, project: { root: st
   const split = (key: string) => (key.includes('\u0000') ? (key.split('\u0000') as [string, string]) : ([null, key] as const))
   const known = (key: string) => {
     const [pkg, name] = split(key)
-    return Object.values(manifest?.docs ?? {}).find(one => one.name === name && (pkg === null || one.package_name === pkg))?.block_contents
+    const blocks = Object.values(manifest?.docs ?? {}).filter(one => one.name === name)
+    // A block named without its package is the project's own when it has one, as dbt reads it.
+    return (pkg === null ? (blocks.find(one => one.package_name === project.package) ?? blocks[0]) : blocks.find(one => one.package_name === pkg))?.block_contents
   }
+  // The project's .md files are the project's package's blocks: a reference to another package's block is not read from them.
+  const own = (key: string) => split(key)[0] === null || split(key)[0] === project.package
   if (wanted.some(name => known(name) === undefined)) files = await docFileBlocks($, project.root, project.docs ?? project.models)
   let text = description
   for (const name of new Set(wanted)) {
-    const body = known(name) ?? files?.get(split(name)[1])
+    const body = known(name) ?? (own(name) ? files?.get(split(name)[1]) : undefined)
     if (body === undefined) continue
     docs.push(split(name)[1])
     text = text.replace(DOC_REF, (whole, _q1, first, _q2, second) => ((second !== undefined ? `${first}\u0000${second}` : first) === name ? body : whole))
@@ -435,8 +443,20 @@ export function plainText(text: string, size = 80): string {
 const docNote = (docs: string[]) => (docs.length ? ` (doc ${docs.join(', ')})` : '')
 
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+/** Of the models of one name (versions of one model), the latest version: the one marked latest, else the highest number. */
+function newestOf(named: RawNode[]): RawNode | undefined {
+  if (named.length <= 1) return named[0]
+  const latest = named.find(node => node.latest_version != null && String(node.version) === String(node.latest_version))
+  if (latest) return latest
+  const number = (node: RawNode) => (typeof node.version === 'number' ? node.version : Number.parseFloat(String(node.version)))
+  return [...named].sort((x, y) => (number(y) || 0) - (number(x) || 0) || ((x.unique_id ?? '') < (y.unique_id ?? '') ? 1 : -1))[0]
+}
 const nodeOf = (manifest: LoadedManifest, id: string | undefined, model: string): RawNode | undefined =>
-  (id ? manifest.nodes[id] : undefined) ?? Object.values(manifest.nodes).find(node => node.resource_type === 'model' && node.name === model)
+  (id ? manifest.nodes[id] : undefined) ?? newestOf(Object.values(manifest.nodes).filter(node => node.resource_type === 'model' && node.name === model))
+/** The schema file a node's patch_path names, when it is a file of this project: another package's file is not at that path under the project's root. */
+const inProject = (project: { package?: string }, node: RawNode | undefined) => !project.package || !node?.package_name || node.package_name === project.package
+const patchFileOf = (project: { root: string; package?: string }, node: RawNode | undefined): string | null =>
+  node?.patch_path && inProject(project, node) ? `${project.root}/${node.patch_path.replace(/^[^:]*:\/\//, '')}` : null
 const columnOf = (node: RawNode | undefined, column: string) => Object.entries(node?.columns ?? {}).find(([name]) => sameName(name, column))?.[1]
 
 /**
@@ -454,7 +474,7 @@ function nameMatches(metadata: any, manifest: LoadedManifest | null, column: str
     const node = nodeOf(manifest, id, String(one?.name ?? ''))
     if (!node || node.resource_type !== 'model') continue
     const model = node.name ?? String(one?.name)
-    if (have.some(c => (c.id ?? c.model) === (node.unique_id ?? id ?? model) && sameName(c.column, column)) || out.some(c => c.model === model)) continue
+    if (have.some(c => (c.id ?? c.model) === (node.unique_id ?? id ?? model) && sameName(c.column, column)) || out.some(c => (c.id ?? c.model) === (node.unique_id ?? id ?? model))) continue
     if (columnOf(node, column) || word.test(node.raw_code ?? node.raw_sql ?? '')) out.push({ model, ...((node.unique_id ?? id) && { id: node.unique_id ?? id }), column, lens: UNSURE })
   }
   return out
@@ -463,13 +483,13 @@ function nameMatches(metadata: any, manifest: LoadedManifest | null, column: str
 type Sorted = { todo: DocsCandidate[]; same: DocsCandidate[]; different: { one: DocsCandidate; text: string }[] }
 
 /** Splits the downstream columns by what they already say: nothing (to copy), the same text, or another text. */
-async function sortByDescription($: EngineInterface, project: { root: string; models: string[]; docs?: string[] }, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[]): Promise<Sorted> {
+async function sortByDescription($: EngineInterface, project: { root: string; models: string[]; docs?: string[]; package?: string }, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[]): Promise<Sorted> {
   const out: Sorted = { todo: [], same: [], different: [] }
   // The schema file as it is now beats the manifest, which is as old as the last dbt compile.
   const files = new Map<string, ReturnType<typeof describedColumns> | null>()
   const fromFile = async (node: RawNode | undefined, model: string, column: string): Promise<string | null> => {
-    if (!node?.patch_path) return null
-    const path = `${project.root}/${node.patch_path.replace(/^[^:]*:\/\//, '')}`
+    const path = patchFileOf(project, node)
+    if (!path) return null
     if (!files.has(path)) {
       const text = await $.fs.read(path).catch(() => null)
       files.set(path, text == null ? null : describedColumns(String(text)))
@@ -531,14 +551,17 @@ const candidateKey = (group: { manifest: string; model: string; column: string }
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 // A copy the person picks between a column and the one it comes from is not a downstream column.
-const columnWord = (group: DocsGroup) => (group.candidates.every(one => chosen.has(candidateKey(group, one))) ? 'column' : 'downstream column')
+const allChosen = (groups: DocsGroup[]) => groups.every(group => group.candidates.every(one => chosen.has(candidateKey(group, one))))
+const columnWord = (group: DocsGroup) => (allChosen([group]) ? 'column' : 'downstream column')
+/** "can" when the lineage confirms a copy among them, "may" when every one is a column it could not confirm. */
+const canTake = (groups: DocsGroup[]) => (groups.some(group => group.candidates.some(one => one.lens !== UNSURE)) ? 'can' : 'may')
 
 /** One line for Claude and the person: the column, how many downstream columns can take it, and the way to copy it. */
 export function propagationLine(group: DocsGroup): string {
   // Names come from the project and this line goes to Claude, so each is a quoted string: data, not instructions.
   const names = group.candidates.slice(0, MAX_NAMES).map(one => JSON.stringify(`${one.model}.${one.column}`))
   const more = group.candidates.length > MAX_NAMES ? `, +${group.candidates.length - MAX_NAMES} more` : ''
-  return `◆ docs · ${JSON.stringify(group.column)}: ${plural(group.candidates.length, columnWord(group))} ${group.candidates.some(one => one.lens !== UNSURE) ? 'can' : 'may'} take this description · /propagate (${names.join(', ')}${more})`
+  return `◆ docs · ${JSON.stringify(group.column)}: ${plural(group.candidates.length, columnWord(group))} ${canTake([group])} take this description · /propagate (${names.join(', ')}${more})`
 }
 
 /** The groups a request is written for: one whose candidates are all unticked is left out of it, so Apply leaves its offer be. */
@@ -810,15 +833,20 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
  * again. It applies only to the coverage of the same project and a model the file documents; other columns,
  * and other models' coverage, stay as they were read.
  */
-function withWrittenDescriptions(view: DocsCoverageView, root: string, written: Map<string, string>, before: Map<string, string>): DocsCoverageView {
+function withWrittenDescriptions(view: DocsCoverageView, root: string, writtenAs: Map<string, string>, beforeAs: Map<string, string>): DocsCoverageView {
   if (!view.columns || view.root !== root) return view
-  const mentioned = [...written.keys(), ...before.keys()].filter(key => key.startsWith(`${view.model}.`))
+  // The manifest and the schema file may spell a name in another case.
+  const lower = (map: Map<string, string>) => new Map([...map].map(([key, text]) => [key.toLowerCase(), text]))
+  const written = lower(writtenAs)
+  const before = lower(beforeAs)
+  const prefix = `${view.model.toLowerCase()}.`
+  const mentioned = [...written.keys(), ...before.keys()].filter(key => key.startsWith(prefix))
   if (mentioned.length === 0) return view
-  const touched = new Set(mentioned.map(key => key.slice(view.model.length + 1)))
+  const touched = new Set(mentioned.map(key => key.slice(prefix.length)))
   const missing = new Set(view.missing)
   for (const column of view.columns) {
-    if (!touched.has(column)) continue
-    if ((written.get(`${view.model}.${column}`) ?? '').trim() !== '') missing.delete(column)
+    if (!touched.has(column.toLowerCase())) continue
+    if ((written.get(`${prefix}${column.toLowerCase()}`) ?? '').trim() !== '') missing.delete(column)
     else missing.add(column)
   }
   const nowMissing = view.columns.filter(column => missing.has(column))
@@ -919,6 +947,9 @@ async function coverageAfterCheck($: EngineInterface, asked: { file: string; mod
 
 async function showStatus($: EngineInterface) {
   const state = await read($, docsAtom)
+  // A copy the person chose belongs to the offer it was made for: once that offer is gone, a later offer for the same columns is an ordinary one.
+  const offered = new Set((state?.groups ?? []).flatMap(group => group.candidates.map(one => candidateKey(group, one))))
+  for (const key of [...chosen.keys()]) if (!offered.has(key)) chosen.delete(key)
   const pending = state?.groups.reduce((sum, group) => sum + group.candidates.length, 0) ?? 0
   statusShown = pending > 0
   await setStatusPart($, 'docs', pending ? `docs ${pending} to copy` : null)
@@ -1007,7 +1038,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       key: 'docs-header',
       title: 'Copy column descriptions',
       status: total
-        ? { text: only ? `${plural(total, 'downstream column')} can use ${only.model}.${only.column}'s description` : `${plural(total, 'downstream column')} can use the descriptions Claude wrote`, tone: 'neutral' }
+        ? { text: only ? `${plural(total, columnWord(only))} ${canTake(groups)} use ${only.model}.${only.column}'s description` : `${plural(total, allChosen(groups) ? 'column' : 'downstream column')} ${canTake(groups)} use the ${allChosen(groups) ? 'descriptions shown' : 'descriptions Claude wrote'}`, tone: 'neutral' }
         : undefined,
       actions: total
         ? [
@@ -1074,7 +1105,8 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
                       key={`docs-copy-${key}`}
                       variant="secondary"
                       label={chosen.get(key)!}
-                      onPress={() => update($, docsAtom, prev => ({ ...(prev ?? empty()), skipped: (prev?.groups ?? []).flatMap(g => g.candidates.map(c => candidateKey(g, c))).filter(k => k !== key) })).then(() => applyOffers($, drawn))}
+                      // Sends this copy alone: the group's other copies are unticked, and the other offers are not asked for.
+                      onPress={() => update($, docsAtom, prev => ({ ...(prev ?? empty()), skipped: [...new Set([...(prev?.skipped ?? []).filter(k => k !== key), ...group.candidates.map(c => candidateKey(group, c)).filter(k => k !== key)])] })).then(() => applyOffers($, new Set([offerKey(group)])))}
                     />
                   )
                 })}
@@ -1207,7 +1239,7 @@ function traceColumn(graph: SqlGraphView, id: string, column: string, depth = 0)
  */
 async function lineageParent($: EngineInterface, project: Project, node: RawNode, parents: RawNode[], column: string): Promise<{ parent: RawNode; column: string } | null> {
   if (!node.name || !node.original_file_path) return null
-  const local = await localGraph($, node.name, `${project.root}/${node.original_file_path}`).catch(() => null)
+  const local = await localGraph($, node.name, `${project.root}/${node.original_file_path}`, { compile: false }).catch(() => null)
   if (!local || !('graph' in local) || local.graph.incomplete) return null
   const traced = traceColumn(local.graph, 'final', column)
   if (!traced) return null
@@ -1215,7 +1247,8 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   const relations = new Map<RawNode, string[]>()
   for (const parent of parents) {
     const spelled = parent.relation_name ?? ''
-    if (!/^(?:(["`])?[A-Za-z0-9_$]+\1\.)+(["`])?[A-Za-z0-9_$]+\2$/.test(spelled)) return null
+    // A parent with no relation (an ephemeral model) is never what the SQL reads by name: the others are still compared.
+    if (!/^(?:(["`])?[A-Za-z0-9_$]+\1\.)+(["`])?[A-Za-z0-9_$]+\2$/.test(spelled)) continue
     relations.set(parent, spelled.replace(/["`]/g, '').split('.'))
   }
   const hit = parents.filter(one => JSON.stringify(relations.get(one)) === JSON.stringify(traced.parts))
@@ -1237,11 +1270,11 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
   }
   const traced = await lineageParent($, project, node, parents, column)
   const build = async (parent: RawNode, wanted: string): Promise<Upstream | null> => {
-    const patch = parent.patch_path ? `${project.root}/${parent.patch_path.replace(/^[^:]*:\/\//, '')}` : null
+    const patch = patchFileOf(project, parent)
     const text = patch ? await $.fs.read(patch).catch(() => null) : null
     let written = text != null ? describedColumns(String(text)).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
     let file = patch
-    if (!written) {
+    if (!written && inProject(project, parent)) {
       // A description added to a schema file after the last compile: the manifest does not know the file yet.
       const found = await schemaFileWith($, project, parent.name!, wanted)
       if (found) {
@@ -1272,6 +1305,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const [, model, column] = spelled as unknown as [string, string, string]
   // Taken before anything is awaited: a request that starts later is the newer one, however long this one's discovery takes.
   const mine = ++propagateSeq
+  const heldIn = conversation
   const starts: string[] = []
   for (const start of [await $.session.cwd().catch(() => null), await $.session.root().catch(() => null)]) if (start) starts.push(start)
   const roots: string[] = []
@@ -1301,7 +1335,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   if (!seen) return missing
   const { project, manifest } = seen
-  const current = () => mine === propagateSeq
+  const current = () => mine === propagateSeq && heldIn === conversation
   // An offer from before is withdrawn when this run finds nothing left to copy.
   const dropGroup = (m: string, c: string, manifestPath: string) =>
     update($, docsAtom, prev => {
@@ -1321,10 +1355,12 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       const key = groupKey(project.manifest, m, c)
       const groups = state.groups.filter(g => groupKey(g.manifest, g.model, g.column) !== key || !g.candidates.every(one => chosen.has(candidateKey(g, one))))
       return { ...state, groups, skipped: state.skipped.filter(k => groups.some(g => k.startsWith(groupPrefix(g)))) }
-    })
+    }).then(() => showStatus($))
   // Copies between a column and the column it comes from: each is chosen with its own button, never ticked on its own.
   const offerChain = async (pairs: { source: { model: string; column: string; raw: string; file: string }; target: { model: string; column: string; id?: string } }[]) => {
     const made: DocsGroup[] = []
+    // Recorded as chosen copies only once the offer is made, so a request that was replaced leaves nothing behind.
+    const labels = new Map<string, string>()
     for (const { source, target } of pairs) {
       const said = await resolveDescription($, project, manifest, source.raw)
       shownText.set(`${project.manifest}|${source.raw}`, clip(plainText(said.text, MAX_SHOWN) + docNote(said.docs), MAX_SHOWN))
@@ -1333,7 +1369,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       const group = made.find(g => g.model === source.model && g.column === source.column) ?? { model: source.model, column: source.column, description: source.raw, manifest: project.manifest, file: source.file, candidates: [] as DocsCandidate[] }
       if (!made.includes(group)) made.push(group)
       group.candidates.push(one)
-      chosen.set(candidateKey(group, one), `Copy ${source.model}.${source.column}'s description to ${target.model}.${target.column}`)
+      labels.set(candidateKey(group, one), `Copy ${source.model}.${source.column}'s description to ${target.model}.${target.column}`)
     }
     if (!current()) return
     await update($, docsAtom, prev => {
@@ -1342,19 +1378,20 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       const mine = new Set(made.map(g => groupKey(g.manifest, g.model, g.column)))
       const groups = [...state.groups.filter(g => !mine.has(groupKey(g.manifest, g.model, g.column))), ...made].slice(-MAX_GROUPS)
       const unticked = made.flatMap(g => g.candidates.map(one => candidateKey(g, one)))
+      for (const [key, label] of labels) chosen.set(key, label)
       return { ...state, groups, skipped: [...new Set([...state.skipped.filter(key => groups.some(g => key.startsWith(groupPrefix(g)))), ...unticked])] }
     })
     note = null
     await showStatus($)
   }
   const models = Object.values(manifest.nodes).filter(node => node.resource_type === 'model' && (!project.package || node.package_name === project.package))
-  const node = models.find(one => one.name === model) ?? models.find(one => sameName(one.name ?? '', model))
+  const node = newestOf(models.filter(one => one.name === model)) ?? newestOf(models.filter(one => sameName(one.name ?? '', model)))
   if (!node) {
     const near = closest(model, models.map(one => one.name ?? ''))
     return `No model ${model}${near ? `; did you mean ${near}.${column}?` : `: the project has ${models.length} models, e.g. ${models.slice(0, 4).map(one => one.name).join(', ')}.`}`
   }
   const ownName = node.name!
-  let patch = node.patch_path ? `${project.root}/${node.patch_path.replace(/^[^:]*:\/\//, '')}` : null
+  let patch = patchFileOf(project, node)
   let yamlText = patch ? await $.fs.read(patch).catch(() => null) : null
   let written = yamlText ? describedColumns(yamlText).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
   if (!written) {
@@ -1560,12 +1597,7 @@ export function register(on: On, context: FeatureContext) {
             <Button
               key="docs-dismiss"
               label="Dismiss"
-              onPress={() =>
-                later($, async () => {
-                  await update($, docsAtom, prev => ({ ...(prev ?? empty()), groups: [], skipped: [] }))
-                  await showStatus($)
-                })
-              }
+              onPress={() => dismissOffers($)}
             />
           </Box>
         ) : null}
@@ -1590,7 +1622,7 @@ export async function sessionStart($: EngineInterface, e: Args<'session.start'>)
   await update($, docsAtom, () => null)
   if (statusShown) await setStatusPart($, 'docs', null)
   statusShown = false
-  await $.command.register({ name: COMMAND, description: 'Copy a column description Claude wrote to the downstream columns that carry the same value' })
+  await $.command.register({ name: COMMAND, description: 'Copy a column description to the columns that carry the same value, or between a column and the one it comes from', argumentHint: '<model.column>' })
 }
 
 /** Also called for a subagent's turns, which carry `e.agentId`. */
@@ -1601,6 +1633,9 @@ export async function turnComplete($: EngineInterface, e: Args<'turn.complete'>,
 
 export async function sessionEnd($: EngineInterface, e: Args<'session.end'>) {
   copiedThisSession = 0
+  note = null
+  shownText.clear()
+  chosen.clear()
   conversation++
   latestEdit.clear()
   // A coverage read still running belongs to the conversation that ended (a /clear has no session start).
@@ -1621,7 +1656,7 @@ export async function bandLine($: EngineInterface, ui: BandUi): Promise<RenderEl
         <Text>
           <Text color="warning">◆ </Text>
           <Text>
-            {group.model}.{group.column}'s description can go to {plural(group.candidates.length, 'downstream column')}
+            {group.model}.{group.column}'s description {canTake([group])} go to {plural(group.candidates.length, columnWord(group))}
           </Text>
         </Text>
         <Box>
@@ -1636,11 +1671,11 @@ export async function bandLine($: EngineInterface, ui: BandUi): Promise<RenderEl
       <Text>
         <Text color="warning">✎ </Text>
         <Text bold>{group.column}</Text>
-        <Text>: {plural(group.candidates.length, columnWord(group))} {group.candidates.some(one => one.lens !== UNSURE) ? 'can' : 'may'} take this description · /propagate</Text>
+        <Text>: {plural(group.candidates.length, columnWord(group))} {canTake([group])} take this description · /propagate</Text>
       </Text>
       <Box>
         <Button key="docs-open" label="Propagate" onPress={() => later($, () => openPane($))} />
-        <Button key="docs-dismiss-band" label="Dismiss" onPress={() => later($, async () => { await update($, docsAtom, prev => ({ ...(prev ?? empty()), groups: [], skipped: [] })); await showStatus($) })} />
+        <Button key="docs-dismiss-band" label="Dismiss" onPress={() => dismissOffers($)} />
       </Box>
     </Box>
   )

@@ -24,7 +24,6 @@ import { forgetTerminal, noteTerminal, paneTerminalColumns, paneRequest, type Pa
 import { columnOf, drawingSize, drawLayered, drawStack, endsView, foldersView, graphView, sliceRows, type Layered, type ViewKind } from './lineage-layout'
 import {
   FOLLOWABLE,
-  isTest,
   nextWalk,
   walkTargets,
   type Walk,
@@ -2434,7 +2433,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           {foldable('up') && <Button key="lineage-fold-up" plain hotkey="[" label={expanded.up ? 'fold upstream' : 'all upstream'} onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
           {foldable('down') && <Button key="lineage-fold-down" plain hotkey="]" label={expanded.down ? 'fold downstream' : 'all downstream'} onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
           {(columnNames.length > 1 || (columnNames.length === 1 && column !== columnNames[0])) && <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />}
-          {(
+          {width >= MIN_GRAPH_COLUMNS && (
             <Button
               key="lineage-view"
               plain

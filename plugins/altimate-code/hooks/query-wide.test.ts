@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
+import { cellWidth } from './sql-graph-view'
 import { cellFit, cells, clampOffset, columnsLabel, drawRow, lastOffset, recordLines, scrollsByColumn, visibleColumns, wideWidths } from './query-wide'
 
 const wide = (n: number, value = 'v') => ({
@@ -103,4 +104,14 @@ test('in a pane that holds under two columns at 24, the pinned column and one sc
 
 test('a flag is two cells', () => {
   expect(cells('🇺🇸')).toBe(2)
+})
+
+test('a symbol drawn two cells wide is two cells, and the table and the SQL pane count every text the same', () => {
+  expect(cells('⌚')).toBe(2)
+  expect(cells('a\u1ab0')).toBe(1)
+  expect(cells('a\u20d0')).toBe(1)
+  expect(cells('🏽')).toBe(2)
+  expect(cells('\u{1f004}')).toBe(2)
+  expect(cells(cellFit('⌚'.repeat(24), 24))).toBeLessThanOrEqual(24)
+  for (const text of ['⌚⌛ok', 'e\u0301x', 'a\u1dc0', '漢字', '❤️', '👩‍💻', '🇫🇷', '👍🏽', '\u{1f004}', 'plain']) expect(cells(text)).toBe(cellWidth(text))
 })

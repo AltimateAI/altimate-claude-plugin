@@ -33,6 +33,7 @@ import {
   savedRows,
   saysFailed,
   targetPath,
+  showArgument,
   showPreview,
   textTable,
   versionInfo,
@@ -557,6 +558,12 @@ kitTest('dbt show JSON logs give the rows in dbt\'s column order; the text table
   expect(showPreview('no preview here')).toBeNull()
   const text = '\u001b[0m06:36:55  Previewing node \'customers\':\n| customer_id | first_name | ... |\n| ----------- | ---------- | --- |\n|           1 | Michael    | ... |\n'
   expect(textTable(text)).toEqual({ columns: ['customer_id', 'first_name'], rows: [[1, 'Michael']] })
+})
+
+kitTest('/dbt-show takes a selector with commas (dbt\'s intersection) as a model, not as prose', () => {
+  expect(showArgument('orders,customers')).toBe('model')
+  expect(showArgument('tag:daily,+orders')).toBe('model')
+  expect(showArgument('customers opens a 50-row table pane')).toBe('neither')
 })
 
 kitTest('a failed dbt command is read from run_results.json by node name, and from its text when there is none', () => {
@@ -1840,6 +1847,15 @@ test('/dbt-show with defer on runs dbt show --defer --state <dir> and names the 
   await ui.unmount()
 })
 
+test('on Desktop the results pane says the query ran with defer, and the same line is kept for a saved result', async ($, on) => {
+  const { clock } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /Ran with defer to prod/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('/dbt-show with a session target runs dbt show --target <name>', async ($, on) => {
   const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
   await $.command.run({ command: 'target', args: 'prod' })
@@ -2026,6 +2042,38 @@ test('a passing run of some of the failed models takes them off the band; the ba
   // Only the failed test the run's artifact names is left: a model run does not prove a test passes.
   expect(await band.find({ type: 'Text', text: /customers/ })).toBeUndefined()
   expect(await band.find({ type: 'Text', text: /not_null_orders_amount/ })).toBeDefined()
+  await band.unmount()
+})
+
+test('a passing build of a model takes its failed tests off the band too; a test run of another model does not', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  const failed = ['orders', 'customers'].map(name => `06:45:43  Runtime Error in model ${name} (models/${name}.sql)\n  Catalog Error: Table with name stg_${name} does not exist!`).join('\n')
+  setBash({ stdout: `${failed}\n06:45:43  Done. PASS=1 WARN=0 ERROR=2 SKIP=0 NO-OP=0 TOTAL=3`, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /not_null_orders_amount/ })).toBeDefined()
+  setBash({ stdout: `${HEADER}\nDone. PASS=1 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=1` })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s customers' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /not_null_orders_amount/ })).toBeDefined()
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /not_null_orders_amount/ })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a passing run of one version of a model leaves the failure of the model it does not name', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  const failed = ['orders', 'customers'].map(name => `06:45:43  Runtime Error in model ${name} (models/${name}.sql)\n  Catalog Error: Table with name stg_${name} does not exist!`).join('\n')
+  setBash({ stdout: `${failed}\n06:45:43  Done. PASS=1 WARN=0 ERROR=2 SKIP=0 NO-OP=0 TOTAL=3`, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  setBash({ stdout: `${HEADER}\nDone. PASS=1 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=1` })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -s orders.v1' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /orders, customers/ })).toBeDefined()
   await band.unmount()
 })
 
@@ -5771,6 +5819,16 @@ test('a wide result on Desktop pins the first column in its own table and a clic
   await ui.press({ key: 'results-record-back' })
   await clock.settle()
   expect(await ui.find({ key: 'results-pinned' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a wide result on Desktop sizes each column to its content, not to the cap', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog(wideRows(50), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50 widths" --limit 10 --log-format json` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(((await ui.find({ key: 'results-table-h-0' })) as any).props.width).toBeLessThan(24)
   await ui.unmount()
 })
 

@@ -1285,3 +1285,12 @@ test('a passing run after a warning run with the same counts stays its own row, 
   expect(labels.every(label => /^[✓!✗–] dbt build/.test(label))).toBe(true)
   await app.unmount()
 })
+
+test('terminal: every retained run is a row that opens, however many there are', async ($, on) => {
+  let n = 0
+  await start($, on, () => view(`inv-many${n}`))
+  for (n = 1; n <= 10; n++) await $.tool.call({ tool: 'Bash', command: `dbt build -s model_${n}` })
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await term.findAll({ type: 'Button' })).filter((one: any) => /dbt build/.test(String(one.props.label)))).toHaveLength(10)
+  await term.unmount()
+})

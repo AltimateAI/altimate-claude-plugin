@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { compareVersions, creditsRefusal, isPreviewBuild, openPage, parseVersion, runTool, within } from './altimate-cli'
+import { compareVersions, creditsRefusal, isPreviewBuild, parseVersion, runTool, within } from './altimate-cli'
 
 /** A stand-in for `$` whose CLI answers every call and whose MCP connection attempts go through `connect`. */
 function standIn(connect: () => unknown, now = 0) {
@@ -124,19 +124,9 @@ test('creditsRefusal reads a 402 or a subscription-limit detail from any of the 
   expect(said).toEqual({ message: "Your Altimate workspace has no credits left, so the column reach can't be traced.", url: null })
   expect(JSON.stringify(said)).not.toMatch(/API POST|402|sql_lineage/)
   const detail = 'Your current subscription limit of 0 is reached. Your subscription of 0 will renew automatically on 12 Dec. 2026. See [SaaS UI](https://acme.app.myaltimate.com/settings/credits).'
-  expect(await creditsRefusal(none, [detail], 'x')).toEqual({ message: 'Your Altimate workspace has no credits left, so x. Credits renew 12 Dec. 2026.', url: 'https://acme.app.myaltimate.com/settings/credits' })
+  expect(await creditsRefusal(none, [detail], 'x')).toEqual({ message: 'Your Altimate workspace has no credits left, so x. Credits renew 12 Dec. 2026. Add credits at https://acme.app.myaltimate.com/settings/credits.', url: 'https://acme.app.myaltimate.com/settings/credits' })
   for (const form of ['HTTP 402 Payment Required', '402 Client Error: Payment Required', 'request failed with status code 402', 'HTTP/1.1 402 Payment Required']) expect(await creditsRefusal(none, [form], 'x')).not.toBeNull()
   expect(await creditsRefusal(none, ['API POST /dbt/v3/sql_lineage failed with status 500', 4, null], 'x')).toBeNull()
-})
-
-test('openPage starts the platform\'s opener: open, xdg-open, cmd start on Windows and WSL', async () => {
-  const ran: string[][] = []
-  for (const platform of ['macos', 'linux', 'windows', 'wsl']) {
-    const $: any = { session: { info: async () => ({ platform }) }, process: { run: async (argv: string[]) => (ran.push(argv), { exitCode: 0 }) } }
-    expect(await openPage($, 'https://a.example/settings/credits')).toBe(true)
-  }
-  expect(ran.map(argv => argv[0])).toEqual(['open', 'xdg-open', 'cmd', 'cmd.exe'])
-  expect(ran.every(argv => argv.at(-1) === 'https://a.example/settings/credits')).toBe(true)
 })
 
 test('the credits page comes from the CLI config\'s instance, found through HOME or USERPROFILE; an ${env:NAME} reference or an odd value gives no page', async () => {
@@ -146,6 +136,7 @@ test('the credits page comes from the CLI config\'s instance, found through HOME
   const refused = 'failed with status 402'
   expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, 'acme'), [refused], 'x'))?.url).toBe(page('acme'))
   expect((await creditsRefusal(standIn({ USERPROFILE: 'C:\\Users\\me' }, 'acme'), [refused], 'x'))?.url).toBe(page('acme'))
+  expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, 'acme'), [refused], 'x'))?.message).toBe(`Your Altimate workspace has no credits left, so x. Add credits at ${page('acme')}.`)
   expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, '${env:WORKSPACE}'), [refused], 'x'))?.url).toBeNull()
   expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, 'evil.com/x'), [refused], 'x'))?.url).toBeNull()
 })

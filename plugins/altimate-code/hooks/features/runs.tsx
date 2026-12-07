@@ -33,7 +33,6 @@ export const MAX_MESSAGE = 300
 /** The store's 4 MiB is shared by every feature of the plugin: the runs stay under a quarter of it, in bytes. */
 export const MAX_STORE_BYTES = 1_000_000
 /** Rows the pane draws for one run. */
-const SHOWN_RUNS = 8
 const SHOWN_ROWS = 40
 /** Models named in the line Claude gets, each at most this long. */
 const NAMED = 5
@@ -723,7 +722,7 @@ export function register(on: On, context: FeatureContext) {
     const state = await read($, runsAtom)
     const runs = state?.runs ?? []
     const open = state?.open ? runs.find(run => run.id === state.open) : undefined
-    const show = (open: string | null) => update($, runsAtom, prev => (prev ? { ...prev, open, passedOpen: false, selected: 0, note: null } : prev))
+    const show = (open: string | null) => update($, runsAtom, prev => (prev ? { ...prev, open, selected: 0, note: null } : prev))
     const select = (index: number) => update($, runsAtom, prev => (prev ? { ...prev, selected: index, note: null } : prev))
     const fill = (text: string) => $.prompt.fill({ text, mode: 'replace' })
 
@@ -731,9 +730,7 @@ export function register(on: On, context: FeatureContext) {
       const now = await $.clock.now()
       const target = open ?? runs[0]
       const failedRows = target ? target.rows.filter(row => isFailure(row.status)) : []
-      const passedRows = target ? target.rows.filter(row => PASSED.has(row.status)) : []
       const latest = !!target && runs.find(one => one.project === target.project)?.id === target.id
-      const skippedRows = target ? target.rows.filter(row => SKIPPED.has(row.status)) : []
       const outcome = (run: RunRecord) => `${run.passed - warnedOf(run)} passed${run.failed > 0 ? `, ${run.failed} failed` : ''}${warnedOf(run) > 0 ? `, ${warnedOf(run)} warn` : ''}${run.skipped > 0 ? `, ${run.skipped} skipped` : ''}`
       const tone = (run: RunRecord) => (run.failed > 0 ? ('error' as const) : warnedOf(run) > 0 ? ('warning' as const) : ('success' as const))
       const actions = target
@@ -860,13 +857,12 @@ export function register(on: On, context: FeatureContext) {
               ) : null}
               <Text dimColor>Press a row to open it</Text>
               {(() => {
-                // Plain rows with their columns lined up, the failed ones marked; a press opens the row. The newest few: older ones are a count.
-                const shown = groups.slice(0, SHOWN_RUNS)
+                // Plain rows with their columns lined up, the failed ones marked; a press opens the row.
+                const shown = groups
                 const cells = shown.map(({ run, count }) => [`${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} ${middleCut(shortCommand(run.commandLine), 44)}`, whenText(Date.parse(run.completedAt), now), `${run.failed > 0 ? `${run.failed} of ${run.total} failed` : warnedOf(run) > 0 ? `${warnedOf(run)} of ${run.total} warn` : `${run.passed} of ${run.total} passed`}${count > 1 ? ` ×${count}` : ''}`])
                 const widths = [0, 1].map(i => Math.max(...cells.map(row => row[i]!.length)))
                 return [
                   ...shown.map(({ run }, i) => <Button key={`run-${run.id}`} plain label={`${cells[i]![0]!.padEnd(widths[0]!)}  ${cells[i]![1]!.padEnd(widths[1]!)}  ${cells[i]![2]}`} onPress={() => show(run.id)} />),
-                  groups.length > shown.length ? <Text key="runs-older" dimColor>{`+ ${groups.slice(shown.length).reduce((sum, one) => sum + one.count, 0)} older runs`}</Text> : null,
                 ]
               })()}
             </Box>

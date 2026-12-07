@@ -1087,7 +1087,7 @@ export function showArgument(args: string): 'sql' | 'model' | 'neither' {
   const text = showBody(args)
   if (/^(?:select|with|from)(?:\s|\(|--|\/\*)/i.test(text)) return 'sql'
   if (text.startsWith('(')) return 'sql'
-  return /^[\w.+@:*\/-]+$/.test(text) ? 'model' : 'neither'
+  return /^[\w.+@:*,\/-]+$/.test(text) ? 'model' : 'neither'
 }
 
 /** /dbt-show's argument without the comments and blanks in front of it. */

@@ -1,0 +1,116 @@
+import { expect, test } from 'claude-code/testing'
+
+import { localGraph } from './sql-graph-source'
+
+type Entry = { content: string; mtimeMs: number; size?: number }
+
+const model = (name: string, extra: Record<string, unknown> = {}) => ({ unique_id: `model.shop.${name}`, name, resource_type: 'model', package_name: 'shop', original_file_path: `models/${name}.sql`, relation_name: `"db"."main"."${name}"`, ...extra })
+
+/**
+ * An engine over a project at /p whose files are `files`. `listed` is every folder read, and `compiles` counts the times
+ * the graph reached past the files for dbt: that needs the engine's state and process, which this engine refuses.
+ */
+function project(files: Record<string, Entry>) {
+  const listed: string[] = []
+  const compiles = { count: 0 }
+  const dirs = new Set(Object.keys(files).flatMap(path => path.split('/').slice(1, -1).map((_, i, all) => `/${all.slice(0, i + 1).join('/')}`)))
+  const fs = {
+    exists: async (path: string) => path in files || dirs.has(path),
+    stat: async (path: string) => {
+      const entry = files[path]
+      if (!entry) throw new Error('ENOENT')
+      return { kind: 'file', size: entry.size ?? entry.content.length, mtimeMs: entry.mtimeMs }
+    },
+    read: async (path: string) => {
+      const entry = files[path]
+      if (!entry) throw new Error('ENOENT')
+      if ((entry.size ?? 0) > 4 * 1024 * 1024) throw new Error('file is larger than 4 MiB')
+      return entry.content
+    },
+    list: async (path: string) => {
+      listed.push(path)
+      return Object.keys(files).filter(one => one.startsWith(`${path}/`) && !one.slice(path.length + 1).includes('/')).map(one => ({ name: one.slice(path.length + 1), kind: 'file' }))
+    },
+  }
+  const session = { root: async () => '/p', cwd: async () => '/p' }
+  const $ = new Proxy({ fs, session }, {
+    get(target, name) {
+      if (name in target) return (target as any)[name]
+      compiles.count++
+      throw new Error('no engine here')
+    },
+  }) as any
+  return { $, listed, compiles }
+}
+
+const YML = { content: "name: 'shop'\n", mtimeMs: 100 }
+// The parsed manifest is kept by its path and time, so each test's manifest is a little newer than the last.
+let written = 1500
+const manifest = (nodes: Record<string, unknown>, extra: Partial<Entry> = {}): Entry => ({ content: JSON.stringify({ nodes, sources: {} }), mtimeMs: ++written, ...extra })
+
+test('a manifest over the 4 MiB the engine can read is said so, and costs no dbt compile', async () => {
+  const { $, compiles } = project({
+    '/p/dbt_project.yml': YML,
+    '/p/target/manifest.json': manifest({ 'model.shop.orders': model('orders') }, { size: 5 * 1024 * 1024 }),
+    '/p/models/orders.sql': { content: 'select 1', mtimeMs: 1000 },
+  })
+  const result = await localGraph($, 'orders', null)
+  expect(result).toEqual({ message: expect.stringContaining('4 MiB') })
+  expect(compiles.count).toBe(0)
+})
+
+const CHILD_SQL = 'with e as (select * from "db"."main"."eph") select * from e'
+const files = (ephemeral: number): Record<string, Entry> => ({
+  '/p/dbt_project.yml': YML,
+  '/p/target/manifest.json': manifest({
+    'model.shop.child': model('child', { depends_on: { nodes: ['model.shop.eph'] } }),
+    'model.shop.eph': model('eph', { config: { materialized: 'ephemeral' }, depends_on: { nodes: [] } }),
+  }),
+  '/p/target/compiled/shop/models/child.sql': { content: CHILD_SQL, mtimeMs: 2000 },
+  '/p/models/child.sql': { content: 'select * from {{ ref("eph") }}', mtimeMs: 1000 },
+  '/p/models/eph.sql': { content: 'select 1 as id', mtimeMs: ephemeral },
+})
+
+test('an ephemeral model edited after the compile makes the compiled SQL of the model that reads it stale', async () => {
+  const { $, compiles } = project(files(3000))
+  const result = await localGraph($, 'child', null)
+  expect('message' in result).toBe(true)
+  expect(compiles.count).toBeGreaterThan(0)
+})
+
+test('an ephemeral model older than the compile leaves the compiled SQL in use, with no compile', async () => {
+  const { $, compiles } = project(files(1000))
+  const result = await localGraph($, 'child', null)
+  expect('graph' in result).toBe(true)
+  expect(compiles.count).toBe(0)
+})
+
+test('the macro folder is walked once for a graph, however many tables the model reads', async () => {
+  const tables = ['t1', 't2', 't3']
+  const nodes = { 'model.shop.m': model('m'), ...Object.fromEntries(tables.map(name => [`model.shop.${name}`, model(name)])) }
+  const entries: Record<string, Entry> = {
+    '/p/dbt_project.yml': YML,
+    '/p/target/manifest.json': manifest(nodes),
+    '/p/target/compiled/shop/models/m.sql': { content: `with a as (select * from "db"."main"."t1"), b as (select * from "db"."main"."t2"), c as (select * from "db"."main"."t3") select * from a`, mtimeMs: 2000 },
+    '/p/models/m.sql': { content: 'select 1', mtimeMs: 1000 },
+    '/p/macros/helper.sql': { content: '{% macro x() %}{% endmacro %}', mtimeMs: 1200 },
+  }
+  for (const name of tables) {
+    entries[`/p/target/compiled/shop/models/${name}.sql`] = { content: 'select id from "db"."main"."seed"', mtimeMs: 2000 }
+    entries[`/p/models/${name}.sql`] = { content: 'select 1', mtimeMs: 1000 }
+  }
+  const { $, listed } = project(entries)
+  const result = await localGraph($, 'm', null)
+  expect(result).toEqual({ graph: expect.anything(), root: '/p' })
+  expect(listed.filter(path => path === '/p/macros')).toEqual(['/p/macros'])
+})
+
+test('with compile off a stale model is said so and dbt is never run; by default it is run', async () => {
+  const off = project(files(3000))
+  const result = await localGraph(off.$, 'child', null, { compile: false })
+  expect(result).toEqual({ message: expect.stringContaining('run dbt compile') })
+  expect(off.compiles.count).toBe(0)
+  const on = project(files(3000))
+  await localGraph(on.$, 'child', null)
+  expect(on.compiles.count).toBeGreaterThan(0)
+})

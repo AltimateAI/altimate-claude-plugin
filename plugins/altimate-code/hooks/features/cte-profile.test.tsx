@@ -84,6 +84,8 @@ type Setup = {
   root?: string
   /** The session folder, /proj unless said. */
   cwd?: string
+  /** Counts the folder listings under way at once: every listing waits a moment, so those started together overlap. */
+  lag?: { inflight: number; most: number }
 }
 
 async function start($: any, on: any, setup: Setup = {}) {
@@ -115,7 +117,13 @@ async function start($: any, on: any, setup: Setup = {}) {
       if (!(e.path in files)) throw new Error('ENOENT')
       return { value: { kind: 'file', size: files[e.path]!.length, mtimeMs: 1, isLink: false } }
     })
-    on('fs.list', (_: unknown, e: { path: string }) => {
+    on('fs.list', async (_: unknown, e: { path: string }) => {
+      if (setup.lag) {
+        setup.lag.most = Math.max(setup.lag.most, ++setup.lag.inflight)
+        await Promise.resolve()
+        await Promise.resolve()
+        setup.lag.inflight--
+      }
       if (setup.unreadable && e.path.startsWith(setup.unreadable)) throw new Error('EACCES')
       if (!Object.keys(files).some(one => one.startsWith(`${e.path}/`))) throw new Error('ENOENT')
       return { value: dirs(e.path).map(name => ({ name, kind: `${e.path}/${name}` in files ? 'file' : 'dir' })) }
@@ -543,7 +551,7 @@ test('on an app /profile-ctes posts no transcript line and the finish toast name
 
 test('terminal: the selection follows the focus ring; enter shows the CTE\'s own lines with real numbers; copy and ask act on it', async ($, on) => {
   const sql = ['with', '  orders as (', '    select 1', '  ),', '  payments as (', '    select amount', '    from raw_payments', '  ),', '  final as (', '    select * from payments', '  )', 'select * from final'].join('\n')
-  const { clock, run, copied, prompts } = await start($, on, { times: { orders: 100, payments: 350, final: 380 }, sql })
+  const { clock, run, copied, prompts } = await start($, on, { times: { orders: 100, payments: 350, final: 380 }, files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': sql } })
   await run('/proj/models/customers.sql')
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -899,4 +907,33 @@ test('a relative path that no folder holds is no file', async ($, on) => {
 
 test('model folders that all leave the project leave the search open, so a sibling project\'s file is not taken', async ($, on) => {
   await noFile($, on, { cwd: '/mono', files: { '/mono/a/dbt_project.yml': 'name: shop\nmodel-paths: ["../shared"]\n', '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS } })
+})
+
+test('the lines of a CTE read from the model file are drawn without control characters', async ($, on) => {
+  const esc = String.fromCharCode(27)
+  const sql = CUSTOMERS.replace('from raw_payments', `from raw_payments -- ${esc}[31mred${esc}]0;x\u0007 end`)
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': sql } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe('payments as (\n  select amount\n  from raw_payments --  red  end\n)')
+  await ui.unmount()
+})
+
+test('the folders of one level of the model search are listed together, not one after another', async ($, on) => {
+  const lag = { inflight: 0, most: 0 }
+  const folders = Array.from({ length: 12 }, (_, i) => `/proj/models/f${i}/x.sql`)
+  const { clock, run } = await start($, on, { lag, files: { '/proj/dbt_project.yml': PROJECT_YML, ...Object.fromEntries(folders.map(path => [path, 'select 1'])), '/proj/models/f7/customers.sql': CUSTOMERS } })
+  await run('customers')
+  await clock.settle()
+  expect(lag.most).toBeGreaterThan(1)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a path typed with a model name that is not on disk is no file, so the hint is shown', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/staging/customers.sql': CUSTOMERS } }, '/proj/models/customers.sql')
 })

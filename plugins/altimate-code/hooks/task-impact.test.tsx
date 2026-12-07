@@ -767,7 +767,7 @@ test('a renamed column is never shown as reaching 0 columns in 0 models: the old
   const line = logs.find(one => one.startsWith('◆ Lineage after this task'))!
   expect(line).not.toMatch(/reaches 0 columns in 0 models/)
   expect(line).toContain('amount  reaches 2 columns in 2 models')
-  expect(line).toContain('total  new column · not used downstream yet')
+  expect(line).toContain('total  new column · its reach was not checked')
 })
 
 test('a column the queried manifest does not know is not shown as 0, even when the engine answers with an empty reach for it', async ($, on) => {

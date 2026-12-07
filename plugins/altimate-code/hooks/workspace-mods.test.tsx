@@ -151,10 +151,11 @@ kitTest('an app that attaches to a non-interactive session scans for integration
   expect(calls.map(args => args.slice(0, 2).join(' '))).toContain('integrations detect')
 })
 
-kitTest('the switch is off unless the setting is exactly true', () => {
+kitTest('the switch is off unless the setting is true, as a boolean or as the string the host may pass', () => {
   expect(workspaceModsShown(undefined)).toBe(false)
   expect(workspaceModsShown({})).toBe(false)
-  expect(workspaceModsShown({ workspaceMods: 'true' })).toBe(false)
+  expect(workspaceModsShown({ workspaceMods: 'false' })).toBe(false)
   expect(workspaceModsShown({ workspaceMods: false })).toBe(false)
+  expect(workspaceModsShown({ workspaceMods: 'true' })).toBe(true)
   expect(workspaceModsShown({ workspaceMods: true })).toBe(true)
 })

@@ -323,8 +323,8 @@ const unseenOf = (answer: ColumnAnswer) => (Array.isArray(answer.may_carry) ? an
 /** The may-carry reasons for a model whose SQL was not read in full: its reach from the column is not known. */
 const PARTLY_READ = new Set(['unresolved', 'read_in_part', 'read_columns_unknown', 'unclear_sql', 'capped'])
 
-/** The band's words for a column the SQL from before the task did not name and its manifest lacks: likely added in the task. */
-const ADDED_NOTE = 'new column · not used downstream yet'
+/** The band's words for a column the SQL from before the task did not name and its manifest lacks: new in the task, so what reads it was not checked. */
+const ADDED_NOTE = 'new column · its reach was not checked'
 
 /** The output columns of a model's SQL, when they can be counted from its one select; null with a CTE or subquery, whose inner selects would be counted too. */
 export function outputColumnCount(sql: string): number | null {
@@ -403,11 +403,10 @@ export function summaryLines(view: TaskSummaryView): string[] {
   }
   for (const model of fresh) lines.push(`◆ New model ${model.name}${model.columnCount ? ` · ${plural(model.columnCount, 'column')}` : ''} · nothing downstream yet`)
   // The tick only when nothing was left out: a changed column past the three traced may reach models the traced ones do not.
-  const said = false
   if (view.unresolved > 0 || view.truncated || (view.unseen ?? 0) > 0) {
     const why = [
-      view.unresolved && !said ? `${plural(view.unresolved, 'model')} not read` : '',
-      view.unseen && !said ? `${plural(view.unseen, 'model')} may read it without naming it` : '',
+      view.unresolved ? `${plural(view.unresolved, 'model')} not read` : '',
+      view.unseen ? `${plural(view.unseen, 'model')} may read it without naming it` : '',
       view.truncated ? 'the trace hit its limit' : '',
     ].filter(Boolean).join('; ')
     if (why) lines.push(`⚠ Partly traced: ${why}`)

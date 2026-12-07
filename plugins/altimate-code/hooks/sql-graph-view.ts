@@ -3,6 +3,26 @@
 // CTE's lines in the model's own file, and where each column comes from. Pure functions: the panes only lay
 // them out.
 import type { SqlGraphView } from '../types'
+import { clusterCells, clusters } from './query-wide'
+
+// The most of a node's SQL the panes draw; a larger statement is cut, and says so.
+const SQL_LIMIT = 20_000
+
+/** Text from the repo or the CLI drawn as one line of plain characters: escape sequences and control characters out. */
+export function plain(text: string): string {
+  return text
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, ' ')
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+}
+
+/** The first SQL_LIMIT characters of `sql`, line by line as plain text. */
+export const plainLines = (sql: string) => sql.slice(0, SQL_LIMIT).split('\n').map(plain).join('\n')
+/** `kept` (the shown part of `sql`) with a last line that says how much was left out, when any was. */
+export const cutNote = (sql: string, kept: string) => (sql.length > SQL_LIMIT ? `${kept}\n… ${sql.length - SQL_LIMIT} more characters not shown` : kept)
+
+/** The lines of a CTE as the model file has them: control characters out and cut at the limit, but no line dropped, so the file's own line numbers still hold. */
+export const sourceText = (sql: string) => cutNote(sql, plainLines(sql))
 
 type Node = SqlGraphView['nodes'][number]
 
@@ -27,8 +47,8 @@ export function fitMiddle(text: string, max: number, pad = false): string {
   const chars = graphemes(one)
   const end: string[] = []
   let used = 0
-  for (let i = chars.length - 1; i >= 0 && used + cells(chars[i]!) <= tail; i--) {
-    used += cells(chars[i]!)
+  for (let i = chars.length - 1; i >= 0 && used + clusterCells(chars[i]!) <= tail; i--) {
+    used += clusterCells(chars[i]!)
     end.unshift(chars[i]!)
   }
   const cut = `${headCells(chars, max - 1 - used)}…${end.join('')}`
@@ -40,8 +60,8 @@ function headCells(chars: readonly string[], room: number): string {
   let used = 0
   let out = ''
   for (const ch of chars) {
-    if (used + cells(ch) > room) break
-    used += cells(ch)
+    if (used + clusterCells(ch) > room) break
+    used += clusterCells(ch)
     out += ch
   }
   return out
@@ -287,20 +307,8 @@ export function shortPath(file: string): string {
 
 export type SqlRow = { no: string; text: string }
 
-/** Terminal cells one character takes: two for wide and fullwidth forms, none for combining marks. */
-function cells(ch: string): number {
-  // A joined emoji sequence or a symbol with the emoji selector is drawn as one two-cell glyph.
-  if (ch.includes('\u200d') || ch.includes('\ufe0f')) return 2
-  const c = ch.codePointAt(0)!
-  if ((c >= 0x1f1e6 && c <= 0x1f1ff) || /[\u{1f3fb}-\u{1f3ff}]/u.test(ch)) return 2
-  if (c === 0 || (c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff) || c === 0x200d || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfe20 && c <= 0xfe2f)) return 0
-  if (c === 0x1f004 || c === 0x1f0cf || c === 0x1f18e || (c >= 0x1f191 && c <= 0x1f19a) || (c >= 0x1f200 && c <= 0x1f251)) return 2
-  if ((c >= 0x1100 && c <= 0x115f) || c === 0x231a || c === 0x231b || (c >= 0x23e9 && c <= 0x23ec) || c === 0x23f0 || c === 0x23f3 || c === 0x25fd || c === 0x25fe || c === 0x2614 || c === 0x2615 || (c >= 0x2648 && c <= 0x2653) || c === 0x267f || c === 0x2693 || c === 0x26a1 || c === 0x26aa || c === 0x26ab || c === 0x26bd || c === 0x26be || c === 0x26c4 || c === 0x26c5 || c === 0x26ce || c === 0x26d4 || c === 0x26ea || c === 0x26f2 || c === 0x26f3 || c === 0x26f5 || c === 0x26fa || c === 0x26fd || c === 0x2705 || c === 0x270a || c === 0x270b || c === 0x2728 || c === 0x274c || c === 0x274e || (c >= 0x2753 && c <= 0x2755) || c === 0x2757 || (c >= 0x2795 && c <= 0x2797) || c === 0x27b0 || c === 0x27bf || c === 0x2b1b || c === 0x2b1c || c === 0x2b50 || c === 0x2b55 || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd)) return 2
-  return 1
-}
-const widthOf = (chars: readonly string[]) => chars.reduce((n, ch) => n + cells(ch), 0)
-const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-const graphemes = (text: string): string[] => Array.from(segmenter.segment(text), part => part.segment)
+const widthOf = (chars: readonly string[]) => chars.reduce((n, ch) => n + clusterCells(ch), 0)
+const graphemes = clusters
 
 const isQuote = (ch: string) => ch === "'" || ch === '"' || ch === '`'
 
@@ -397,7 +405,7 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
       let end = 0
       let used = 0
       while (end < rest.length) {
-        const w = cells(rest[end])
+        const w = clusterCells(rest[end])
         if (used + w > width) break
         used += w
         end++

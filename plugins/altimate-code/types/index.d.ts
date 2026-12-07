@@ -425,8 +425,6 @@ export interface RunsState {
   runs: RunRecord[]
   /** The run the pane shows in full; null for the list. */
   open: string | null
-  /** Whether the open run's passed nodes are listed (an app's detail shows only their count until asked). */
-  passedOpen?: boolean
   /** The open run's selected result row, as an index into its rows with failures first; the first when absent. */
   selected?: number
   /** What the last press did (a copy), shown under the open run; absent for none. */
@@ -446,8 +444,6 @@ export interface DeferState {
   mode: 'local' | 'remote' | 'none'
   /** The directory passed as `--state`; null when there is none to use. */
   stateDir: string | null
-  /** The environment the state was built from ("prod"), as its manifest says; null when it does not, and the folder's name stands in. */
-  stateEnv?: string | null
   /** Why defer is configured but cannot be applied. */
   reason: string | null
   /** /defer on or off for this session; null follows the project's setting. */
@@ -477,7 +473,7 @@ export interface ToModelState {
   dialect: string | null
   /** The folder the project keeps its models in, relative to the session's root, or whole when the project lies outside it; unset when neither the SQL's folder nor the session's root is in a dbt project. */
   modelsDir?: string
-  /** One row per table, unmatched and partial first. */
+  /** One row per table; the rows that need a decision (no match, equal matches, the model itself) come first. */
   rows: {
     raw: string
     replaceWith: string
@@ -486,12 +482,6 @@ export interface ToModelState {
   }[]
   /** The SQL, kept so the prompt can quote it. */
   sql: string
-}
-
-// ---------------------------------------------------------------------------------------------------
-// Team comments: the shared docs' comments on the project's models.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
-// ---------------------------------------------------------------------------------------------------
   /** Where the work stands: the mapping Claude is working from, the model it wrote, or its compile failing. Unset is the mapping. */
   phase?: 'mapping' | 'done' | 'failed'
   /** The model file Claude wrote (as written in the Write/Edit), once it did. */
@@ -504,6 +494,12 @@ export interface ToModelState {
   sourceKept?: boolean
   /** The person pressed "Use these": the decision is with Claude. */
   decided?: boolean
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Team comments: the shared docs' comments on the project's models.
+// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// ---------------------------------------------------------------------------------------------------
 /** One open comment thread on a shared docs page, as the docs_share_comments tool lists it. */
 export interface CommentsThread {
   shareId: number
@@ -603,8 +599,6 @@ export interface SqlGraphState {
     loading: boolean
     message: string | null
     selected: string | null
-    /** Whether the selected node's SQL is open under the table. */
-    showSql?: boolean
     /** The model's file and each CTE's lines in it (by node id), when the file was found. */
     file?: string | null
     spans?: Record<string, { start: number; end: number; text: string }>
@@ -804,6 +798,14 @@ declare module 'claude-code' {
       docs: DocsState | null
       /** hooks/features/: CteProfileState. */
       cteProfile: CteProfileState | null
+      /** The results pane's selected cell and whether the pane is scrolled to a recorded run. */
+      dbtResultView: { id: string; col: number; row: number; record: boolean }
+      /** Whether the lineage pane lists every column of the shown model. */
+      lineageAllColumns: boolean
+      /** The walk the pane's up and down keys are making: where it began, the model it cycles around and the neighbours in drawn order. */
+      lineageWalk: { origin: string; originName: string; dir: 'up' | 'down'; anchor: string; model: string; siblings: GraphNode[] } | null
+      /** The SQL graph pane's scroll position within the selected node's SQL. */
+      sqlGraphScroll: { request: number; node: string; from: number; open?: boolean } | null
     }
   }
 }

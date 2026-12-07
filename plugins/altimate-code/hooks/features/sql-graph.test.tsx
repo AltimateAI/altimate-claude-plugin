@@ -30,7 +30,8 @@ async function start($: any, on: any, options: Options = {}) {
   const tools: string[][] = []
   const cli: string[][] = []
   const reads: string[] = []
-  on('command.register', () => ({ value: { command: 'sql-graph' } }))
+  const registered: any[] = []
+  on('command.register', (_: unknown, e: any) => (registered.push(e), { value: { command: 'sql-graph' } }))
   if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('session.end', () => ({ sessionId: 'test' }))
@@ -111,7 +112,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('tool.call', () => ({ result: { ok: true } }))
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await clock.settle()
-  return { clock, cli, tools, reads, copied, asked, opened }
+  return { clock, cli, tools, reads, copied, asked, opened, registered }
 }
 
 const GRAPH = {
@@ -842,5 +843,59 @@ test('on the desktop a long SQL is a window of its own and the node list is unaf
   await ui.press({ key: 'sql-down' })
   await clock.settle()
   expect(await ui.find({ key: 'sql-up' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the command says what the graph holds: CTEs, joins and groupings, not filters or sorts', async ($, on) => {
+  const { registered } = await start($, on)
+  const description = String(registered.find(one => one.name === 'sql-graph')?.description ?? '')
+  expect(description).toMatch(/joins/)
+  expect(description).not.toMatch(/filter|sort/i)
+})
+
+test('desktop: the table of every node is not captioned as a count of CTEs', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '1 CTE · 1 final select' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^CTES/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'NODES · 3' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('terminal: the lines of a CTE read from the model file are drawn as plain text and cut at the limit, as a compiled node\'s are', async ($, on) => {
+  const esc = String.fromCharCode(27)
+  const sql = ['with', '  paid as (', `    select order_id, amount -- ${esc}[31mred${esc}]0;x\u0007\u2028end`, `    , '${'ab '.repeat(9_000)}' as pad`, '    from orders', '  )', 'select * from paid'].join('\n')
+  const { clock, copied } = await start($, on, { sql })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'node-cte:paid' })
+  await clock.settle()
+  await ui.press({ key: 'copy' })
+  await clock.settle()
+  expect(copied[0]).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/)
+  expect(copied[0]).toMatch(/more characters not shown$/)
+  expect(copied[0]!.length).toBeLessThan(20_100)
+  // The lines keep the file's numbers: a blank line in the file is still a line.
+  expect(copied[0]).toContain('select order_id, amount')
+  await ui.unmount()
+})
+
+test('terminal: the window over a CTE read from the model file names the rows by their lines in that file', async ($, on) => {
+  const sql = [...Array.from({ length: 40 }, (_, i) => `-- note ${i}`), ...BIG.split('\n')].join('\n')
+  const { clock } = await start($, on, { compiled: BIG, sql })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 30 } }, surface: 'terminal' })
+  await reach(ui, clock, 'node-cte:long_one')
+  const head = String(((await ui.find({ type: 'Text', text: /^long_one · CTE · lines \d+-\d+ of models\/fct_orders\.sql · lines \d+–\d+ of \d+$/ })) as any).text)
+  const [, first, , shown] = /lines (\d+)-(\d+) of .* · lines (\d+)–/.exec(head)!
+  expect(shown).toBe(first)
   await ui.unmount()
 })

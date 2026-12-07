@@ -465,8 +465,7 @@ async function fetchThreads($: EngineInterface) {
     const silence = new Promise<null>(resolve => {
       gaveUp = setTimeout(() => resolve(null), LIST_TIMEOUT_MS + 5_000)
     })
-    const answered = await Promise.race([runTool($, TOOL, { action: 'list', project: before.project }, { cliOnly: true, until: askedAt + LIST_TIMEOUT_MS }), silence])
-    clearTimeout(gaveUp)
+    const answered = await Promise.race([runTool($, TOOL, { action: 'list', project: before.project }, { cliOnly: true, until: askedAt + LIST_TIMEOUT_MS }), silence]).finally(() => clearTimeout(gaveUp))
     const out = answered ?? { ok: false, text: 'no answer in time', metadata: null }
     const listed = out.metadata as Listed
     // An answer from an earlier session, or one asked for before a post changed the docs, is not shown: a fresh list follows.

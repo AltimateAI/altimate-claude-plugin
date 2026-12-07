@@ -91,7 +91,7 @@ test('the resend command quotes a name that is not a plain slug, and keeps it wh
 test('several decisions are one toast: the newest, and how many more', () => {
   const many = Array.from({ length: 5 }, (_, i) => decision({ public_id: `c-${i}`, name: `s${i}` }))
   expect(toastFor(many)).toBe(
-    '◆ altimate · Your skill "s0" was approved by Olive. It now reaches the workspace. · 4 more decisions on your skill and knowledge requests · /altimate-code:rules lists them',
+    '◆ altimate · Your skill "s0" was approved by Olive. It now reaches the workspace. · 4 more decisions on your skill and knowledge requests',
   )
   expect(toastFor(many.slice(0, 2))).toContain(' · 1 more decision on your')
   expect(toastFor([decision()])).toBe(decisionText(decision()))
@@ -109,7 +109,7 @@ test('an interactive session asks for decisions not toasted yet, for its folder,
   ])
   expect(calls[0]).toEqual(['workspace', 'review', 'decisions', '--json', '--unseen', '--claim', '--host', 'claude-ui', '--directory', '/repo'])
   expect(toasts).toEqual([
-    '◆ altimate · Your skill "deploy" was approved by Olive. It now reaches the workspace. · 1 more decision on your skill and knowledge requests · /altimate-code:rules lists them',
+    '◆ altimate · Your skill "deploy" was approved by Olive. It now reaches the workspace. · 1 more decision on your skill and knowledge requests',
   ])
   // Acknowledged once toasted, so they are not handed out again.
   expect(calls[1]).toEqual(['workspace', 'review', 'decisions', '--json', '--host', 'claude-ui', '--directory', '/repo', '--ack', 'skill:c-1:active', 'skill:c-2:rejected'])

@@ -885,7 +885,7 @@ export function upstreamArt(graph: LineageGraph, id: string, expanded = false, w
     row.push({ text: `${isParent ? ' ─' : '  '}${mark}${g === middle ? '─▶ ' : ''}`, dim: true })
     if (g === middle) row.push({ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true })
   })
-  if (all.length > shown.length) rows.push([{ text: `+${all.length - shown.length} more upstream · [ to show`, dim: true }])
+  if (all.length > shown.length) rows.push([{ text: `+${all.length - shown.length} more upstream · press [ to show all`, dim: true }])
   return rows
 }
 

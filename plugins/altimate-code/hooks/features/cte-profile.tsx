@@ -15,7 +15,7 @@ import { creditsRefusal, later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, nameOfPath, rememberModelFile, readsAtStart, resolveModelFile } from '../model-file'
 import { setStatusPart } from '../status-line'
-import { clip, cteSpan, fit, fitMiddle, shortPath } from '../sql-graph-view'
+import { clip, cteSpan, fit, fitMiddle, shortPath, sourceText } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader } from '../desktop-kit'
@@ -455,7 +455,7 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
       {chosen && file && state.showSql && (
         <Box key="sql" flexDirection="column" marginTop={1}>
           <Text bold>{span && file ? `${chosen.name} · CTE · lines ${span.start}-${span.end} of ${shortPath(file)}` : `${chosen.name} · CTE`}</Text>
-          {span && Code ? <Code key="sql-code" source={span.text} language="sql" startLine={span.start} wrap="wrap" /> : <Text dimColor>{`No CTE named ${chosen.name} in ${shortPath(file!)}.`}</Text>}
+          {span && Code ? <Code key="sql-code" source={sourceText(span.text)} language="sql" startLine={span.start} wrap="wrap" /> : <Text dimColor>{`No CTE named ${chosen.name} in ${shortPath(file!)}.`}</Text>}
         </Box>
       )}
       {state.note && <Text color="success">{state.note}</Text>}

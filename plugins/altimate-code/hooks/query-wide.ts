@@ -2,18 +2,22 @@ const flat = (value: unknown) => (value === null || value === undefined ? 'NULL'
 
 /** Terminal cells a character takes: 2 for CJK, full-width forms and emoji, 0 for combining marks and joiners. */
 function charCells(code: number): number {
-  if (code === 0x200d || (code >= 0x300 && code <= 0x36f) || (code >= 0xfe00 && code <= 0xfe0f) || (code >= 0x1f3fb && code <= 0x1f3ff)) return 0
-  if ((code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) || (code >= 0xfe30 && code <= 0xfe6f) || (code >= 0xff00 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1faff) || (code >= 0x20000 && code <= 0x3fffd)) return 2
+  const c = code
+  if (c === 0 || (c >= 0x1f3fb && c <= 0x1f3ff) || (c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff) || c === 0x200d || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfe20 && c <= 0xfe2f)) return 0
+  if (c === 0x1f004 || c === 0x1f0cf || c === 0x1f18e || (c >= 0x1f191 && c <= 0x1f19a) || (c >= 0x1f200 && c <= 0x1f251)) return 2
+  if ((c >= 0x1100 && c <= 0x115f) || c === 0x231a || c === 0x231b || (c >= 0x23e9 && c <= 0x23ec) || c === 0x23f0 || c === 0x23f3 || c === 0x25fd || c === 0x25fe || c === 0x2614 || c === 0x2615 || (c >= 0x2648 && c <= 0x2653) || c === 0x267f || c === 0x2693 || c === 0x26a1 || c === 0x26aa || c === 0x26ab || c === 0x26bd || c === 0x26be || c === 0x26c4 || c === 0x26c5 || c === 0x26ce || c === 0x26d4 || c === 0x26ea || c === 0x26f2 || c === 0x26f3 || c === 0x26f5 || c === 0x26fa || c === 0x26fd || c === 0x2705 || c === 0x270a || c === 0x270b || c === 0x2728 || c === 0x274c || c === 0x274e || (c >= 0x2753 && c <= 0x2755) || c === 0x2757 || (c >= 0x2795 && c <= 0x2797) || c === 0x27b0 || c === 0x27bf || c === 0x2b1b || c === 0x2b1c || c === 0x2b50 || c === 0x2b55 || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd)) return 2
   return 1
 }
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 /** The characters a person sees: an emoji sequence or a letter with its marks is one. */
-const clusters = (text: string) => [...segmenter.segment(text)].map(one => one.segment)
-function clusterCells(cluster: string): number {
+export const clusters = (text: string) => [...segmenter.segment(text)].map(one => one.segment)
+export function clusterCells(cluster: string): number {
   // A variation selector asks for the emoji form, which is two cells; otherwise the widest part sets it.
   if (cluster.includes('\ufe0f')) return 2
   // A flag is two regional indicators.
   if (/^[\u{1f1e6}-\u{1f1ff}]{2}$/u.test(cluster)) return 2
+  // A skin tone alone or after an emoji is drawn as the two-cell emoji.
+  if (/[\u{1f3fb}-\u{1f3ff}]/u.test(cluster)) return 2
   return Math.max(...[...cluster].map(ch => charCells(ch.codePointAt(0)!)))
 }
 export const cells = (text: string) => clusters(text).reduce((sum, one) => sum + clusterCells(one), 0)
