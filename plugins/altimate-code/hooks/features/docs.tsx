@@ -1162,9 +1162,12 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   }
   const sql = await $.fs.read(compiledPath).catch(() => null)
   if (!sql || !String(sql).trim()) return null
+  // A quoted name that is not plainly lower-case (a dot, a dash, a capital) can be a different relation than the same name unquoted: nothing is offered.
+  const plain = (value: string) => ![...value.matchAll(/(["`])((?:(?!\1).)*)\1/g)].some(quoted => /[^a-z0-9_$]/.test(quoted[2]!))
+  if (!plain(String(sql))) return null
   const text = String(sql).toLowerCase().replace(/["`]/g, '')
   // Whole identifiers only: `main.stg_orders` is not inside `notmain.stg_orders`, nor `stg_orders` inside `stg_orders_old`.
-  const count = (needle: string) => text.match(new RegExp(`(?<![\\w$])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$])`, 'g'))?.length ?? 0
+  const count = (needle: string) => text.match(new RegExp(`(?<![\\w$-])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$-])`, 'g'))?.length ?? 0
   // The parents' columns, so the parser can place a bare or starred column in one of them. The parser prints a table by its last name
   // alone, so every table the SQL reads under a parent's name must be that parent's own relation: otherwise nothing is offered.
   const tables: Record<string, { columns: { name: string; type: string }[] }> = {}
@@ -1172,6 +1175,7 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
     const key = (parent.alias ?? parent.name)!.toLowerCase()
     if (tables[key]) return null
     // Schema and table, not the database: the manifest and the compiled SQL may come from different targets of one project.
+    if (!plain(parent.relation_name ?? '')) return null
     const parts = (parent.relation_name ?? '').toLowerCase().replace(/["`]/g, '').split('.')
     if (parts.length < 2) return null
     const relation = parts.slice(-2).join('.')
