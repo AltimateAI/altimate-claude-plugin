@@ -10,7 +10,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import type { SqlGraphState, SqlGraphView } from '../../types'
 import { later, within } from '../altimate-cli'
-import { normalize } from '../bash-edits'
+import { normalize, projectRoot } from '../bash-edits'
 import { localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
@@ -219,8 +219,8 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
     } else {
       const nodes = built.graph.nodes
       const graph = built.graph
-      // The lines of a CTE are shown only from a file of the project the graph came from.
-      const text = own && normalize(own).startsWith(`${normalize(built.root)}/`) ? await $.fs.read(own).catch(() => null) : null
+      // The lines of a CTE are shown only from a file whose own dbt project is the one the graph came from.
+      const text = own && (await projectRoot($, own, true).catch(() => null)) === normalize(built.root) ? await $.fs.read(own).catch(() => null) : null
       const spans: Record<string, { start: number; end: number; text: string }> = {}
       if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name); if (span) spans[node.id] = span }
       await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, showSql: false, note: null })

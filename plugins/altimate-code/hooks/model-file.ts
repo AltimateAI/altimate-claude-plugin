@@ -43,8 +43,6 @@ export function forgetModelFiles() {
   remembered.clear()
 }
 
-type ManifestNode = { resource_type?: string; name?: string; package_name?: string; original_file_path?: string; version?: string | number | null; latest_version?: string | number | null }
-
 async function fromManifest($: EngineInterface, root: string, model: string): Promise<string | null> {
   const nodes = await manifestNodes($, root)
   if (!nodes) return null
@@ -77,14 +75,17 @@ const insideProject = (relative: string) => /\.sql$/i.test(relative) && !NOT_A_M
  * saw every folder: a search cut short by a limit or an unreadable folder cannot say that a file is the only one.
  */
 async function searchModels($: EngineInterface, root: string, model: string): Promise<{ hits: string[]; complete: boolean }> {
-  const folders = projectLayout(String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))).models
+  const yml = String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))
+  // Settings that cannot be read say nothing of where the models are.
+  if (!yml.trim()) return { hits: [], complete: false }
+  const folders = projectLayout(yml).models
     .map(folder => normalize(folder).replace(/^\.$/, '').replace(/\/+$/, ''))
     .filter(folder => !folder.startsWith('/') && !folder.replace(/\\/g, '/').split('/').includes('..') && !NOT_A_MODEL_FILE.test(`/${folder}/`))
   const found: string[] = []
   const wanted = `${model}.sql`
   let seen = 0
   let complete = true
-  for (const folder of folders.length ? folders : ['models']) {
+  for (const folder of folders) {
     let level = [folder ? `${root}/${folder}` : root]
     for (let depth = 0; level.length > 0; depth++) {
       if (depth > MAX_DEPTH) {
@@ -169,7 +170,7 @@ export async function resolveModelFile($: EngineInterface, model: string, given:
   }
   // The project Claude read the model in is the one meant: its answer, or else the file it read. Without such a read
   // the projects must agree, and a project that cannot say (or two that each hold a file of the name) leaves it open:
-  // a guess would show another project's SQL.
+  // a guess would show another project's SQL. A read file in no dbt project is not a model's file at all.
   if (readRoot) {
     const own = await inProject($, readRoot, name)
     return own.file ?? rememberedModelFile(name)
@@ -181,5 +182,5 @@ export async function resolveModelFile($: EngineInterface, model: string, given:
     unsure ||= one.unsure
     if (one.file) answers.add(one.file)
   }
-  return answers.size === 1 && !unsure ? [...answers][0]! : rememberedModelFile(name)
+  return answers.size === 1 && !unsure ? [...answers][0]! : null
 }

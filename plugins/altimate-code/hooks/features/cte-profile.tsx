@@ -13,7 +13,7 @@ import type { CteProfileState, CteRow, CteTier } from '../../types'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { creditsRefusal, later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
-import { forgetModelFiles, lastRememberedModelFile, nameOfPath, NOT_A_MODEL_FILE, rememberModelFile, rememberedModelFile, resolveModelFile } from '../model-file'
+import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, rememberModelFile, resolveModelFile } from '../model-file'
 import { setStatusPart } from '../status-line'
 import { clip, cteSpan, fit, fitMiddle, shortPath } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -368,11 +368,11 @@ export function register(on: On, context: FeatureContext) {
 const ROW = 'cte-row-'
 const rowId = (row: CteRow) => `${row.clause}-${row.name}-${row.line}`
 
-/** The model's file for the lines of a CTE: the one the run found, else one the main agent has read since. */
+/** The model's file for the lines of a CTE: the one the run found, else the explicit path it was given. */
 function fileOf(state: CteProfileState): string | null {
   if (state.file) return state.file
   if (/\.sql$/i.test(state.model)) return state.model
-  return rememberedModelFile(nameOfPath(state.model))
+  return null
 }
 
 /** The terminal pane: a header, the CTEs as an aligned table slowest first with a bar for each one's own time, the chosen CTE's detail, and the keys that work. */

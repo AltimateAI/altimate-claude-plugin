@@ -717,7 +717,7 @@ const noFile = async ($: any, on: any, setup: Setup, run = 'customers') => {
 }
 
 test('a model read earlier, and found by no project search, is still shown from the read', async ($, on) => {
-  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/elsewhere/customers.sql': CUSTOMERS, '/elsewhere/stg_orders.sql': 'select 1' } })
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/elsewhere/dbt_project.yml': PROJECT_YML, '/elsewhere/customers.sql': CUSTOMERS, '/elsewhere/stg_orders.sql': 'select 1' } })
   for (const name of ['customers', 'stg_orders']) await $.tool.call({ tool: 'Read', file_path: `/elsewhere/${name}.sql` } as any)
   await run('customers')
   await clock.settle()
@@ -784,4 +784,23 @@ test('a model under a folder named build, dist or venv inside a model folder is 
 
 test('model folders written two ways that reach one folder leave one file, not two', async ($, on) => {
   await shows($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["models", "models/./marts"]\n', '/proj/models/marts/customers.sql': CUSTOMERS } })
+})
+
+test('model folders that are all build or package folders do not fall back to models', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["target"]\n', '/proj/models/customers.sql': CUSTOMERS } })
+})
+
+test('project settings that cannot be read do not stand for the default model folder', async ($, on) => {
+  await noFile($, on, { files: { '/proj/models/customers.sql': CUSTOMERS, '/proj/dbt_project.yml': '' } })
+})
+
+test('a model file read outside any dbt project is not shown as the model\'s file', async ($, on) => {
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/elsewhere/customers.sql': CUSTOMERS } })
+  await $.tool.call({ tool: 'Read', file_path: '/elsewhere/customers.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Code' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Couldn't find customers\.sql in this project/ })).toBeDefined()
+  await ui.unmount()
 })
