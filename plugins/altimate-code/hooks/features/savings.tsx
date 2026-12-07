@@ -119,7 +119,7 @@ const REPORT_PREFIX = 'savings-report:'
 // A drafted fix is followed for this long: long enough for a change to land and a full week of billing after it.
 const FIX_KEEP_MS = 90 * DAY_MS
 // The dbt rows remembered for the transcript; older ones lose their note.
-const ROWS_KEPT = 200
+export const ROWS_KEPT = 200
 
 const reportsAtom = atom({ plugin: 'altimate-code', key: 'savingsReports' } as const, {} as Record<string, SavingsKept>, { shape: 'savings-reports-1' })
 const busyAtom = atom({ plugin: 'altimate-code', key: 'savingsBusy' } as const, null as { label: string; detail: string; carryover?: boolean } | null)
@@ -918,6 +918,20 @@ function notify($: EngineInterface, text: string) {
 
 const keyOf = (view: SavingsView) => `${view.identity}/${view.connection ?? view.platform}`
 
+/** The connection an answer is for, whichever workspace or account it pointed at then. */
+const slotOf = (view: SavingsView) => `${view.platform}/${view.connection ?? ''}`
+
+/** The kept answers a fresh run replaces: its own, and a repointed connection's answer for its earlier workspace or account. */
+export function replacedKeys(kept: Record<string, SavingsKept>, fresh: Record<string, SavingsKept>): string[] {
+  const slots = new Set(Object.values(fresh).map(one => slotOf(one.view)))
+  return Object.keys(kept).filter(key => !(key in fresh) && slots.has(slotOf(kept[key]!.view)))
+}
+
+/** The dbt rows to remember with one more: the latest few, so a long session does not grow without bound. */
+export function withLatestRow(rows: Record<string, SavingsWarehouseRef>, id: string, ref: SavingsWarehouseRef): Record<string, SavingsWarehouseRef> {
+  return Object.fromEntries([...Object.entries(rows), [id, ref] as const].slice(-ROWS_KEPT))
+}
+
 /** The answers still within their seven days: a session can stay open past them. */
 function liveKept(kept: Record<string, SavingsKept>, now: number): Record<string, SavingsKept> {
   return Object.fromEntries(Object.entries(kept).filter(([, one]) => now - one.savedAt < KEEP_MS))
@@ -1412,7 +1426,10 @@ async function runCheck($: EngineInterface, mine: Claim) {
     }
     await update($, whatIfAtom, now => (live() ? null : now))
     await update($, messagesAtom, now => (live() ? refusals : now))
-    await update($, reportsAtom, kept => (live() ? { ...kept, ...fresh } : kept))
+    if (!live()) return
+    const replaced = replacedKeys(await read($, reportsAtom), fresh)
+    for (const key of replaced) await $.store.delete(`${REPORT_PREFIX}${key}`).catch(() => undefined)
+    await update($, reportsAtom, kept => (live() ? { ...Object.fromEntries(Object.entries(kept).filter(([key]) => !replaced.includes(key))), ...fresh } : kept))
     if (unsaved) await update($, sharedAtom, now => (live() ? { text: 'This answer could not be kept on this machine (the plugin store is full): the next session shows the last one that was, if any.' } : now))
     if (notices.length > 0 && live()) notify($, notices.join(' '))
   } catch (error) {
@@ -2124,7 +2141,7 @@ export async function bashGate($: EngineInterface, e: BashCall): Promise<{ deny:
   if (!Object.values(await read($, reportsAtom)).some(one => one.view.findings.length > 0)) return null
   const ref = await refOfDbtRun($, e.command, invocation)
   const id = e.tool_use_id
-  if (ref) await update($, rowsAtom, rows => (at === conversation ? Object.fromEntries([...Object.entries(rows), [id, ref] as const].slice(-ROWS_KEPT)) : rows))
+  if (ref) await update($, rowsAtom, rows => (at === conversation ? withLatestRow(rows, id, ref) : rows))
   return null
 }
 

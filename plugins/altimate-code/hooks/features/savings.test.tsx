@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import { SNOWFLAKE_CAPTURE } from './savings-snowflake-capture.test-data'
 import { skippedChecks } from '../savings-checks'
 import { distinctFindingCount } from '../savings-format'
-import { SAVINGS_MIN_ALTIMATE_CODE, SIGNUP_URL, SLIM_WIDTH, apiSize, compared, dollars, errorText, evidenceLines, explain, fitLine, fixRequest, isDatabricksConfig, mentions, runsDatabricksCompute, slimTitle, statusText, supportsSavings, toView } from './savings'
+import { ROWS_KEPT, SAVINGS_MIN_ALTIMATE_CODE, SIGNUP_URL, SLIM_WIDTH, apiSize, compared, dollars, errorText, evidenceLines, explain, fitLine, fixRequest, isDatabricksConfig, mentions, runsDatabricksCompute, slimTitle, statusText, supportsSavings, toView, withLatestRow } from './savings'
 import { DATABRICKS_FACTS, DATABRICKS_REPORT, SNOWFLAKE_FACTS, SNOWFLAKE_REPORT } from './savings-core.testkit'
 
 const ROOT = '/repo'
@@ -1709,6 +1709,23 @@ test('a connection of the same name on another workspace does not pick up the an
   expect(other.statuses.filter(Boolean)).toEqual([])
 })
 
+test('a rerun after a connection is repointed replaces the answer for its earlier workspace', async ($, on) => {
+  const path = `${HOME}/.altimate-code/connections.json`
+  const at = (host: string) => JSON.stringify({ dbxmega: { type: 'databricks', server_hostname: host, http_path: '/sql/1.0/warehouses/w' } })
+  const earlier = 'savings-report:databricks:a.example.com/dbxmega'
+  const files = { [path]: at('a.example.com') }
+  const { clock, statuses, store } = await start($, on, { env: { HOME }, files, store: { [earlier]: keptAnswer('databricks:a.example.com') } })
+  await clock.settle()
+  const alone = lastStatus(statuses)
+  expect(alone).toContain('/mo to save')
+  files[path] = at('b.example.com')
+  await savings($, 'dbxmega')
+  await clock.settle()
+  expect(store.has(earlier)).toBe(false)
+  expect(store.has('savings-report:databricks:b.example.com/dbxmega')).toBe(true)
+  expect(lastStatus(statuses)).toBe(alone)
+})
+
 test('the same workspace reached from any project shows its answer', async ($, on) => {
   const files = { [`${HOME}/.altimate-code/connections.json`]: JSON.stringify({ dbxmega: { type: 'databricks', server_hostname: 'A.example.com', http_path: '/sql/1.0/warehouses/w' } }) }
   const here = await start($, on, { env: { HOME }, files, store: { 'savings-report:databricks:a.example.com/dbxmega': keptAnswer('databricks:a.example.com') } })
@@ -1906,16 +1923,14 @@ test('dbt with --project-dir still takes its default profile from the working fo
   await ui.unmount()
 })
 
-test('only the latest dbt rows are remembered', async ($, on) => {
-  const { clock } = await withFinding($, on, { files: DBT_FILES })
-  for (let at = 0; at < 201; at++) await $.tool.call({ tool: 'Bash', command: 'dbt run', tool_use_id: `dbt-many-${at}` } as any)
-  await clock.settle()
-  const oldest = await $.ui.mount(row(rowProps('Bash', { command: 'dbt run' }, 'dbt-many-0')))
-  expect(await oldest.find({ type: 'Text', text: /→ \/savings/ })).toBeUndefined()
-  await oldest.unmount()
-  const newest = await $.ui.mount(row(rowProps('Bash', { command: 'dbt run' }, 'dbt-many-200')))
-  expect(await newest.find({ type: 'Text', text: NOTE })).toBeDefined()
-  await newest.unmount()
+test('only the latest dbt rows are remembered', () => {
+  const ref: SavingsWarehouseRef = { platform: 'databricks', warehouse: 'wh-xs', scope: null }
+  let rows: Record<string, SavingsWarehouseRef> = {}
+  for (let at = 0; at <= ROWS_KEPT; at++) rows = withLatestRow(rows, `dbt-many-${at}`, ref)
+  expect(Object.keys(rows).length).toBe(ROWS_KEPT)
+  expect('dbt-many-0' in rows).toBe(false)
+  expect('dbt-many-1' in rows).toBe(true)
+  expect(`dbt-many-${ROWS_KEPT}` in rows).toBe(true)
 })
 
 test('dbt after a `cd` on its own line gets no line, though the session\'s project would give one', async ($, on) => {
