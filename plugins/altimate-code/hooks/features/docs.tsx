@@ -1164,7 +1164,8 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   if (!sql || !String(sql).trim()) return null
   // A quoted name that is not plainly lower-case (a dot, a dash, a capital) can be a different relation than the same name unquoted: nothing is offered.
   const plain = (value: string) => ![...value.matchAll(/(["`])((?:(?!\1).)*)\1/g)].some(quoted => /[^a-z0-9_$]/.test(quoted[2]!))
-  if (!plain(String(sql))) return null
+  // Any non-ASCII character can hide a look-alike identifier: nothing is offered.
+  if (!plain(String(sql)) || /[^\x00-\x7f]/.test(String(sql))) return null
   const text = String(sql).toLowerCase().replace(/["`]/g, '')
   // Whole identifiers only: `main.stg_orders` is not inside `notmain.stg_orders`, nor `stg_orders` inside `stg_orders_old`.
   const count = (needle: string) => text.match(new RegExp(`(?<![\\w$-])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$-])`, 'g'))?.length ?? 0
@@ -1179,7 +1180,8 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
     const parts = (parent.relation_name ?? '').toLowerCase().replace(/["`]/g, '').split('.')
     if (parts.length < 2) return null
     const relation = parts.slice(-2).join('.')
-    if (count(relation) === 0 || count(parts[parts.length - 1]!) !== count(relation)) return null
+    // The parent's table is read exactly once, as exactly its own relation: counting text cannot say which relation a repeated bare name means.
+    if (count(relation) !== 1 || count(parts[parts.length - 1]!) !== 1) return null
     tables[key] = { columns: Object.values(parent.columns ?? {}).flatMap(one => (one.name ? [{ name: one.name, type: 'VARCHAR' }] : [])) }
   }
   const result = await runTool($, 'altimate_core_column_lineage', { sql: String(sql), schema_context: { tables } }, { cliOnly: true, until: (await $.clock.now()) + 20_000 }).catch(() => null)

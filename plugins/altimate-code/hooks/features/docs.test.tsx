@@ -1410,6 +1410,8 @@ const CANNOT_TELL = [
   ['the compiled SQL reads a table of the parent\'s name from another schema', STATUS_FROM_STG, false, 'select * from "db"."main"."stg_orders" join "raw"."stg_orders" using (order_id) join "db"."main"."stg_payments" using (order_id)'],
   ['the compiled SQL also reads the parent\'s table in a schema whose name only ends like the parent\'s after a dash', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "db"."not-main"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
   ['the compiled SQL also reads the parent\'s table in a quoted schema that differs only in case or by a dot', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "db"."MAIN"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL reads a schema whose name differs from the parent\'s only by a non-ASCII letter', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "db"."émain"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL reads the parent\'s schema and table in two databases', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "archive"."main"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
   ['the parent\'s relation is not in the compiled SQL', STATUS_FROM_STG, false, 'select * from "other"."x"."stg_orders"'],
   ['the column is a calculation', LINEAGE(['stg_orders', 'status', 'Transformation', 'status']), false],
   ['the lineage stops at a block of the model itself', LINEAGE(['orders', 'status', 'Not sure', 'status']), false],
