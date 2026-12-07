@@ -74,6 +74,12 @@ type Setup = {
   surfaces?: string[]
   /** The text of the model file, for the lines of a CTE. */
   sql?: string
+  /** A project on disk (path to text), the session folder being /proj: fs.read, fs.exists and fs.list answer from it. */
+  files?: Record<string, string>
+  /** A path the listing itself gives for the model file. */
+  listedFile?: string
+  /** The session folder, /proj unless said. */
+  cwd?: string
 }
 
 async function start($: any, on: any, setup: Setup = {}) {
@@ -94,7 +100,15 @@ async function start($: any, on: any, setup: Setup = {}) {
   const copied: string[] = []
   on('ui.copy', (_: unknown, e: { text: string }) => (copied.push(e.text), { value: { isCopied: true } }))
   on('ui.focus', () => ({ value: {} }))
-  on('fs.read', () => ({ value: setup.sql ?? '' }))
+  if (setup.files) {
+    const files = setup.files
+    const dirs = (path: string) => [...new Set(Object.keys(files).filter(one => one.startsWith(`${path}/`)).map(one => one.slice(path.length + 1).split('/')[0]!))]
+    on('session.cwd', () => ({ value: setup.cwd ?? '/proj' }))
+    on('session.root', () => ({ value: setup.cwd ?? '/proj' }))
+    on('fs.read', (_: unknown, e: { path: string }) => ({ value: files[e.path] ?? setup.sql ?? '' }))
+    on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path in files || Object.keys(files).some(one => one.startsWith(`${e.path}/`)) }))
+    on('fs.list', (_: unknown, e: { path: string }) => ({ value: dirs(e.path).map(name => ({ name, kind: `${e.path}/${name}` in files ? 'file' : 'dir' })) }))
+  } else on('fs.read', () => ({ value: setup.sql ?? '' }))
   on('ui.status', () => ({ value: undefined }))
   on('tool.call', () => ({ result: { ok: true } }))
   on('session.end', () => ({ sessionId: 'test' }))
@@ -116,7 +130,7 @@ async function start($: any, on: any, setup: Setup = {}) {
     if (setup.missing) return reply({ status: 'error', output: `Unknown tool: ${tool}. Run \`altimate-code tool list\` to see the available tools.`, metadata: {} }, 1)
     if (!args.cte) {
       if (setup.holdList) await setup.holdList
-      return reply({ status: 'ok', output: '', metadata: { success: true, ctes: ctes.map((name, index) => ({ name, line: index + 2, index, clause: 0, position: index, ...(setup.reads && { reads: setup.reads[name] ?? [] }) })) } })
+      return reply({ status: 'ok', output: '', metadata: { success: true, ...(setup.listedFile && { file: setup.listedFile }), ctes: ctes.map((name, index) => ({ name, line: index + 2, index, clause: 0, position: index, ...(setup.reads && { reads: setup.reads[name] ?? [] }) })) } })
     }
     if (setup.timeout === args.cte) return reply({ status: 'error', output: 'timed out and may still be running', metadata: { success: false, timedOut: true } }, 1)
     if (setup.crash === args.cte) return { value: { exitCode: 1, stdout: '', stderr: 'killed at the deadline' } }
@@ -542,4 +556,143 @@ test('terminal: the selection follows the focus ring; enter shows the CTE\'s own
   await clock.settle()
   expect(prompts[0]).toContain('Start with the CTE "payments" (line 3)')
   await ui.unmount()
+})
+
+const CUSTOMERS = ['with', '  orders as (', '    select 1', '  ),', '  payments as (', '    select amount', '    from raw_payments', '  ),', '  final as (', '    select * from payments', '  )', 'select * from final'].join('\n')
+const PAYMENTS_LINES = 'payments as (\n  select amount\n  from raw_payments\n)'
+const PROJECT_YML = 'name: shop\nmodel-paths: ["models"]\n'
+const manifest = (path: string) => JSON.stringify({ nodes: { 'model.shop.customers': { resource_type: 'model', name: 'customers', package_name: 'shop', original_file_path: path } } })
+
+async function openSql($: any, ui: any, clock: any) {
+  const key = ((await ui.findAll({ type: 'Button' })) as any[]).map(one => String(one.key)).find(one => one.includes('-payments-'))!
+  await ui.press({ key })
+  await clock.settle()
+}
+
+test('after reading customers.sql and three staging files, profiling customers still shows its lines', async ($, on) => {
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': CUSTOMERS } })
+  for (const name of ['customers', 'stg_customers', 'stg_orders', 'stg_payments']) await $.tool.call({ tool: 'Read', file_path: `/elsewhere/${name}.sql` } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+const shows = async ($: any, on: any, setup: Setup) => {
+  const { clock, run } = await start($, on, setup)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+}
+
+test('the file is found through the dbt manifest alone', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('custom/place/customers.sql'), '/proj/custom/place/customers.sql': CUSTOMERS } })
+})
+
+test('the file is found through the project search alone', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/marts/customers.sql': CUSTOMERS, '/proj/models/staging/stg_orders.sql': 'select 1' } })
+})
+
+test('the file is found through the path the listing gives', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/other/place/customers.sql': CUSTOMERS }, listedFile: '/other/place/customers.sql' })
+})
+
+test('a search that finds two files, or only a build or package copy, picks neither', async ($, on) => {
+  const { clock, run } = await start($, on, {
+    files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/a/customers.sql': CUSTOMERS, '/proj/models/b/customers.sql': CUSTOMERS, '/proj/target/compiled/shop/models/customers.sql': CUSTOMERS },
+  })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Code' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Couldn't find customers\.sql in this project/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('with no file found the pane says how to name it, and has no show-SQL hint or copy button', async ($, on) => {
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: "Couldn't find customers.sql in this project; run /profile-ctes models/customers.sql" })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /enter show SQL/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'cte-copy' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /has not been read in this session/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a CTE the file does not hold still says so', async ($, on) => {
+  const { clock, run } = await start($, on, { ctes: ['ghost'], files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': CUSTOMERS } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: ((await ui.findAll({ type: 'Button' })) as any[]).map(one => String(one.key)).find(one => one.includes('-ghost-'))! })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'No CTE named ghost in models/customers.sql.' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a bare /profile-ctes profiles the model read last, though an earlier one is still remembered', async ($, on) => {
+  const { clock, models, run } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/models/customers.sql' } as any)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/models/stg_orders.sql' } as any)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/models/customers.sql' } as any)
+  await run('')
+  await clock.settle()
+  expect(models[0]).toBe('/repo/models/customers.sql')
+})
+
+test('two projects with the same model name: the one Claude read is the one shown', async ($, on) => {
+  const other = CUSTOMERS.replace('select amount', 'select other_amount')
+  const { clock, run } = await start($, on, {
+    files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('models/customers.sql'), '/proj/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': other },
+  })
+  await $.tool.call({ tool: 'Read', file_path: '/mono/b/models/customers.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toContain('other_amount')
+  await ui.unmount()
+})
+
+test('a path the listing gives relative to the project is joined to the project', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/custom/customers.sql': CUSTOMERS, '/proj/custom/a/customers.sql': CUSTOMERS }, listedFile: 'custom/customers.sql' })
+})
+
+test('a model with two versions in one file, or the same name in a package, still resolves through the manifest', async ($, on) => {
+  const node = (id: string, pkg: string, path: string) => [id, { resource_type: 'model', name: 'customers', package_name: pkg, original_file_path: path }]
+  const nodes = Object.fromEntries([node('model.shop.customers.v1', 'shop', 'custom/customers.sql'), node('model.shop.customers.v2', 'shop', 'custom/customers.sql'), node('model.pkg.customers', 'pkg', 'dbt_packages/pkg/customers.sql')])
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers.sql': CUSTOMERS } })
+})
+
+test('a model in a sibling project is found though another project\'s file was read', async ($, on) => {
+  const { clock, run } = await start($, on, {
+    cwd: '/mono',
+    files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/orders.sql': 'select 1', '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS },
+  })
+  await $.tool.call({ tool: 'Read', file_path: '/mono/a/models/orders.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a versioned model with a file per version resolves to its latest version', async ($, on) => {
+  const node = (v: number) => [`model.shop.customers.v${v}`, { resource_type: 'model', name: 'customers', package_name: 'shop', version: v, latest_version: 2, original_file_path: `custom/customers_v${v}.sql` }]
+  const nodes = Object.fromEntries([node(1), node(2)])
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers_v1.sql': 'select 1', '/proj/custom/customers_v2.sql': CUSTOMERS } })
+})
+
+test('a latest version the manifest names resolves even when versions are not numbers', async ($, on) => {
+  const node = (v: string, latest: string) => [`model.shop.customers.v${v}`, { resource_type: 'model', name: 'customers', package_name: 'shop', version: v, latest_version: latest, original_file_path: `custom/customers_${v}.sql` }]
+  const nodes = Object.fromEntries([node('2023-01', '2024-01'), node('2024-01', '2024-01')])
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers_2023-01.sql': 'select 1', '/proj/custom/customers_2024-01.sql': CUSTOMERS } })
 })

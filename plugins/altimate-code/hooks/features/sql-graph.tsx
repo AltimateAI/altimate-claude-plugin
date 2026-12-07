@@ -13,6 +13,7 @@ import { later, within } from '../altimate-cli'
 import { localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
+import { forgetModelFiles, nameOfPath, rememberModelFile, resolveModelFile } from '../model-file'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { cellWidth, collapseBlankLines, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -209,7 +210,8 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
   try {
     // The model's own file, when Claude read it: it says which project and which file, and each CTE's lines there, as written.
     const last = (await read($, stateAtom))?.lastPath ?? null
-    const own = last && last.replace(/\\/g, '/').split('/').pop()!.toLowerCase() === `${model}.sql`.toLowerCase() ? last : null
+    const readBefore = last && nameOfPath(last) === model.toLowerCase() ? last : null
+    const own = (await resolveModelFile($, model).catch(() => null)) ?? readBefore
     const built = await localGraph($, model, own)
     if (!('graph' in built)) {
       await showing($, request, { loading: false, message: plain(built.message) })
@@ -499,6 +501,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
 
 /** After the session started: the place to register commands. */
 export async function sessionStart($: EngineInterface, e: Args<'session.start'>) {
+  forgetModelFiles()
   await update($, stateAtom, () => EMPTY)
   await $.command.register({
     name: COMMAND,
@@ -514,6 +517,7 @@ export async function turnStart($: EngineInterface, e: Args<'turn.start'>) {}
 export async function turnComplete($: EngineInterface, e: Args<'turn.complete'>, out: EventResult<'turn.complete'>) {}
 
 export async function sessionEnd($: EngineInterface, e: Args<'session.end'>) {
+  forgetModelFiles()
   await update($, stateAtom, () => EMPTY)
 }
 
@@ -549,6 +553,7 @@ export async function editAfter($: EngineInterface, e: FileCall, result: ToolCal
 /** The model Claude last read or edited is the one /sql-graph shows without a name. */
 export async function readOrEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: { path: string }): Promise<ContextLines> {
   const model = await modelOf($, file.path)
+  if (model && !(e as { agentId?: string }).agentId) rememberModelFile(file.path)
   if (model) await merge($, prev => (prev.lastModel === model && prev.lastPath === file.path ? prev : { ...prev, lastModel: model, lastPath: file.path }))
 }
 
