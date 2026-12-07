@@ -1169,10 +1169,15 @@ function selectOutputs(body: string): string[] | null {
   return new Set(names).size === names.length ? names : null
 }
 
+/** SQL with its comments gone and each string literal made inert, so a comma or a join inside either is never read as SQL. */
+function bareSql(text: string): string {
+  return text.replace(/'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\//g, hit => (hit.startsWith("'") ? "'_'" : ' '))
+}
+
 /** Whether a model's SQL puts the column in its select list, as itself or under that name; reading it in a join or filter does not count. */
 function selectsColumn(code: string, column: string): boolean {
   const name = escapeRe(column)
-  const text = code.replace(/--[^\n]*/g, ' ').replace(/\{#[\s\S]*?#\}/g, ' ')
+  const text = bareSql(code.replace(/\{#[\s\S]*?#\}/g, ' '))
   return new RegExp(`(?:\\bselect\\b|,)\\s*(?:distinct\\s+)?(?:\\w+\\.)?${name}\\s*(?:,|\\bfrom\\b|$)`, 'im').test(text) || new RegExp(`\\bas\\s+${name}\\b`, 'i').test(text)
 }
 
@@ -1184,12 +1189,11 @@ function selectsColumn(code: string, column: string): boolean {
 export function traceColumn(code: string, column: string): Source[] | null {
   // Which model is read depends on a variable: the SQL does not say.
   if (/\{%-?\s*(?:if|elif|else)\b/.test(code)) return null
-  const text = code
+  const text = bareSql(code
     .replace(/\{#[\s\S]*?#\}/g, ' ')
-    .replace(/--[^\n]*/g, ' ')
     .replace(/\{\{\s*ref\s*\(\s*(?:(["'])[^"']*\1\s*,\s*)?(["'])([^"']+)\2[^)]*\)\s*\}\}/g, (_all, _q1, _q2, name: string) => ` __ref__${name} `)
     .replace(/\{\{[\s\S]*?\}\}/g, ' __expr__ ')
-    .replace(/\{%[\s\S]*?%\}/g, ' ')
+    .replace(/\{%[\s\S]*?%\}/g, ' '))
   const ctes = new Map<string, string>()
   let rest = text
   const head = /^\s*with\s+/i.exec(text)

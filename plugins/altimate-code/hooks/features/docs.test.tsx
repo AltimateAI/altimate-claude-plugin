@@ -1490,6 +1490,24 @@ test('/propagate lines a union up by position: the column a branch puts second i
   expect(out.text).toContain('stg_payments.order_id')
 })
 
+test('/propagate ignores a join written inside a block comment: the real alias still names the parent', async ($, on) => {
+  const sql = "select o.status from {{ ref('stg_orders') }} o join {{ ref('stg_payments') }} p on o.order_id = p.order_id /* join {{ ref('stg_payments') }} o */"
+  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
+  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('stg_payments.status')
+})
+
+test('/propagate does not count a comma inside a string literal as a column separator in a union', async ($, on) => {
+  const sql = "select 'a as x, b' as label, status, order_id from {{ ref('stg_orders') }} union all select 'pay' as label, status, order_id from {{ ref('stg_payments') }}"
+  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
+  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('stg_payments.order_id')
+})
+
 test('/propagate offers nothing for the one parent that has the column when the SQL it reads through a macro does not say', async ($, on) => {
   const sql = "select {{ pick_status() }} as status from {{ ref('stg_orders') }} join {{ ref('stg_payments') }} using (order_id)"
   await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(sql, { status: TABLE_DOC }) })
