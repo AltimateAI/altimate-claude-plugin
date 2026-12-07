@@ -4813,7 +4813,7 @@ test('every finding kind core returns is drawn from its own fields: no "?", "und
   const ui = await mountFull($)
   const full = await drawnOf(ui)
   expect(full).toContain('SYNTH_MULTI · Underutilized Cluster · no dollar estimate')
-  expect(full).toContain('The highest of its 2 clusters was barely needed on 7 days (up to 80% idle)')
+  expect(full).toContain('The highest of its 2 clusters was barely needed on 7 days (up to 80% idle; on one day it ran 2.0% as long as the cluster below, which sat 60% idle)')
   expect(full).toContain('All-purpose cluster 100% idle across 5 active days (zombie), average worker CPU 3%, peak 10%')
   // Core's nulls: no auto-termination setting is off, no size is left out, and a pattern core names `unknown` is not shown.
   expect(full).toContain('All-purpose cluster 50% idle across 4 active days, average worker CPU 20%, peak 70%')

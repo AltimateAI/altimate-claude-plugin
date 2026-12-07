@@ -1,6 +1,6 @@
 // For tests: what core's savings rules return, captured from core's compiled binding (`databricksSavings` and
 // `snowflakeSavings`) called with the synthetic facts below. It has every finding kind each platform has,
-// Snowflake's Underutilized Cluster among them with no dollar estimate; a cluster with no auto-termination
+// Snowflake's Underutilized Cluster among them with no dollar estimate, flagged on both of its reasons; a cluster with no auto-termination
 // setting and a warehouse with no size (core sends null for both); and what-if rows for one warehouse id in
 // two workspaces. Regenerate by passing the facts, as JSON, to the binding the CLI ships.
 
@@ -295,6 +295,7 @@ export const DATABRICKS_REPORT = {
         "price_per_dbu": 0.55,
         "projected_serverless_dbu_cost": 4.200000000000004,
         "serverless_price_per_dbu": 0.7,
+        "total_dbu_consumed": 120,
         "total_query_count": 3000,
         "wall_clock_uptime_hours": 11.11111111111111,
         "warehouse_size": "SMALL",
@@ -364,23 +365,24 @@ export const DATABRICKS_REPORT = {
     },
     {
       "check_id": "wh_classic_pro_to_serverless",
-      "daily_max": 6.171428571428573,
-      "daily_min": 4.937142857142859,
+      "daily_max": 6.171428571428572,
+      "daily_min": 4.937142857142858,
       "evidence": {
-        "current_dbu_cost": 49.50000000000001,
+        "current_dbu_cost": 49.5,
         "idle_ratio": 0.9,
         "kind": "serverless",
         "price_per_dbu": 0.55,
         "projected_serverless_dbu_cost": 6.299999999999998,
         "serverless_price_per_dbu": 0.7,
+        "total_dbu_consumed": 90,
         "total_query_count": 2000,
         "wall_clock_uptime_hours": 8.333333333333334,
         "warehouse_size": "SMALL",
         "warehouse_type": "CLASSIC",
-        "wasted_cost": 43.20000000000001
+        "wasted_cost": 43.2
       },
-      "monthly_max": 185.14285714285717,
-      "monthly_min": 148.11428571428576,
+      "monthly_max": 185.14285714285714,
+      "monthly_min": 148.11428571428573,
       "resource_id": "wh-synth-classic",
       "resource_name": "synth_classic",
       "resource_type": "sql_warehouse",
@@ -399,6 +401,7 @@ export const DATABRICKS_REPORT = {
         "price_per_dbu": 0.7,
         "projected_serverless_dbu_cost": 3.3599999999999977,
         "serverless_price_per_dbu": 0.7,
+        "total_dbu_consumed": 60,
         "total_query_count": 900,
         "wall_clock_uptime_hours": 5.555555555555555,
         "warehouse_size": null,
@@ -891,13 +894,13 @@ export const SNOWFLAKE_FACTS = {
           "clusters": [
             {
               "cluster_number": 1,
-              "idle_seconds": 100,
-              "busy_seconds": 30000
+              "idle_seconds": 18000,
+              "busy_seconds": 12000
             },
             {
               "cluster_number": 2,
-              "idle_seconds": 200,
-              "busy_seconds": 50
+              "idle_seconds": 0,
+              "busy_seconds": 600
             }
           ]
         }
@@ -1062,6 +1065,8 @@ export const SNOWFLAKE_REPORT = {
       "daily_max": 0,
       "daily_min": 0,
       "evidence": {
+        "below_idle_percent": 60,
+        "dwarfed_runtime_percent": 2,
         "flagged_days": [
           "2026-11-10",
           "2026-11-11",
