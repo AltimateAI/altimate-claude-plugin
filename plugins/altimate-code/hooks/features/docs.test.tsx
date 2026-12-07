@@ -10,6 +10,12 @@ import { nothingToReport } from '../inert-features'
 import { playsClear, statusRowShows } from '../clear-state.testkit'
 
 const ROOT = '/repo'
+/** What dbt compiles a model that reads exactly its parents into: one table per parent, as the manifest names it. */
+function defaultCompiledSql(manifest?: Record<string, any>): string {
+  const model: any = Object.values(manifest ?? {}).find((one: any) => one?.name === 'orders')
+  const names = (model?.depends_on?.nodes ?? ['model.shop.stg_orders', 'model.shop.stg_payments']).map((id: string) => String(id).split('.').pop())
+  return `select * from ${names.map((name: string, at: number) => `${at ? 'join ' : ''}"db"."main"."${name}"${at ? ' using (order_id)' : ''}`).join(' ')}`
+}
 const MANIFEST_PATH = `${ROOT}/target/manifest.json`
 const SCHEMA = `${ROOT}/models/staging/schema.yml`
 
@@ -320,7 +326,7 @@ async function start($: any, on: any, options: Options = {}) {
   let heldManifest = options.holdManifest
   on('fs.read', (_: unknown, e: { path: string }) => {
     if (e.path === `${ROOT}/dbt_project.yml`) return { value: "name: 'shop'\n" }
-    if (e.path.includes('/target/compiled/')) return { value: options.compiledSql ?? 'select * from "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)' }
+    if (e.path.includes('/target/compiled/')) return { value: options.compiledSql ?? defaultCompiledSql(options.manifest) }
     if (e.path === MANIFEST_PATH && options.manifest && heldManifest) {
       const wait = heldManifest
       heldManifest = undefined
@@ -1442,6 +1448,10 @@ const CANNOT_TELL = [
   ['the compiled SQL reads a database whose name only ends like the parent\'s database', STATUS_FROM_STG, false, 'select status from "otherdb"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
   ['the compiled SQL puts a database before the parent\'s relation with spaces around the dot', STATUS_FROM_STG, false, 'select status from archive . "main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
   ['the compiled SQL puts a server before the parent\'s whole relation with a space after the dot', STATUS_FROM_STG, false, 'select status from remote_server. "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL reads a column of a joined table that is not a parent', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "raw"."other" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL reads a table-valued function of the parent\'s name', STATUS_FROM_STG, false, 'select status from "db"."main"."stg_orders"() join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL reads the parent through a database link', STATUS_FROM_STG, false, 'select status from "db"."main"."stg_orders"@remote join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL joins a table with a comma', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p, "raw"."other" x join "db"."main"."stg_payments" q on q.id = p.id'],
   ['the parent\'s relation is not in the compiled SQL', STATUS_FROM_STG, false, 'select * from "other"."x"."stg_orders"'],
   ['the column is a calculation', LINEAGE(['stg_orders', 'status', 'Transformation', 'status']), false],
   ['the lineage stops at a block of the model itself', LINEAGE(['orders', 'status', 'Not sure', 'status']), false],

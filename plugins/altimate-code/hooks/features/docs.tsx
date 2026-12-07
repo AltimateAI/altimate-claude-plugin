@@ -1187,9 +1187,12 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
     if (count(relation) !== 1 || count(parts[parts.length - 1]!) !== 1) return null
     // The SQL spells the whole relation, database included, exactly as the manifest does, quotes and case included: another database, or a quoted lower-case name against an unquoted one, can be another table.
     const spelled = parent.relation_name ?? ''
-    if (!spelled || !new RegExp(`(?<![\\w$.\`"-])${spelled.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$.\`"-])`).test(String(sql))) return null
+    if (!spelled || !new RegExp(`(?<![\\w$.\`"-])${spelled.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\s,;)]|$)`).test(String(sql))) return null
     tables[key] = { columns: Object.values(parent.columns ?? {}).flatMap(one => (one.name ? [{ name: one.name, type: 'VARCHAR' }] : [])) }
   }
+  // The parser is told only about the parents, so a column of any other table would come back unplaced: the SQL must read exactly the parents, one `from` or `join` each, with no comma-joined tables.
+  const reads = String(sql).match(/\b(?:from|join)\b/gi)?.length ?? 0
+  if (reads !== parents.length || /\bfrom\s+[^\s,()]+(?:\s+(?:as\s+)?\w+)?\s*,/i.test(String(sql))) return null
   const result = await runTool($, 'altimate_core_column_lineage', { sql: String(sql), schema_context: { tables } }, { cliOnly: true, until: (await $.clock.now()) + 20_000 }).catch(() => null)
   if (!result?.ok || typeof result.text !== 'string') return null
   const edges = lineageEdges(result.text, column)
