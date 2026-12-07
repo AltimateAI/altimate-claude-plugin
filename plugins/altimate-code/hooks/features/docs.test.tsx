@@ -1213,6 +1213,7 @@ test('an older /propagate request still finding its project when a newer one fin
 // /propagate from either end of a column chain
 // ---------------------------------------------------------------------------------------------------
 
+const UNION_SQL = "select status from {{ ref('stg_orders') }} union all select status from {{ ref('stg_payments') }}"
 const TABLE_DOC = 'Orders can be one of the following statuses:\n\n| status | description |\n|--------|-------------|\n| placed | Order is placed |'
 const NO_REACH = { column_reach: { models: [], untraced: [], exposures: [] } }
 const CHAIN = (up: string, down: string) => ({
@@ -1288,7 +1289,7 @@ test('/propagate at the end of a chain with two parents offers each as one copy 
   const two = (up: string) => ({
     'model.shop.stg_orders': node('stg_orders', { status: up }),
     'model.shop.stg_payments': node('stg_payments', { status: up }),
-    'model.shop.orders': node('orders', { status: 'Paid.' }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] } }),
+    'model.shop.orders': node('orders', { status: 'Paid.' }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, raw_code: UNION_SQL }),
   })
   const { clock } = await start($, on, { reach: NO_REACH, manifest: two('Other.') })
   const out: any = await propagate($, 'orders.status')
@@ -1321,7 +1322,7 @@ test('pressing one parent\'s copy leaves the offer to the other parent, and an u
   const two = (down: string) => ({
     'model.shop.stg_orders': node('stg_orders', { status: 'Other.' }),
     'model.shop.stg_payments': node('stg_payments', { status: 'Another.' }),
-    'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] } }),
+    'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, raw_code: UNION_SQL }),
   })
   let down = 'Paid.'
   const { clock, submitted } = await start($, on, { reach: NO_REACH, manifest: new Proxy({}, { get: (_t, k) => (two(down) as any)[k], ownKeys: () => Object.keys(two(down)), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (two(down) as any)[k] }) }) as any })
@@ -1349,7 +1350,7 @@ const TWO_PARENTS = (up: () => string, down: string) => {
   const nodes = () => ({
     'model.shop.stg_orders': node('stg_orders', { status: up() }),
     'model.shop.stg_payments': node('stg_payments', { status: 'Another.' }),
-    'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] } }),
+    'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, raw_code: UNION_SQL }),
   })
   return new Proxy({}, { get: (_t, k) => (nodes() as any)[k], ownKeys: () => Object.keys(nodes()), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (nodes() as any)[k] }) }) as any
 }
@@ -1393,4 +1394,88 @@ test('Apply keeps the unticked copies of a group the person chooses between', as
   pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await pane.find({ type: 'Button', text: "Copy orders.status's description to stg_payments.status" })).toBeDefined()
   await pane.unmount()
+})
+
+// ---------------------------------------------------------------------------------------------------
+// /propagate takes a parent column only when the SQL or the lineage shows it feeds the column
+// ---------------------------------------------------------------------------------------------------
+
+const JAFFLE_ORDERS_SQL = `with orders as (
+    select * from {{ ref('stg_orders') }}
+),
+payments as (
+    select * from {{ ref('stg_payments') }}
+),
+order_payments as (
+    select order_id, sum(amount) as total_amount from payments group by order_id
+),
+final as (
+    select orders.order_id, orders.status, order_payments.total_amount as amount
+    from orders
+    left join order_payments on orders.order_id = order_payments.order_id
+)
+select * from final`
+const JAFFLE_YAML = `version: 2
+models:
+  - name: stg_orders
+    columns:
+      - name: order_id
+      - name: status
+        description: '{{ doc("orders_status") }}'
+  - name: stg_payments
+    columns:
+      - name: payment_id
+      - name: order_id
+`
+const JAFFLE_DOCS = { 'doc.shop.orders_status': { name: 'orders_status', package_name: 'shop', block_contents: TABLE_DOC } }
+const JAFFLE_PARENTS = (orders: string, ordersColumns: Record<string, string>) => ({
+  'model.shop.stg_orders': node('stg_orders', { order_id: '', status: '{{ doc("orders_status") }}' }, { patch_path: 'shop://models/staging/schema.yml', raw_code: 'select id as order_id, status from {{ ref("raw_orders") }}' }),
+  'model.shop.stg_payments': node('stg_payments', {}, { patch_path: 'shop://models/staging/schema.yml', raw_code: 'select id as payment_id, order_id, payment_method, amount / 100 as amount from {{ ref("raw_payments") }}' }),
+  'model.shop.orders': node('orders', ordersColumns, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, raw_code: orders }),
+})
+
+test('/propagate names the one parent a column comes from when the model has two parents and only one has the column', async ($, on) => {
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: '{{ doc("orders_status") }}' }) })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('orders.status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
+  expect(out.text).not.toContain('stg_payments')
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: /Copy .*stg_payments/ })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('/propagate on a column the model gets from one parent offers nothing for the other parent that does not have it', async ($, on) => {
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { order_id: 'The order key.' }) })
+  const out: any = await propagate($, 'orders.order_id')
+  expect(out.text).toContain('comes from stg_orders.order_id')
+  expect(out.text).not.toContain('stg_payments')
+})
+
+test('/propagate follows a column renamed in the model to the parent column it was read from', async ($, on) => {
+  const sql = "select status as order_status, order_id from {{ ref('stg_orders') }}"
+  const manifest = JAFFLE_PARENTS(sql, { order_status: '{{ doc("orders_status") }}' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.order_status')
+  expect(out.text).toContain('orders.order_status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
+})
+
+test('/propagate offers nothing and says so when the SQL does not tell which of two parents has the column', async ($, on) => {
+  const sql = "select {{ pick_status() }} as status from {{ ref('stg_orders') }} join {{ ref('stg_payments') }} using (order_id)"
+  const yaml = `${JAFFLE_YAML}      - name: status\n`
+  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
+  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '' }, { raw_code: 'select 1' })
+  await start($, on, { schemaText: yaml, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain("can't tell which model status comes from (stg_orders or stg_payments)")
+  expect(out.text).not.toContain('[ Copy')
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: /Copy / })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('a schema file entry of another model does not make a parent have the column', async ($, on) => {
+  const manifest = JAFFLE_PARENTS("select orders.status from {{ ref('stg_orders') }} as orders", { status: TABLE_DOC })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('stg_payments')
 })
