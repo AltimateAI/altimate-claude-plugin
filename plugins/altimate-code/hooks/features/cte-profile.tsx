@@ -13,7 +13,7 @@ import type { CteProfileState, CteRow, CteTier } from '../../types'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { creditsRefusal, later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
-import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, rememberModelFile, rememberedModelFile, resolveModelFile } from '../model-file'
+import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, rememberModelFile, readsAtStart, resolveModelFile } from '../model-file'
 import { setStatusPart } from '../status-line'
 import { clip, cteSpan, fit, fitMiddle, shortPath } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -204,8 +204,8 @@ const failedCall = (error: unknown) => ({ ok: false, text: String(error), metada
 async function profile($: EngineInterface, model: string, generation: number) {
   const current = () => generation === sessionGeneration
   try {
-    // The file read under this model's name when the run began: a read that lands while the list is coming is another model's.
-    const readAtStart = rememberedModelFile(model)
+    // The reads when the run began: a read that lands while the list is coming is another model's.
+    const readAtStart = readsAtStart(model)
     const listed = await runTool($, TOOL, { model }, { cliOnly: true }).catch(failedCall)
     if (!current()) return
     const list = Array.isArray(listed.metadata?.ctes) ? (listed.metadata.ctes as { name: string; line: number; clause: number; position: number; reads?: unknown }[]) : null
@@ -453,7 +453,7 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
           {chosen.reads?.length ? <Text dimColor>{`Reads ${chosen.reads.map(at => state.rows[at]?.name).filter(Boolean).join(', ')}.`}</Text> : null}
         </Box>
       )}
-      {chosen && !file && <Text dimColor>{`Couldn't find ${modelName(state.model)}.sql in this project; run /profile-ctes models/${modelName(state.model)}.sql`}</Text>}
+      {chosen && !file && <Text dimColor>{`Couldn't find ${modelName(state.model)}.sql in this project; run /profile-ctes with its path, such as models/${modelName(state.model)}.sql`}</Text>}
       {chosen && file && state.showSql && (
         <Box key="sql" flexDirection="column" marginTop={1}>
           <Text bold>{span && file ? `${chosen.name} · CTE · lines ${span.start}-${span.end} of ${shortPath(file)}` : `${chosen.name} · CTE`}</Text>

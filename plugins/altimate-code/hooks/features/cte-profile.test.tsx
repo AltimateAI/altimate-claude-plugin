@@ -631,7 +631,7 @@ test('with no file found the pane says how to name it, and has no show-SQL hint 
   await run('customers')
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: "Couldn't find customers.sql in this project; run /profile-ctes models/customers.sql" })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: "Couldn't find customers.sql in this project; run /profile-ctes with its path, such as models/customers.sql" })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /enter show SQL/ })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'cte-copy' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /has not been read in this session/ })).toBeUndefined()
@@ -856,6 +856,35 @@ test('a read of the same model in another project while the list is coming does 
   await run('customers')
   await clock.settle()
   await $.tool.call({ tool: 'Read', file_path: '/mono/b/customers.sql' } as any)
+  release()
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('the path the hint names, given relative, is joined to the project and shows the lines', async ($, on) => {
+  const { clock, run } = await start($, on, { cwd: '/proj', files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/a/customers.sql': CUSTOMERS, '/proj/models/b/customers.sql': CUSTOMERS } })
+  await run('models/a/customers.sql')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a read of the model in another project while the list is coming changes nothing when nothing was read before', async ($, on) => {
+  let release!: () => void
+  const holdList = new Promise<void>(resolve => (release = resolve))
+  const { clock, run } = await start($, on, {
+    holdList,
+    cwd: '/mono/a',
+    files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': 'select 2' },
+  })
+  await run('customers')
+  await clock.settle()
+  await $.tool.call({ tool: 'Read', file_path: '/mono/b/models/customers.sql' } as any)
   release()
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })

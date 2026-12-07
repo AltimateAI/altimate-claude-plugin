@@ -38,6 +38,10 @@ export function lastRememberedModelFile(): string | null {
 /** The path remembered for a model name, or null. */
 export const rememberedModelFile = (model: string): string | null => remembered.get(model.toLowerCase()) ?? null
 
+/** The reads remembered now: a run keeps these, so a read that lands while it works is not part of its answer. */
+export type ReadsAtStart = { read: string | null; paths: string[] }
+export const readsAtStart = (model: string): ReadsAtStart => ({ read: rememberedModelFile(model), paths: [...remembered.values()] })
+
 /** A new conversation starts with nothing remembered. */
 export function forgetModelFiles() {
   remembered.clear()
@@ -135,10 +139,10 @@ async function inProject($: EngineInterface, root: string, model: string): Promi
 }
 
 /** The projects a model may be in: the session's, the ones the main agent's reads sit in, and (for a monorepo) the ones below the session folder. */
-async function projectsFor($: EngineInterface, model: string, readAtStart: string | null | undefined): Promise<{ roots: string[]; read: string | null; readRoot: string | null }> {
+async function projectsFor($: EngineInterface, model: string, at: ReadsAtStart | undefined): Promise<{ roots: string[]; read: string | null; readRoot: string | null }> {
   const roots = new Set<string>()
   // The project of a file the main agent read under this model's name comes first: in a monorepo it says which project is meant.
-  const read = readAtStart !== undefined ? readAtStart : rememberedModelFile(model)
+  const read = at ? at.read : rememberedModelFile(model)
   const readRoot = read ? await projectRoot($, read, true).catch(() => null) : null
   if (readRoot) roots.add(readRoot)
   const cwd = (await $.session.cwd().catch(() => null)) as string | null
@@ -148,7 +152,7 @@ async function projectsFor($: EngineInterface, model: string, readAtStart: strin
     const own = await projectRoot($, start, false).catch(() => null)
     if (own) roots.add(own)
   }
-  for (const path of [...remembered.values()].reverse()) {
+  for (const path of (at?.paths ?? [...remembered.values()]).slice().reverse()) {
     const own = await projectRoot($, path, true).catch(() => null)
     if (own) roots.add(own)
   }
@@ -156,15 +160,28 @@ async function projectsFor($: EngineInterface, model: string, readAtStart: strin
   return { roots: [...roots], read, readRoot }
 }
 
+/** The path a person typed: as given when absolute, else joined to the working folder, the session root or a project, whichever has the file. */
+async function explicitFile($: EngineInterface, path: string, at: ReadsAtStart | undefined): Promise<string> {
+  if (path.startsWith('/') || /^[a-z]:[\\/]/i.test(path)) return path
+  const cwd = (await $.session.cwd().catch(() => null)) as string | null
+  const sessionRoot = (await $.session.root().catch(() => null)) as string | null
+  const { roots } = await projectsFor($, nameOfPath(path), at)
+  for (const base of [...new Set([cwd, sessionRoot, ...roots].filter((one): one is string => !!one))]) {
+    const joined = normalize(`${base}/${path}`)
+    if (await $.fs.exists(joined).catch(() => false)) return joined
+  }
+  return path
+}
+
 /**
  * The file of a model, in this order: the explicit `.sql` path, the path altimate-code or the dbt manifest gives,
  * a search under the project's model folders (only when exactly one file has the name), then a file the main
  * agent read. Null when none of them finds it.
  */
-export async function resolveModelFile($: EngineInterface, model: string, given: string | null = null, readAtStart?: string | null): Promise<string | null> {
-  if (/\.sql$/i.test(model)) return model
+export async function resolveModelFile($: EngineInterface, model: string, given: string | null = null, at?: ReadsAtStart): Promise<string | null> {
+  if (/\.sql$/i.test(model)) return explicitFile($, model, at)
   const name = model.toLowerCase()
-  const { roots, read, readRoot } = await projectsFor($, name, readAtStart)
+  const { roots, read, readRoot } = await projectsFor($, name, at)
   if (given && /\.sql$/i.test(given) && !NOT_A_MODEL_FILE.test(given)) {
     // dbt writes a path from the project's root; a path that names no file falls through to the project's own answer.
     const absolute = given.startsWith('/') || /^[a-z]:[\\/]/i.test(given)
