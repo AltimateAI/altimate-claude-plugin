@@ -41,7 +41,7 @@ import {
 } from '../savings-rows'
 import { setStatusPart } from '../status-line'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
-import { SHELLS, leaderEnd, shellScript, simpleCommands } from '../shell'
+import { SHELLS, programStart, shellScript, simpleCommands } from '../shell'
 import { findProject } from './defer'
 import type { BandUi, FeatureContext } from './index'
 
@@ -221,7 +221,6 @@ export function isDatabricksConfig(path: string, text: string): boolean {
 const DATABRICKS_SUBCOMMANDS = new Set(['warehouses', 'clusters', 'bundle', 'jobs'])
 const isDatabricks = (word: string) => /(^|\/)databricks$/.test(word)
 // xargs options that take their value as the next word (`-n 1`, `-I {}`, `-P 4`; BSD's `-J %`, `-R`, `-S`).
-const XARGS_VALUE_OPTIONS = new Set(['-n', '-I', '-P', '-L', '-s', '-d', '-E', '-a', '-J', '-R', '-S', '--max-args', '--max-procs', '--max-lines', '--max-chars', '--delimiter', '--arg-file'])
 
 /**
  * Whether a shell line runs the Databricks CLI's `warehouses`, `clusters`, `bundle` or `jobs` command,
@@ -236,13 +235,8 @@ const XARGS_VALUE_OPTIONS = new Set(['-n', '-I', '-P', '-L', '-s', '-d', '-E', '
  */
 export function runsDatabricksCompute(line: string): boolean {
   for (const words of simpleCommands(line)) {
-    let at = leaderEnd(words)
     // `xargs` runs the command after its flags as well; the push check has no need to read past it.
-    while (words[at] === 'xargs') {
-      at++
-      while (words[at]?.startsWith('-')) at += XARGS_VALUE_OPTIONS.has(words[at]!) ? 2 : 1
-      at += leaderEnd(words.slice(at))
-    }
+    let at = programStart(words)
     const program = (words[at] ?? '').split('/').pop() ?? ''
     if (SHELLS.has(program)) {
       const script = shellScript(words, at)

@@ -230,6 +230,19 @@ export function simpleCommands(line: string): string[][] {
   return [...commands, ...nested]
 }
 
+const XARGS_VALUE_OPTIONS = new Set(['-n', '-I', '-P', '-L', '-s', '-d', '-E', '-a', '-J', '-R', '-S', '--max-args', '--max-procs', '--max-lines', '--max-chars', '--delimiter', '--arg-file'])
+
+/** Where a simple command's program is: past its leaders (`leaderEnd`), and past `xargs` with its options, which runs the command after them. */
+export function programStart(words: readonly string[]): number {
+  let at = leaderEnd(words)
+  while (words[at] === 'xargs') {
+    at++
+    while (words[at]?.startsWith('-')) at += XARGS_VALUE_OPTIONS.has(words[at]!) ? 2 : 1
+    at += leaderEnd(words.slice(at))
+  }
+  return at
+}
+
 /** Where the command itself starts in a simple command's words: past env assignments, `sudo -u x`, `nice -n 10`, and the like. */
 export function leaderEnd(words: readonly string[]): number {
   let i = 0

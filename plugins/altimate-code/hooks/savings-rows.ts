@@ -4,7 +4,7 @@
 import type { SavingsConnection, SavingsFinding, SavingsKept, SavingsPlatform, SavingsWarehouseRef } from '../types'
 import { parseDbtCommand, type DbtInvocation } from './dbt-command'
 import { amount, oneLine } from './savings-format'
-import { leaderEnd, simpleCommands } from './shell'
+import { programStart, SHELLS, shellScript, simpleCommands } from './shell'
 
 const platformOfType = (type: unknown): SavingsPlatform | null => {
   const name = String(type ?? '').trim().toLowerCase()
@@ -114,10 +114,24 @@ export function sqlCallOf(tool: string, input: unknown): (string | null)[] | nul
   const mcp = MCP_TOOL.exec(tool)
   if (mcp) return SQL_TOOLS.has(mcp[1]!) ? connectionsAsked(input) : null
   if (tool !== 'Bash') return null
-  const command = String((input as { command?: unknown } | null)?.command ?? '')
-  // Read as the shell reads it, so a call quoted in an echo, a commit message or a heredoc's text is no call.
-  for (const words of simpleCommands(command)) {
-    const at = leaderEnd(words)
+  return shellSqlCall(String((input as { command?: unknown } | null)?.command ?? '')) ?? null
+}
+
+/**
+ * The first altimate-code SQL call a shell line runs, read as the shell reads it (so a call quoted in an echo, a
+ * commit message or a heredoc's text is no call), with the program found as `runsDatabricksCompute` finds it
+ * (`programStart`) and a shell's `-c` script read as a line of its own. Null for a call whose connection cannot be
+ * told; undefined when the line runs none.
+ */
+function shellSqlCall(line: string): (string | null)[] | null | undefined {
+  for (const words of simpleCommands(line)) {
+    const at = programStart(words)
+    if (SHELLS.has((words[at] ?? '').split('/').pop() ?? '')) {
+      const script = shellScript(words, at)
+      const call = script === null ? undefined : shellSqlCall(script)
+      if (call !== undefined) return call
+      continue
+    }
     if (!CLI_NAMES.has(words[at] ?? '') || words[at + 1] !== 'tool' || words[at + 2] !== 'run' || words[at + 4] !== '--args') continue
     if (!SQL_TOOLS.has(words[at + 3]!) || words[at + 5] === undefined) return null
     try {
@@ -128,7 +142,7 @@ export function sqlCallOf(tool: string, input: unknown): (string | null)[] | nul
       return null
     }
   }
-  return null
+  return undefined
 }
 
 /** The compute a connection runs on: its config, else the warehouse its kept run went through. */

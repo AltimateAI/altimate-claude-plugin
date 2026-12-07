@@ -116,6 +116,12 @@ test('a SQL call is recognized over MCP and in a shell, and nothing else is', ()
   expect(sqlCallOf('Bash', { command: `echo 'then altimate tool run sql_execute --args "{\\"warehouse\\":\\"classic\\"}"'` })).toBeNull()
   expect(sqlCallOf('Bash', { command: `cat > run.sh <<'END'\naltimate tool run sql_execute --args '{"warehouse":"classic"}'\nEND` })).toBeNull()
   expect(sqlCallOf('Bash', { command: `sudo -u me altimate tool run sql_execute --args '{"warehouse":"a"}'` })).toEqual(['a'])
+  // The program is found as the Databricks compute check finds it: past xargs, and inside a shell's -c script.
+  expect(sqlCallOf('Bash', { command: `echo q | xargs -n 1 altimate tool run sql_execute --args '{"warehouse":"a"}'` })).toEqual(['a'])
+  expect(sqlCallOf('Bash', { command: `bash -c "altimate tool run sql_execute --args '{\\"warehouse\\":\\"a\\"}'"` })).toEqual(['a'])
+  // Other wrappers are not read, as the compute check does not read them either.
+  expect(sqlCallOf('Bash', { command: `npx altimate tool run sql_execute --args '{"warehouse":"a"}'` })).toBeNull()
+  expect(sqlCallOf('Bash', { command: `timeout 30 altimate tool run sql_execute --args '{"warehouse":"a"}'` })).toBeNull()
   // With --allow-write and no connection, what it runs on is not the first connection for certain.
   expect(sqlCallOf('Bash', { command: `altimate tool run sql_execute --args '{"query":"x"}' --allow-write` })).toBeNull()
   expect(sqlCallOf('Bash', { command: `altimate tool run sql_execute --args '{"warehouse":"a"}' --allow-write` })).toEqual(['a'])
