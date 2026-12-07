@@ -1479,3 +1479,29 @@ test('a schema file entry of another model does not make a parent have the colum
   const out: any = await propagate($, 'orders.status')
   expect(out.text).not.toContain('stg_payments')
 })
+
+test('/propagate lines a union up by position: the column a branch puts second is the one that feeds the second output', async ($, on) => {
+  const sql = "select status, order_id from {{ ref('stg_orders') }} union all select order_id, status from {{ ref('stg_payments') }}"
+  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
+  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('stg_payments.status')
+  expect(out.text).toContain('stg_payments.order_id')
+})
+
+test('/propagate offers nothing for the one parent that has the column when the SQL it reads through a macro does not say', async ($, on) => {
+  const sql = "select {{ pick_status() }} as status from {{ ref('stg_orders') }} join {{ ref('stg_payments') }} using (order_id)"
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(sql, { status: TABLE_DOC }) })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain("can't tell which model status comes from (stg_orders)")
+  expect(out.text).not.toContain('[ Copy')
+})
+
+test('a parent that only reads the column in a join is not a parent that has it', async ($, on) => {
+  const manifest = JAFFLE_PARENTS("select o.status from {{ ref('stg_orders') }} o join {{ ref('stg_payments') }} p on o.status = p.status", { status: TABLE_DOC })
+  manifest['model.shop.stg_payments'] = node('stg_payments', {}, { raw_code: 'select a.id as payment_id from {{ ref("raw_payments") }} a join x on a.s = x.status' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('stg_payments')
+})

@@ -1153,6 +1153,29 @@ function topLevel(text: string, separator: RegExp): string[] {
   return parts
 }
 
+/** The output names of a plain `select a, b as c from ...` branch, in order; null when a star or an unnamed expression hides one. */
+function selectOutputs(body: string): string[] | null {
+  const select = /^\s*select\s+(?:distinct\s+)?/i.exec(body)
+  if (!select) return null
+  const parts = topLevel(body.slice(select[0].length), /^\bfrom\b/i)
+  if (parts.length !== 2) return null
+  const names: string[] = []
+  for (const item of topLevel(parts[0]!, /^,/).map(one => one.trim())) {
+    const simple = /^(?:\w+\.)?([A-Za-z_]\w*)(?:\s+as\s+(\w+))?$/i.exec(item)
+    const named = simple ? (simple[2] ?? simple[1]!) : /\bas\s+(\w+)$/i.exec(item)?.[1]
+    if (!named) return null
+    names.push(named.toLowerCase())
+  }
+  return names
+}
+
+/** Whether a model's SQL puts the column in its select list, as itself or under that name; reading it in a join or filter does not count. */
+function selectsColumn(code: string, column: string): boolean {
+  const name = escapeRe(column)
+  const text = code.replace(/--[^\n]*/g, ' ').replace(/\{#[\s\S]*?#\}/g, ' ')
+  return new RegExp(`(?:\\bselect\\b|,)\\s*(?:distinct\\s+)?(?:\\w+\\.)?${name}\\s*(?:,|\\bfrom\\b|\\bas\\b|$)`, 'im').test(text) || new RegExp(`\\bas\\s+${name}\\b`, 'i').test(text)
+}
+
 /**
  * Which model's column a column of a model's SQL is read from, through its CTEs, a rename (`status as order_status`)
  * and a `select *`. An empty list means the SQL computes it (nothing upstream can take its description); null means the SQL
@@ -1189,9 +1212,16 @@ export function traceColumn(code: string, column: string): Source[] | null {
     if (depth > 12) return null
     const branches = topLevel(body, /^\bunion\b(?:\s+all)?/i)
     if (branches.length > 1) {
+      // A union lines its branches up by position, not by name.
+      const outputs = branches.map(one => selectOutputs(one))
+      if (outputs.some(one => !one)) return null
+      const at = outputs[0]!.indexOf(name)
+      if (at < 0) return null
       const out: Source[] = []
-      for (const one of branches) {
-        const found = walk(one, name, depth + 1)
+      for (let i = 0; i < branches.length; i++) {
+        const theirs = outputs[i]![at]
+        if (!theirs) return null
+        const found = walk(branches[i]!, theirs, depth + 1)
         if (!found) return null
         out.push(...found)
       }
@@ -1273,7 +1303,7 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
       }
     }
     const known = columnOf(parent, wanted)
-    if (!known && !written && !mentionsColumn(parent, text != null ? String(text) : null, wanted)) return null
+    if (!known && !written && !(text != null && parent.name && new RegExp(`^\\s*-\\s+name:\\s*['\"]?${escapeRe(wanted)}['\"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(String(text), parent.name))) && !selectsColumn(parent.raw_code ?? parent.raw_sql ?? '', wanted)) return null
     const raw = written ? written.description : text != null ? '' : collapse(known?.description ?? '')
     const name = written?.column ?? known?.name ?? wanted
     return { node: parent, model: parent.name!, column: name, raw, file: tidy(file ?? `${project.root}/${parent.original_file_path ?? ''}`), candidate: { model: parent.name!, id: parent.unique_id ?? '', column: name, lens: UNSURE } }
@@ -1295,7 +1325,9 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
     const one = await build(parent, column)
     if (one) has.push(one)
   }
-  if (has.length <= 1) return { found: has, unsure: [] }
+  // With no SQL to read there is nothing to contradict the one parent that has the column.
+  if (has.length <= 1 && !(node.raw_code ?? node.raw_sql ?? '').trim()) return { found: has, unsure: [] }
+  if (!has.length) return { found: [], unsure: [] }
   // The lineage engine may settle it: a parent whose column it traces into this one.
   const feeding: Upstream[] = []
   for (const one of has) {
