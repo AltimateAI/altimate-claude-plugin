@@ -1143,9 +1143,18 @@ function traceColumn(graph: SqlGraphView, id: string, column: string, depth = 0)
   const stars = analysis.items.filter(one => one.star !== null)
   const named = analysis.items.filter(one => one.star === null && sameName(one.name, column))
   // The block's columns are known (the graph leaves them all out when any is not) and name this one once; or they are unknown and
-  // the column can only come through an unmodified star, whose source table's own columns settle it at the end of the trace.
-  if (at.columns.length > 0 ? at.columns.filter(one => sameName(one.name, column)).length !== 1 : named.length > 0 || stars.length === 0) return null
+  // the column can only come through an unmodified star of the model's own final select, whose source table's own columns settle it
+  // at the end of the trace. A block's own column list (`with c(a, b) as ...`) renames columns the graph does not mark when they
+  // are unknown, so only the final select may have unknown columns.
+  const own = at.columns.filter(one => sameName(one.name, column))
+  if (at.columns.length > 0 ? own.length !== 1 : id !== 'final' || named.length > 0 || stars.length === 0) return null
   if (stars.some(one => one.modified)) return null
+  if (at.columns.length > 0) {
+    // A renamed column (a column list on the block) has a name that is not its select item's: the order of the names must match.
+    if (stars.length === 0 ? analysis.items.length !== at.columns.length || analysis.items.some((one, i) => one.name !== at.columns[i]!.name) : named.length > 0) return null
+    const origin = own[0]!.expression
+    if (stars.length > 0 && origin && !sameName(origin.split('.').pop()!, own[0]!.name)) return null
+  }
   const reads = analysis.reads.filter(one => one.depth === 0)
   let read: (typeof reads)[number] | undefined
   let source = column
@@ -1153,7 +1162,7 @@ function traceColumn(graph: SqlGraphView, id: string, column: string, depth = 0)
     const item = named[0]!
     const expression = item.expression
     if (expression === null || sameName(expression, item.name)) {
-      if (!IDENT.test(item.name) || reads.length !== 1) return null
+      if (!IDENT.test(item.name) || NOT_A_COLUMN.has(item.name.toLowerCase()) || reads.length !== 1) return null
       read = reads[0]
     } else {
       const names = expression.split('.')

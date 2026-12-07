@@ -245,6 +245,8 @@ type Options = {
   lineage?: string
   /** The compiled SQL the model has, in place of one that reads both staging models by their relation names. */
   compiledSql?: string
+  /** The compiled SQL of other models, by the file the manifest names for them. */
+  compiledOf?: Record<string, string>
   /** The compiled SQL is older than the model's file. */
   compiledStale?: boolean
   /** The manifest's doc blocks. */
@@ -326,6 +328,7 @@ async function start($: any, on: any, options: Options = {}) {
   let heldManifest = options.holdManifest
   on('fs.read', (_: unknown, e: { path: string }) => {
     if (e.path === `${ROOT}/dbt_project.yml`) return { value: "name: 'shop'\n" }
+    if (e.path.includes('/target/compiled/') && options.compiledOf) for (const [file, sql] of Object.entries(options.compiledOf)) if (e.path.endsWith(`/${file}`)) return { value: sql }
     if (e.path.includes('/target/compiled/')) return { value: options.compiledSql ?? defaultCompiledSql(options.manifest) }
     if (e.path === MANIFEST_PATH && options.manifest && heldManifest) {
       const wait = heldManifest
@@ -1376,10 +1379,19 @@ const JAFFLE_PARENTS = (orders: string, ordersColumns: Record<string, string>) =
   'model.shop.orders': node('orders', ordersColumns, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, original_file_path: 'models/orders.sql', raw_code: orders }),
 })
 
+const JAFFLE_PARENT_SQL = {
+  'models/staging/stg_orders.sql': 'select id as order_id, status from "raw"."main"."raw_orders"',
+  'models/staging/stg_payments.sql': 'select id as payment_id, order_id, amount from "raw"."main"."raw_payments"',
+}
+const withFiles = (manifest: any) => {
+  manifest['model.shop.stg_orders'].original_file_path = 'models/staging/stg_orders.sql'
+  manifest['model.shop.stg_payments'].original_file_path = 'models/staging/stg_payments.sql'
+  return manifest
+}
 const JAFFLE_COMPILED = JAFFLE_ORDERS_SQL.replace("{{ ref('stg_orders') }}", '"db"."main"."stg_orders"').replace("{{ ref('stg_payments') }}", '"db"."main"."stg_payments"')
 
 test("/propagate follows orders.status and orders.order_id through the CTE chain to stg_orders, not stg_payments", async ($, on) => {
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, compiledSql: JAFFLE_COMPILED, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: '{{ doc("orders_status") }}', order_id: 'The order key.', amount: 'Total.' }) })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, compiledSql: JAFFLE_COMPILED, compiledOf: JAFFLE_PARENT_SQL, manifest: withFiles(JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: '{{ doc("orders_status") }}', order_id: 'The order key.', amount: 'Total.' })) })
   const status: any = await propagate($, 'orders.status')
   expect(status.text).toContain('orders.status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
   expect(status.text).not.toContain('stg_payments')
@@ -1389,7 +1401,7 @@ test("/propagate follows orders.status and orders.order_id through the CTE chain
 })
 
 test("/propagate says it can't tell for orders.amount: it is a sum computed in a CTE, so no parent is named", async ($, on) => {
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, compiledSql: JAFFLE_COMPILED, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: 'x', order_id: 'The order key.', amount: 'Total.' }) })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, compiledSql: JAFFLE_COMPILED, compiledOf: JAFFLE_PARENT_SQL, manifest: withFiles(JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: 'x', order_id: 'The order key.', amount: 'Total.' })) })
   const out: any = await propagate($, 'orders.amount')
   expect(out.text).not.toContain('comes from')
   expect(out.text).not.toContain('stg_payments')
@@ -1477,6 +1489,10 @@ const CANNOT_TELL = [
   ['a CTE computes the column', LINEAGE(), false, 'with a as (select upper(status) as status from "db"."main"."stg_orders") select * from a'],
   ['a CTE reads the column through an alias that names no table', LINEAGE(), false, 'with a as (select z.status from "db"."main"."stg_orders" p join "db"."main"."stg_payments" q using (order_id)) select * from a'],
   ['the column goes through two stars over a join of both parents', LINEAGE(), false, 'with a as (select * from "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)) select * from a'],
+  ['a CTE has a column list that swaps two names', LINEAGE(), false, 'with c(status, other) as (select upper(other) as other, status from "db"."main"."stg_orders") select status from c'],
+  ['a CTE has a column list over a star', LINEAGE(), false, 'with c(order_id, status) as (select * from "db"."main"."stg_orders") select status from c'],
+  ['a CTE has a column list over a join that puts the other side under the name', LINEAGE(), false, 'with c(status, order_id) as (select p.order_id, o.status from "db"."main"."stg_payments" p join "db"."main"."stg_orders" o using (order_id)) select status from c'],
+  ['a CTE has a column list and no column of the select list is aggregated by name', LINEAGE(), false, 'with c(order_id, status) as (select status, sum(order_id) as s from "db"."main"."stg_orders" group by status) select status from c'],
 ] as readonly (readonly [string, string | undefined, boolean, string?])[]
 for (const [what, lineage, compiledStale, compiledSql] of CANNOT_TELL) {
   test(`/propagate says it can't tell, and offers nothing, when ${what}`, async ($, on) => {
@@ -1489,6 +1505,17 @@ for (const [what, lineage, compiledStale, compiledSql] of CANNOT_TELL) {
     const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
     expect(await pane.find({ type: 'Button', text: /Copy / })).toBeUndefined()
     await pane.unmount()
+  })
+}
+
+for (const sql of ['select current_date from "db"."main"."stg_orders"', 'select CURRENT_DATE as "current_date" from "db"."main"."stg_orders"']) {
+  test(`/propagate says it can't tell for a constant with the name of a parent column: ${sql.slice(7, 30)}`, async ($, on) => {
+    const manifest = JAFFLE_PARENTS("select current_date from {{ ref('stg_orders') }}", { current_date: 'Today.' })
+    manifest['model.shop.stg_orders'] = node('stg_orders', { current_date: 'Today.' }, { patch_path: 'shop://models/staging/schema.yml' })
+    await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest, compiledSql: sql })
+    const out: any = await propagate($, 'orders.current_date')
+    expect(out.text).not.toContain('it comes from')
+    expect(out.text).not.toContain('[ Copy')
   })
 }
 
