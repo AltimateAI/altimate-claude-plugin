@@ -702,6 +702,8 @@ export interface CteProfileState {
   status: 'listing' | 'running' | 'stopping' | 'done' | 'stopped' | 'failed'
   rows: CteRow[]
   message?: string
+  /** The model's SQL file, when the run found it. */
+  file?: string
   /** The row the terminal pane has chosen (its clause, name and line), whether its SQL is open, and one line about the last copy or ask. */
   selected?: string
   showSql?: boolean

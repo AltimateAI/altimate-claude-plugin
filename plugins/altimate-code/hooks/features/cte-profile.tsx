@@ -13,6 +13,7 @@ import type { CteProfileState, CteRow, CteTier } from '../../types'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { creditsRefusal, later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
+import { forgetModelFiles, lastRememberedModelFile, nameOfPath, NOT_A_MODEL_FILE, rememberModelFile, rememberedModelFile, resolveModelFile } from '../model-file'
 import { setStatusPart } from '../status-line'
 import { clip, cteSpan, fit, fitMiddle, shortPath } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -32,9 +33,8 @@ const NEEDS_NEWER = 'Profile CTEs needs a newer altimate-code (one with the dbt_
 
 const stateAtom = atom({ plugin: 'altimate-code', key: 'cteProfile' } as const, null as CteProfileState | null)
 
-// Per conversation: the model last read or edited (what a bare /profile-ctes profiles) and the result
-// Claude has not been handed yet.
-let lastModelPath: string | null = null
+// Per conversation: the result Claude has not been handed yet. (The model files it read, and so what a bare
+// /profile-ctes profiles, are kept by model-file.ts.)
 let pendingContext: string | null = null
 // A run is going (claimed synchronously by the command), and the session it belongs to: a /clear or a
 // reload starts a new generation, which ends the old run's loop and keeps its result from Claude.
@@ -128,6 +128,9 @@ function oneLine(text: string, max: number): string {
   return JSON.stringify(line.length > max ? `${line.slice(0, max)}…` : line)
 }
 
+/** A model's name for a plain line: its file's name, control characters out, cut at 80. */
+const modelName = (model: string) => nameOfPath(model).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, 80)
+
 /** The most the note for Claude holds. */
 const MAX_NOTE = 3000
 
@@ -185,7 +188,7 @@ async function openPane($: EngineInterface) {
 function modelFor(argument: string): string | null {
   const named = argument.trim()
   if (named) return named
-  return lastModelPath
+  return lastRememberedModelFile()
 }
 
 /** The positions of the CTEs a CTE reads, as altimate-code lists them; null from an altimate-code that does not say. */
@@ -214,12 +217,17 @@ async function profile($: EngineInterface, model: string, generation: number) {
       await update($, stateAtom, (): CteProfileState => ({ model, status: 'done', rows: [], message: `${model} has no CTEs.` }))
       return
     }
+    // The model's file, for the lines of a CTE: found once per run, from what the project says.
+    const given = [listed.metadata?.file, listed.metadata?.path, listed.metadata?.original_file_path, listed.metadata?.filePath].find((one): one is string => typeof one === 'string' && /\.sql$/i.test(one)) ?? null
+    const file = await resolveModelFile($, model, given).catch(() => null)
+    if (!current()) return
     // A Stop pressed while the list was coming ends the run before any query.
     let asked = false
     await update($, stateAtom, (prev): CteProfileState => {
       asked = prev?.status === 'stopping'
       return {
         model,
+        ...(file && { file }),
         status: asked ? 'stopping' : 'running',
         rows: list.map(one => {
           const reads = readsOf(one.reads)
@@ -360,11 +368,11 @@ export function register(on: On, context: FeatureContext) {
 const ROW = 'cte-row-'
 const rowId = (row: CteRow) => `${row.clause}-${row.name}-${row.line}`
 
-/** The model's file for the lines of a CTE: the path the run was given, else the one Claude last read when it has that model's name. */
+/** The model's file for the lines of a CTE: the one the run found, else one the main agent has read since. */
 function fileOf(state: CteProfileState): string | null {
-  const base = (path: string) => path.replace(/\\/g, '/').split('/').pop()!.replace(/\.sql$/i, '').toLowerCase()
+  if (state.file) return state.file
   if (/\.sql$/i.test(state.model)) return state.model
-  return lastModelPath && base(lastModelPath) === state.model.toLowerCase() ? lastModelPath : null
+  return rememberedModelFile(nameOfPath(state.model))
 }
 
 /** The terminal pane: a header, the CTEs as an aligned table slowest first with a bar for each one's own time, the chosen CTE's detail, and the keys that work. */
@@ -443,15 +451,16 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
           {chosen.reads?.length ? <Text dimColor>{`Reads ${chosen.reads.map(at => state.rows[at]?.name).filter(Boolean).join(', ')}.`}</Text> : null}
         </Box>
       )}
-      {chosen && state.showSql && (
+      {chosen && !file && <Text dimColor>{`Couldn't find ${modelName(state.model)}.sql in this project; run /profile-ctes models/${modelName(state.model)}.sql`}</Text>}
+      {chosen && file && state.showSql && (
         <Box key="sql" flexDirection="column" marginTop={1}>
           <Text bold>{span && file ? `${chosen.name} · CTE · lines ${span.start}-${span.end} of ${shortPath(file)}` : `${chosen.name} · CTE`}</Text>
-          {span && Code ? <Code key="sql-code" source={span.text} language="sql" startLine={span.start} wrap="wrap" /> : <Text dimColor>{file ? `No CTE named ${chosen.name} in ${shortPath(file)}.` : 'The model file has not been read in this session, so its lines are not shown.'}</Text>}
+          {span && Code ? <Code key="sql-code" source={span.text} language="sql" startLine={span.start} wrap="wrap" /> : <Text dimColor>{`No CTE named ${chosen.name} in ${shortPath(file!)}.`}</Text>}
         </Box>
       )}
       {state.note && <Text color="success">{state.note}</Text>}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
-        {ordered.length > 0 && <Text dimColor>↑↓ select · enter show SQL ·</Text>}
+        {ordered.length > 0 && <Text dimColor>{file ? '↑↓ select · enter show SQL ·' : '↑↓ select ·'}</Text>}
         {chosen && file && <Button key="cte-copy" plain hotkey="c" label="copy" onPress={copy} />}
         {chosen && file && <Text dimColor>·</Text>}
         {running && <Button key="cte-stop" plain hotkey="s" label="stop" onPress={() => later($, () => requestStop($))} />}
@@ -545,7 +554,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
 export async function sessionStart($: EngineInterface, e: Args<'session.start'>) {
   sessionGeneration++
   active = false
-  lastModelPath = null
+  forgetModelFiles()
   pendingContext = null
   // The state outlives a reload, the run that was filling it does not.
   await interrupt($)
@@ -561,7 +570,7 @@ export async function turnComplete($: EngineInterface, e: Args<'turn.complete'>,
 export async function sessionEnd($: EngineInterface, e: Args<'session.end'>) {
   sessionGeneration++
   active = false
-  lastModelPath = null
+  forgetModelFiles()
   pendingContext = null
   await interrupt($)
 }
@@ -615,7 +624,7 @@ export async function readOrEditAfter($: EngineInterface, e: FileCall, result: T
   // This only remembers the model a bare /profile-ctes means; it never starts a profile.
   // A subagent's reads are not the user's model, and a build or package file is not one to profile.
   const own = !(e as { agentId?: string }).agentId
-  if (own && /\.sql$/i.test(file.path) && !/(^|[\\/])(target|dbt_packages|dbt_modules)[\\/]/i.test(file.path)) lastModelPath = file.path
+  if (own && /\.sql$/i.test(file.path) && !NOT_A_MODEL_FILE.test(file.path)) rememberModelFile(file.path)
   return handOver(e as { agentId?: string })
 }
 
