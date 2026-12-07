@@ -335,7 +335,7 @@ const MAX_SHOWN = 200
 const DOC_REF = /\{\{\s*doc\s*\(\s*(["'])([^"']+)\1\s*(?:,\s*(["'])([^"']*)\3\s*)?\)\s*\}\}/g
 const DOC_BLOCK = /\{%-?\s*docs\s+([\w.-]+)\s*-?%\}([\s\S]*?)\{%-?\s*enddocs\s*-?%\}/g
 
-type RawNode = { resource_type?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }>; depends_on?: { nodes?: string[] } }
+type RawNode = { resource_type?: string; alias?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }>; depends_on?: { nodes?: string[] } }
 type LoadedManifest = { nodes: Record<string, RawNode>; docs: Record<string, { name?: string; block_contents?: string; package_name?: string }> }
 
 async function loadManifest($: EngineInterface, path: string): Promise<LoadedManifest | null> {
@@ -1120,178 +1120,52 @@ function mentionsColumn(node: RawNode, yamlText: string | null, column: string):
 
 type Source = { model: string; column: string }
 
-const NOT_AN_ALIAS = new Set(['on', 'where', 'group', 'order', 'limit', 'left', 'right', 'inner', 'outer', 'full', 'cross', 'join', 'union', 'using', 'having', 'qualify', 'window'])
+/** A name as the lineage tool prints it: its quotes taken off. */
+const bare = (name: string) => name.replace(/^"|"$/g, '')
 
-/** The text inside the parenthesis that opens at `open`, and the index after its closing one. */
-function balanced(text: string, open: number): { body: string; end: number } | null {
-  let depth = 0
-  for (let i = open; i < text.length; i++) {
-    if (text[i] === '(') depth++
-    else if (text[i] === ')' && --depth === 0) return { body: text.slice(open + 1, i), end: i + 1 }
+/** The edges the lineage tool printed for one output column: `"table"."column" → output (Kind)`. */
+function lineageEdges(text: string, output: string): { table: string; column: string; kind: string }[] | null {
+  const out: { table: string; column: string; kind: string }[] = []
+  for (const line of text.split('\n')) {
+    const edge = /^\s*((?:"[^"]+"\s*\.\s*)+"[^"]+")\s*→\s*(\S+)\s*\(([^)]*)\)\s*$/.exec(line)
+    if (!edge || !sameName(edge[2]!, output)) continue
+    const names = [...edge[1]!.matchAll(/"([^"]+)"/g)].map(one => one[1]!)
+    if (names.length < 2) return null
+    out.push({ table: names[names.length - 2]!, column: names[names.length - 1]!, kind: edge[3]!.trim() })
   }
-  return null
-}
-
-/** Splits at a separator that is not inside parentheses. */
-function topLevel(text: string, separator: RegExp): string[] {
-  const parts: string[] = []
-  let depth = 0
-  let from = 0
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === '(') depth++
-    else if (text[i] === ')') depth--
-    else if (depth === 0) {
-      const hit = separator.exec(text.slice(i))
-      if (hit && hit.index === 0 && hit[0].length) {
-        parts.push(text.slice(from, i))
-        i += hit[0].length - 1
-        from = i + 1
-      }
-    }
-  }
-  parts.push(text.slice(from))
-  return parts
-}
-
-/** The output names of a plain `select a, b as c from ...` branch, in order; null when a star or an unnamed expression hides one. */
-function selectOutputs(body: string): string[] | null {
-  const select = /^\s*select\s+(?:distinct\s+)?/i.exec(body)
-  if (!select) return null
-  const parts = topLevel(body.slice(select[0].length), /^\bfrom\b/i)
-  if (parts.length !== 2) return null
-  const names: string[] = []
-  for (const item of topLevel(parts[0]!, /^,/).map(one => one.trim())) {
-    const simple = /^(?:\w+\.)?([A-Za-z_]\w*)(?:\s+as\s+(\w+))?$/i.exec(item)
-    const named = simple ? (simple[2] ?? simple[1]!) : /\bas\s+(\w+)$/i.exec(item)?.[1]
-    if (!named) return null
-    names.push(named.toLowerCase())
-  }
-  return new Set(names).size === names.length ? names : null
-}
-
-/** SQL with its comments gone and each string literal made inert, so a comma or a join inside either is never read as SQL. */
-function bareSql(text: string): string {
-  return text.replace(/\$(\w*)\$[\s\S]*?\$\1\$|'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\//g, hit => (hit.startsWith('$') || hit.startsWith("'") ? "'_'" : ' '))
-}
-
-/** Whether bareSql left something the hand lexer does not understand: an unclosed dollar quote, string or comment, a nested comment, or a backtick or bracket identifier with no matching end. */
-function unreadable(bare: string): boolean {
-  const left = bare.replace(/"[^"]*"|`[^`]*`|\[[^\]]*\]/g, ' ')
-  return /\$\w*\$|'|\/\*|\*\/|[`"[\]]/.test(left)
-}
-
-/** Whether a model's SQL puts the column in its select list, as itself or under that name; reading it in a join or filter does not count. */
-function selectsColumn(code: string, column: string): boolean {
-  const name = escapeRe(column)
-  const text = bareSql(code.replace(/\{#[\s\S]*?#\}/g, ' '))
-  return new RegExp(`(?:\\bselect\\b|,)\\s*(?:distinct\\s+)?(?:\\w+\\.)?${name}\\s*(?:,|\\bfrom\\b|$)`, 'im').test(text) || new RegExp(`\\bas\\s+${name}\\b`, 'i').test(text)
+  return out
 }
 
 /**
- * Which model's column a column of a model's SQL is read from, through its CTEs, a rename (`status as order_status`)
- * and a `select *`. An empty list means the SQL computes it (nothing upstream can take its description); null means the SQL
- * does not say (a union, a subquery, a macro): the caller must not guess.
+ * The parent column the SQL parser's column lineage says a column of the model is read from, taken from the model's
+ * compiled SQL (a file at least as new as the model's own). Null, and nothing offered, when the compiled SQL is
+ * missing or older, the tool is missing, fails or runs out of time, the column is a calculation (or one the parser
+ * is not sure of), or the lineage names a table that is not one parent or more than one column.
  */
-export function traceColumn(code: string, column: string): Source[] | null {
-  // Which model is read depends on a variable: the SQL does not say.
-  if (/\{%-?\s*(?:if|elif|else)\b/.test(code)) return null
-  const text = bareSql(code
-    .replace(/\{#[\s\S]*?#\}/g, ' ')
-    .replace(/\{\{\s*ref\s*\(\s*(?:(["'])[^"']*\1\s*,\s*)?(["'])([^"']+)\2[^)]*\)\s*\}\}/g, (_all, _q1, _q2, name: string) => ` __ref__${name} `)
-    .replace(/\{\{[\s\S]*?\}\}/g, ' __expr__ ')
-    .replace(/\{%[\s\S]*?%\}/g, ' '))
-  if (unreadable(text)) return null
-  const ctes = new Map<string, string>()
-  let rest = text
-  const head = /^\s*with\s+/i.exec(text)
-  if (head) {
-    let at = head[0].length
-    for (;;) {
-      const one = /^\s*(?:recursive\s+)?(\w+)\s+as\s*(?:materialized\s+|not\s+materialized\s+)?\(/i.exec(text.slice(at))
-      if (!one) break
-      const open = at + one[0].length - 1
-      const inner = balanced(text, open)
-      if (!inner) return null
-      ctes.set(one[1]!.toLowerCase(), inner.body)
-      at = inner.end
-      const comma = /^\s*,/.exec(text.slice(at))
-      if (!comma) break
-      at += comma[0].length
-    }
-    rest = text.slice(at)
+async function lineageParent($: EngineInterface, project: Project, node: RawNode, parents: RawNode[], column: string): Promise<Source | null> {
+  if (!node.package_name || !node.original_file_path) return null
+  const compiledPath = `${project.manifest.replace(/[\\/][^\\/]*$/, '')}/compiled/${node.package_name}/${node.original_file_path.replace(/^[\\/]+/, '')}`
+  const [compiledStat, sourceStat] = await Promise.all([$.fs.stat(compiledPath).catch(() => null), $.fs.stat(`${project.root}/${node.original_file_path}`).catch(() => null)])
+  if (!compiledStat || (sourceStat && sourceStat.mtimeMs > compiledStat.mtimeMs)) return null
+  const sql = await $.fs.read(compiledPath).catch(() => null)
+  if (!sql || !String(sql).trim()) return null
+  // The parents' columns, so the parser can place a bare or starred column in one of them.
+  const tables: Record<string, { columns: { name: string; type: string }[] }> = {}
+  for (const parent of parents) {
+    const key = (parent.alias ?? parent.name)!.toLowerCase()
+    if (tables[key]) return null
+    tables[key] = { columns: Object.values(parent.columns ?? {}).flatMap(one => (one.name ? [{ name: one.name, type: 'VARCHAR' }] : [])) }
   }
-  const wanted = column.toLowerCase()
-  const walk = (body: string, name: string, depth: number): Source[] | null => {
-    if (depth > 12) return null
-    const branches = topLevel(body, /^\bunion\b(?:\s+all)?/i)
-    if (branches.length > 1) {
-      // A union lines its branches up by position, not by name.
-      const outputs = branches.map(one => selectOutputs(one))
-      if (outputs.some(one => !one)) return null
-      const at = outputs[0]!.indexOf(name)
-      if (at < 0) return null
-      const out: Source[] = []
-      for (let i = 0; i < branches.length; i++) {
-        const theirs = outputs[i]![at]
-        if (!theirs) return null
-        const found = walk(branches[i]!, theirs, depth + 1)
-        if (!found) return null
-        out.push(...found)
-      }
-      return out
-    }
-    const select = /^\s*select\s+(?:distinct\s+)?/i.exec(body)
-    if (!select) return null
-    const after = body.slice(select[0].length)
-    const parts = topLevel(after, /^\bfrom\b/i)
-    if (parts.length !== 2) return null
-    const items = topLevel(parts[0]!, /^,/).map(one => one.trim())
-    const fromText = parts[1]!
-    if (fromText.includes('(')) return null
-    const sources = new Map<string, string>()
-    for (const hit of fromText.matchAll(/(?:^|\bjoin\b|,)\s*([\w.]+)(?:\s+(?:as\s+)?(\w+))?/gi)) {
-      const target = hit[1]!.toLowerCase()
-      const alias = hit[2] && !NOT_AN_ALIAS.has(hit[2].toLowerCase()) ? hit[2].toLowerCase() : target
-      sources.set(alias, target)
-      sources.set(target, target)
-    }
-    const single = new Set(sources.values()).size === 1 ? [...sources.values()][0]! : null
-    const read = (alias: string | undefined, col: string): Source[] | null => {
-      const target = alias ? sources.get(alias.toLowerCase()) : single
-      if (!target) return null
-      if (target.includes('__expr__')) return null
-      if (target.startsWith('__ref__')) return [{ model: target.slice(7), column: col }]
-      const inner = ctes.get(target)
-      if (inner) return walk(inner, col, depth + 1)
-      return []
-    }
-    for (const item of items) {
-      const star = /^(?:(\w+)\.)?\*$/.exec(item)
-      if (star) {
-        if (!star[1] && !single) return null
-        continue
-      }
-      const simple = /^(?:(\w+)\.)?([A-Za-z_]\w*)(?:\s+as\s+(\w+))?$/i.exec(item)
-      const out = (simple ? (simple[3] ?? simple[2]!) : (/\bas\s+(\w+)$/i.exec(item)?.[1] ?? '')).toLowerCase()
-      if (out !== name) continue
-      if (!simple) return []
-      if (simple[2] === '__expr__') return null
-      return read(simple[1], simple[2]!)
-    }
-    // No item names it: a `select *` carries it, from every source it reads.
-    const stars = items.filter(one => /^(?:\w+\.)?\*$/.test(one))
-    if (!stars.length) return null
-    const out: Source[] = []
-    for (const one of stars) {
-      const alias = /^(\w+)\./.exec(one)?.[1]
-      if (!alias && !single) return null
-      const through = read(alias, name)
-      if (through === null) return null
-      out.push(...through)
-    }
-    return out
-  }
-  return walk(rest, wanted, 0)
+  const result = await runTool($, 'altimate_core_column_lineage', { sql: String(sql), schema_context: { tables } }, { cliOnly: true, until: (await $.clock.now()) + 20_000 }).catch(() => null)
+  if (!result?.ok || typeof result.text !== 'string') return null
+  const edges = lineageEdges(result.text, column)
+  if (!edges || !edges.length || edges.some(edge => edge.kind === 'Transformation')) return null
+  const found = new Map<string, { table: string; column: string }>()
+  for (const edge of edges) found.set(`${edge.table.toLowerCase()}\u0000${edge.column.toLowerCase()}`, edge)
+  if (found.size !== 1) return null
+  const [only] = [...found.values()]
+  const parent = parents.filter(one => sameName(bare(only!.table), one.alias ?? one.name!))
+  return parent.length === 1 ? { model: parent[0]!.name!, column: only!.column } : null
 }
 
 type Upstream = { node: RawNode; model: string; column: string; raw: string; file: string; candidate: DocsCandidate }
@@ -1303,7 +1177,7 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
     const parent = manifest.nodes[id]
     if (parent && parent.resource_type === 'model' && parent.name) parents.push(parent)
   }
-  const traced = traceColumn(node.raw_code ?? node.raw_sql ?? '', column)
+  const traced = await lineageParent($, project, node, parents, column)
   const build = async (parent: RawNode, wanted: string): Promise<Upstream | null> => {
     const patch = parent.patch_path ? `${project.root}/${parent.patch_path.replace(/^[^:]*:\/\//, '')}` : null
     const text = patch ? await $.fs.read(patch).catch(() => null) : null
@@ -1318,39 +1192,20 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
       }
     }
     const known = columnOf(parent, wanted)
-    if (!known && !written && !(text != null && parent.name && new RegExp(`^\\s*-\\s+name:\\s*['\"]?${escapeRe(wanted)}['\"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(String(text), parent.name))) && !selectsColumn(parent.raw_code ?? parent.raw_sql ?? '', wanted)) return null
+    if (!known && !written && !(text != null && parent.name && new RegExp(`^\\s*-\\s+name:\\s*['\"]?${escapeRe(wanted)}['\"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(String(text), parent.name))) ) return null
     const raw = written ? written.description : text != null ? '' : collapse(known?.description ?? '')
     const name = written?.column ?? known?.name ?? wanted
     return { node: parent, model: parent.name!, column: name, raw, file: tidy(file ?? `${project.root}/${parent.original_file_path ?? ''}`), candidate: { model: parent.name!, id: parent.unique_id ?? '', column: name, lens: UNSURE } }
   }
-  const found: Upstream[] = []
+  // The parser's lineage names the parent column; otherwise nothing is offered and the models that have a column of that name are only listed.
   if (traced) {
-    // The SQL says which models it reads the column from, and under what name.
-    for (const parent of parents) {
-      for (const source of traced.filter(one => sameName(one.model, parent.name!))) {
-        const one = await build(parent, source.column)
-        if (one && !found.some(have => have.model === one.model && have.column === one.column)) found.push(one)
-      }
-    }
-    return { found, unsure: [] }
+    const parent = parents.find(one => sameName(one.name!, traced.model))
+    const one = parent ? await build(parent, traced.column) : null
+    return { found: one ? [one] : [], unsure: one ? [] : [traced.model] }
   }
-  // The SQL does not say: only a parent that really has a column of that name can be it.
-  const has: Upstream[] = []
-  for (const parent of parents) {
-    const one = await build(parent, column)
-    if (one) has.push(one)
-  }
-  if (!has.length) return { found: [], unsure: [] }
-  // The lineage engine may settle it: a parent whose column it traces into this one.
-  const feeding: Upstream[] = []
-  for (const one of has) {
-    const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: one.node.unique_id ?? one.model, column: one.column, change_type: 'modify' }, { until: (await $.clock.now()) + 20_000, cliOnly: true }).catch(() => null)
-    const reach: any[] = Array.isArray(result?.metadata?.column_reach?.models) ? result!.metadata.column_reach.models : []
-    const here = reach.find(model => model?.name === node.name || model?.unique_id === node.unique_id)
-    if (here && Array.isArray(here.columns) && here.columns.some((name: unknown) => sameName(String(name), column))) feeding.push(one)
-  }
-  if (feeding.length) return { found: feeding, unsure: [] }
-  return { found: [], unsure: has.map(one => one.model) }
+  const unsure: string[] = []
+  for (const parent of parents) if (await build(parent, column)) unsure.push(parent.name!)
+  return { found: [], unsure }
 }
 
 /** `/propagate model.column`: that column's description and where it can go, for any column, written this session or not. */

@@ -235,6 +235,10 @@ type Options = {
   stale?: boolean
   newFile?: boolean
   manifest?: Record<string, unknown>
+  /** What the column lineage tool prints for the model's compiled SQL; the tool fails when absent. */
+  lineage?: string
+  /** The compiled SQL is older than the model's file. */
+  compiledStale?: boolean
   /** The manifest's doc blocks. */
   docs?: Record<string, unknown>
   /** The schema file as the edit leaves it, in place of the default. */
@@ -310,7 +314,7 @@ async function start($: any, on: any, options: Options = {}) {
   })
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path === `${ROOT}/dbt_project.yml` || ((e.path === SCHEMA && !options.newFile) || e.path === DOWNSTREAM) || (!options.noManifest && e.path === MANIFEST_PATH) }))
   let checkManifestAt = 1
-  on('fs.stat', (_: unknown, e: { path: string }) => ({ value: { kind: 'file', size: 100, mtimeMs: options.editNewer && e.path.endsWith('.sql') ? 2 : e.path.includes('.altimate-plugin') ? checkManifestAt : 1, isLink: false } }))
+  on('fs.stat', (_: unknown, e: { path: string }) => ({ value: { kind: 'file', size: 100, mtimeMs: options.compiledStale && e.path.includes('/target/compiled/') ? 0 : options.editNewer && e.path.endsWith('.sql') ? 2 : e.path.includes('.altimate-plugin') ? checkManifestAt : 1, isLink: false } }))
   let heldManifest = options.holdManifest
   on('fs.read', (_: unknown, e: { path: string }) => {
     if (e.path === `${ROOT}/dbt_project.yml`) return { value: "name: 'shop'\n" }
@@ -367,6 +371,11 @@ async function start($: any, on: any, options: Options = {}) {
       shows++
       const preview = { data: { is_inline: false, node_name: options.check.node, output_format: 'json', preview: JSON.stringify(options.check.rows), unique_id: `model.shop.${options.check.node}` }, info: { code: 'Q041', level: 'info', msg: '…' } }
       return { value: { exitCode: 0, stdout: JSON.stringify(preview), stderr: '' } }
+    }
+    if (tool === 'altimate_core_column_lineage') {
+      calls.push('cli:lineage')
+      if (options.lineage === undefined) return { value: { exitCode: 1, stdout: JSON.stringify({ status: 'error', output: 'lineage failed', metadata: {} }), stderr: '' } }
+      return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: options.lineage, metadata: { success: true } }), stderr: '' } }
     }
     if (command !== 'tool' || tool === 'docs_share_comments') return { value: { exitCode: 1, stdout: '', stderr: 'not this test' } }
     // The project health check asks for its own tool at session start: not a call this feature makes.
@@ -1213,12 +1222,15 @@ test('an older /propagate request still finding its project when a newer one fin
 // /propagate from either end of a column chain
 // ---------------------------------------------------------------------------------------------------
 
+/** The lineage tool's printout: each row is [table, column, kind, output column]. */
+const LINEAGE = (...rows: [string, string, string, string][]) => `Column Mappings:\n${rows.map(([t, c, , o]) => `  ${o} ← "${t}"."${c}"`).join('\n')}\n\nLineage Edges:\n${rows.map(([t, c, k, o]) => `  "${t}"."${c}" → ${o} (${k})`).join('\n')}`
+const STATUS_FROM_STG = LINEAGE(['stg_orders', 'status', 'Not sure', 'status'])
 const UNION_SQL = "select status from {{ ref('stg_orders') }} union all select status from {{ ref('stg_payments') }}"
 const TABLE_DOC = 'Orders can be one of the following statuses:\n\n| status | description |\n|--------|-------------|\n| placed | Order is placed |'
 const NO_REACH = { column_reach: { models: [], untraced: [], exposures: [] } }
 const CHAIN = (up: string, down: string) => ({
   'model.shop.stg_orders': node('stg_orders', { status: up }),
-  'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders'] }, raw_code: "select status from {{ ref('stg_orders') }}" }),
+  'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders'] }, original_file_path: 'models/orders.sql', raw_code: "select status from {{ ref('stg_orders') }}" }),
 })
 const ORDERS_DOCS = { 'doc.shop.orders_status': { name: 'orders_status', package_name: 'shop', block_contents: TABLE_DOC } }
 const ASK = `description: '{{ doc("orders_status") }}'`
@@ -1231,7 +1243,7 @@ test('a description is previewed as its first plain sentence, without table rows
 })
 
 test('/propagate at the end of a chain says where the column comes from, with a plain preview, when both descriptions are the same', async ($, on) => {
-  await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, manifest: CHAIN(TABLE_DOC, TABLE_DOC) })
+  await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: CHAIN(TABLE_DOC, TABLE_DOC) })
   const out: any = await propagate($, 'orders.status')
   expect(out.text).toContain('orders.status: "Orders can be one of the following statuses…"')
   expect(out.text).not.toContain('|')
@@ -1246,7 +1258,7 @@ test('/propagate on a column nothing reads says no column below it uses it', asy
 })
 
 test('/propagate at the end of a chain with another upstream description offers the copy either way, and a button sends the one chosen', async ($, on) => {
-  const { clock, submitted } = await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, manifest: CHAIN('Status of the order.', TABLE_DOC) })
+  const { clock, submitted } = await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: CHAIN('Status of the order.', TABLE_DOC) })
   const out: any = await propagate($, 'orders.status')
   await clock.settle()
   expect(out.text).toContain('comes from stg_orders.status, which says "Status of the order."')
@@ -1265,7 +1277,7 @@ test('/propagate at the end of a chain with another upstream description offers 
 })
 
 test('/propagate at the end of a chain whose upstream has no description offers it upstream only', async ($, on) => {
-  await start($, on, { reach: NO_REACH, manifest: CHAIN('', 'Status of the order.') })
+  await start($, on, { reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: CHAIN('', 'Status of the order.') })
   const out: any = await propagate($, 'orders.status')
   expect(out.text).toContain('comes from stg_orders.status, which has no description')
   expect(out.text).toContain("[ Copy orders.status's description to stg_orders.status ]")
@@ -1273,7 +1285,7 @@ test('/propagate at the end of a chain whose upstream has no description offers 
 })
 
 test('/propagate on an undescribed column offers what it comes from, here', async ($, on) => {
-  await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, manifest: CHAIN(TABLE_DOC, '') })
+  await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: CHAIN(TABLE_DOC, '') })
   const out: any = await propagate($, 'orders.status')
   expect(out.text).toContain('orders.status has no description.')
   expect(out.text).toContain('It comes from stg_orders.status, which says "Orders can be one of the following statuses…"')
@@ -1285,25 +1297,9 @@ test('a markdown description without a table is read down to its first sentence 
   expect(plainText('Plain text. With two sentences.')).toBe('Plain text. With two sentences.')
 })
 
-test('/propagate at the end of a chain with two parents offers each as one copy of this column, and the descriptions agreeing withdraws it', async ($, on) => {
-  const two = (up: string) => ({
-    'model.shop.stg_orders': node('stg_orders', { status: up }),
-    'model.shop.stg_payments': node('stg_payments', { status: up }),
-    'model.shop.orders': node('orders', { status: 'Paid.' }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, raw_code: UNION_SQL }),
-  })
-  const { clock } = await start($, on, { reach: NO_REACH, manifest: two('Other.') })
-  const out: any = await propagate($, 'orders.status')
-  await clock.settle()
-  expect(out.text).toContain("[ Copy orders.status's description to stg_orders.status ]")
-  expect(out.text).toContain("[ Copy orders.status's description to stg_payments.status ]")
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await pane.find({ type: 'Button', text: "Copy orders.status's description to stg_payments.status" })).toBeDefined()
-  await pane.unmount()
-})
-
 test('an offer to copy from the parent is withdrawn when the descriptions then agree', async ($, on) => {
   let up = 'Other.'
-  await start($, on, { reach: NO_REACH, manifest: new Proxy({}, { get: (_t, k) => (CHAIN(up, 'Paid.') as any)[k], ownKeys: () => Object.keys(CHAIN(up, '')), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (CHAIN(up, 'Paid.') as any)[k] }) }) as any })
+  await start($, on, { reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: new Proxy({}, { get: (_t, k) => (CHAIN(up, 'Paid.') as any)[k], ownKeys: () => Object.keys(CHAIN(up, '')), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (CHAIN(up, 'Paid.') as any)[k] }) }) as any })
   await propagate($, 'orders.status')
   up = 'Paid.'
   const out: any = await propagate($, 'orders.status')
@@ -1318,46 +1314,9 @@ test('single emphasis and links in a doc block are read down to the first senten
   expect(plainText('See [the guide](http://x.test/y) for more. Then more.')).toBe('See the guide for more…')
 })
 
-test('pressing one parent\'s copy leaves the offer to the other parent, and an undescribed column drops its own offer to the parent', async ($, on) => {
-  const two = (down: string) => ({
-    'model.shop.stg_orders': node('stg_orders', { status: 'Other.' }),
-    'model.shop.stg_payments': node('stg_payments', { status: 'Another.' }),
-    'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, raw_code: UNION_SQL }),
-  })
-  let down = 'Paid.'
-  const { clock, submitted } = await start($, on, { reach: NO_REACH, manifest: new Proxy({}, { get: (_t, k) => (two(down) as any)[k], ownKeys: () => Object.keys(two(down)), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (two(down) as any)[k] }) }) as any })
-  await propagate($, 'orders.status')
-  await clock.settle()
-  let pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await pane.press({ key: `docs-copy-${MANIFEST_PATH}|orders.status>model.shop.stg_orders.status` })
-  await clock.settle()
-  await pane.unmount()
-  expect(submitted).toHaveLength(1)
-  expect(submitted[0]).toContain('"stg_orders.status"')
-  expect(submitted[0]).not.toContain('"stg_payments.status"')
-  pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await pane.find({ type: 'Button', text: "Copy orders.status's description to stg_payments.status" })).toBeDefined()
-  await pane.unmount()
-  down = ''
-  await propagate($, 'orders.status')
-  pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await pane.find({ type: 'Button', text: "Copy orders.status's description to stg_payments.status" })).toBeUndefined()
-  expect(await pane.find({ type: 'Button', text: "Copy stg_payments.status's description to orders.status" })).toBeDefined()
-  await pane.unmount()
-})
-
-const TWO_PARENTS = (up: () => string, down: string) => {
-  const nodes = () => ({
-    'model.shop.stg_orders': node('stg_orders', { status: up() }),
-    'model.shop.stg_payments': node('stg_payments', { status: 'Another.' }),
-    'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, raw_code: UNION_SQL }),
-  })
-  return new Proxy({}, { get: (_t, k) => (nodes() as any)[k], ownKeys: () => Object.keys(nodes()), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (nodes() as any)[k] }) }) as any
-}
-
 test('/propagate on the parent with agreeing descriptions drops the copy offered from the child to it', async ($, on) => {
   let up = 'Other.'
-  const { clock } = await start($, on, { reach: NO_REACH, manifest: new Proxy({}, { get: (_t, k) => (CHAIN(up, 'Paid.') as any)[k], ownKeys: () => Object.keys(CHAIN(up, '')), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (CHAIN(up, 'Paid.') as any)[k] }) }) as any })
+  const { clock } = await start($, on, { reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: new Proxy({}, { get: (_t, k) => (CHAIN(up, 'Paid.') as any)[k], ownKeys: () => Object.keys(CHAIN(up, '')), getOwnPropertyDescriptor: (_t, k) => ({ enumerable: true, configurable: true, value: (CHAIN(up, 'Paid.') as any)[k] }) }) as any })
   await propagate($, 'orders.status')
   await clock.settle()
   up = 'Paid.'
@@ -1365,34 +1324,6 @@ test('/propagate on the parent with agreeing descriptions drops the copy offered
   await clock.settle()
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await pane.find({ type: 'Button', text: /Copy .*stg_orders.status/ })).toBeUndefined()
-  await pane.unmount()
-})
-
-test('an upstream column with no description, found only in the model SQL, is offered a copy', async ($, on) => {
-  const manifest = {
-    'model.shop.stg_orders': node('stg_orders', {}, { raw_code: 'select id, status from raw_orders' }),
-    'model.shop.orders': node('orders', { status: 'Paid.' }, { depends_on: { nodes: ['model.shop.stg_orders'] }, raw_code: "select status from {{ ref('stg_orders') }}" }),
-  }
-  await start($, on, { reach: NO_REACH, manifest })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).toContain("[ Copy orders.status's description to stg_orders.status ]")
-})
-
-test('Apply keeps the unticked copies of a group the person chooses between', async ($, on) => {
-  const { clock, submitted } = await start($, on, { reach: NO_REACH, manifest: TWO_PARENTS(() => 'Other.', 'Paid.') })
-  await propagate($, 'orders.status')
-  await clock.settle()
-  let pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await pane.press({ key: `docs-pick-${MANIFEST_PATH}|orders.status>model.shop.stg_orders.status` })
-  await clock.settle()
-  await pane.press({ key: 'docs-apply' })
-  await clock.settle()
-  await pane.unmount()
-  expect(submitted).toHaveLength(1)
-  expect(submitted[0]).toContain('"stg_orders.status"')
-  expect(submitted[0]).not.toContain('"stg_payments.status"')
-  pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await pane.find({ type: 'Button', text: "Copy orders.status's description to stg_payments.status" })).toBeDefined()
   await pane.unmount()
 })
 
@@ -1431,152 +1362,46 @@ const JAFFLE_DOCS = { 'doc.shop.orders_status': { name: 'orders_status', package
 const JAFFLE_PARENTS = (orders: string, ordersColumns: Record<string, string>) => ({
   'model.shop.stg_orders': node('stg_orders', { order_id: '', status: '{{ doc("orders_status") }}' }, { patch_path: 'shop://models/staging/schema.yml', raw_code: 'select id as order_id, status from {{ ref("raw_orders") }}' }),
   'model.shop.stg_payments': node('stg_payments', {}, { patch_path: 'shop://models/staging/schema.yml', raw_code: 'select id as payment_id, order_id, payment_method, amount / 100 as amount from {{ ref("raw_payments") }}' }),
-  'model.shop.orders': node('orders', ordersColumns, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, raw_code: orders }),
+  'model.shop.orders': node('orders', ordersColumns, { depends_on: { nodes: ['model.shop.stg_orders', 'model.shop.stg_payments'] }, original_file_path: 'models/orders.sql', raw_code: orders }),
 })
 
-test('/propagate names the one parent a column comes from when the model has two parents and only one has the column', async ($, on) => {
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: '{{ doc("orders_status") }}' }) })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).toContain('orders.status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
-  expect(out.text).not.toContain('stg_payments')
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await pane.find({ type: 'Button', text: /Copy .*stg_payments/ })).toBeUndefined()
-  await pane.unmount()
+test('/propagate names the one parent a column comes from when the model has two parents', async ($, on) => {
+  const lineage = LINEAGE(['stg_orders', 'status', 'Not sure', 'status'], ['stg_orders', 'order_id', 'Not sure', 'order_id'])
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { status: '{{ doc("orders_status") }}', order_id: 'The order key.' }) })
+  const status: any = await propagate($, 'orders.status')
+  expect(status.text).toContain('orders.status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
+  expect(status.text).not.toContain('stg_payments')
+  const key: any = await propagate($, 'orders.order_id')
+  expect(key.text).toContain('comes from stg_orders.order_id')
+  expect(key.text).not.toContain('stg_payments')
 })
 
-test('/propagate on a column the model gets from one parent offers nothing for the other parent that does not have it', async ($, on) => {
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(JAFFLE_ORDERS_SQL, { order_id: 'The order key.' }) })
-  const out: any = await propagate($, 'orders.order_id')
-  expect(out.text).toContain('comes from stg_orders.order_id')
-  expect(out.text).not.toContain('stg_payments')
-})
-
-test('/propagate follows a column renamed in the model to the parent column it was read from', async ($, on) => {
-  const sql = "select status as order_status, order_id from {{ ref('stg_orders') }}"
-  const manifest = JAFFLE_PARENTS(sql, { order_status: '{{ doc("orders_status") }}' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+test('/propagate follows a column renamed in the model to the parent column the lineage says it was read from', async ($, on) => {
+  const lineage = LINEAGE(['stg_orders', 'status', 'Alias', 'order_status'])
+  const manifest = JAFFLE_PARENTS("select status as order_status from {{ ref('stg_orders') }}", { order_status: '{{ doc("orders_status") }}' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage, manifest })
   const out: any = await propagate($, 'orders.order_status')
   expect(out.text).toContain('orders.order_status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
 })
 
-test('/propagate offers nothing and says so when the SQL does not tell which of two parents has the column', async ($, on) => {
-  const sql = "select {{ pick_status() }} as status from {{ ref('stg_orders') }} join {{ ref('stg_payments') }} using (order_id)"
-  const yaml = `${JAFFLE_YAML}      - name: status\n`
-  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
-  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '' }, { raw_code: 'select 1' })
-  await start($, on, { schemaText: yaml, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).toContain("can't tell which model status comes from (stg_orders or stg_payments)")
-  expect(out.text).not.toContain('[ Copy')
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await pane.find({ type: 'Button', text: /Copy / })).toBeUndefined()
-  await pane.unmount()
-})
-
-test('a schema file entry of another model does not make a parent have the column', async ($, on) => {
-  const manifest = JAFFLE_PARENTS("select orders.status from {{ ref('stg_orders') }} as orders", { status: TABLE_DOC })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).not.toContain('stg_payments')
-})
-
-test('/propagate lines a union up by position: the column a branch puts second is the one that feeds the second output', async ($, on) => {
-  const sql = "select status, order_id from {{ ref('stg_orders') }} union all select order_id, status from {{ ref('stg_payments') }}"
-  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
-  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).not.toContain('stg_payments.status')
-  expect(out.text).toContain('stg_payments.order_id')
-})
-
-test('/propagate ignores a join written inside a block comment: the real alias still names the parent', async ($, on) => {
-  const sql = "select o.status from {{ ref('stg_orders') }} o join {{ ref('stg_payments') }} p on o.order_id = p.order_id /* join {{ ref('stg_payments') }} o */"
-  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
-  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).not.toContain('stg_payments.status')
-})
-
-test('/propagate does not count a comma inside a string literal as a column separator in a union', async ($, on) => {
-  const sql = "select 'a as x, b' as label, status, order_id from {{ ref('stg_orders') }} union all select 'pay' as label, status, order_id from {{ ref('stg_payments') }}"
-  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
-  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).not.toContain('stg_payments.order_id')
-})
-
-test('/propagate ignores a join written inside a dollar-quoted string: the real alias still names the parent', async ($, on) => {
-  const sql = "select o.status from {{ ref('stg_orders') }} o join {{ ref('stg_payments') }} p on o.order_id = p.order_id where p.note = $$ join {{ ref('stg_payments') }} o $$"
-  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
-  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).not.toContain('stg_payments.status')
-})
-
-test('/propagate ignores a join inside a tagged dollar quote on a join condition', async ($, on) => {
-  const sql = "select o.status from {{ ref('stg_orders') }} o join {{ ref('stg_payments') }} p on p.note = $q$ join {{ ref('stg_payments') }} o $q$"
-  const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
-  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).not.toContain('stg_payments.status')
-})
-
-test("/propagate says it can't tell when a dollar quote is never closed", async ($, on) => {
-  const sql = "select o.status from {{ ref('stg_orders') }} o join {{ ref('stg_payments') }} p on p.note = $$ join {{ ref('stg_payments') }} o"
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(sql, { status: TABLE_DOC }) })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).not.toContain('stg_orders.status')
-  expect(out.text).not.toContain('stg_payments.status')
-})
-
-test("/propagate says it can't tell for a nested comment or an unmatched backtick", async ($, on) => {
-  const sql = "select o.status from {{ ref('stg_orders') }} o /* a /* b */ join {{ ref('stg_payments') }} o */ join {{ ref('stg_payments') }} p on o.order_id = p.order_id"
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(sql, { status: TABLE_DOC }) })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).not.toContain('stg_payments.status')
-})
-
-test('/propagate offers nothing for the one parent that has the column when the SQL it reads through a macro does not say', async ($, on) => {
-  const sql = "select {{ pick_status() }} as status from {{ ref('stg_orders') }} join {{ ref('stg_payments') }} using (order_id)"
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest: JAFFLE_PARENTS(sql, { status: TABLE_DOC }) })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).toContain("can't tell which model status comes from (stg_orders)")
-  expect(out.text).not.toContain('[ Copy')
-})
-
-test('a parent that only reads the column in a join is not a parent that has it', async ($, on) => {
-  const manifest = JAFFLE_PARENTS("select o.status from {{ ref('stg_orders') }} o join {{ ref('stg_payments') }} p on o.status = p.status", { status: TABLE_DOC })
-  manifest['model.shop.stg_payments'] = node('stg_payments', {}, { raw_code: 'select a.id as payment_id from {{ ref("raw_payments") }} a join x on a.s = x.status' })
-  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).not.toContain('stg_payments')
-})
-
 const CANNOT_TELL = [
-  ['a macro', "select {{ pick_status() }} as status from {{ ref('stg_orders') }}"],
-  ['a conditional ref', "select status from {% if var('p') %} {{ ref('stg_payments') }} {% else %} {{ ref('stg_orders') }} {% endif %}"],
-  ['a union with repeated output names', "select order_id, status from {{ ref('stg_orders') }} union all select status as x, order_id as x from {{ ref('stg_payments') }}"],
+  ['the lineage tool fails', undefined, false],
+  ['the compiled SQL is older than the model', STATUS_FROM_STG, true],
+  ['a union takes it from two parents', LINEAGE(['stg_orders', 'status', 'Transformation', 'status'], ['stg_payments', 'status', 'Transformation', 'status']), false],
+  ['the lineage names two parent columns', LINEAGE(['stg_orders', 'status', 'Not sure', 'status'], ['stg_payments', 'status', 'Not sure', 'status']), false],
+  ['the column is a calculation', LINEAGE(['stg_orders', 'status', 'Transformation', 'status']), false],
+  ['the lineage stops at a block of the model itself', LINEAGE(['orders', 'status', 'Not sure', 'status']), false],
 ] as const
-for (const [what, sql] of CANNOT_TELL) {
-  test(`/propagate says it cannot tell when the model reads ${what}`, async ($, on) => {
-    const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
+for (const [what, lineage, compiledStale] of CANNOT_TELL) {
+  test(`/propagate says it can't tell, and offers nothing, when ${what}`, async ($, on) => {
+    const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: TABLE_DOC })
     manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
-    await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+    await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest, ...(lineage !== undefined && { lineage }), compiledStale })
     const out: any = await propagate($, 'orders.status')
     expect(out.text).toContain("can't tell which model status comes from")
     expect(out.text).not.toContain('[ Copy')
+    const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await pane.find({ type: 'Button', text: /Copy / })).toBeUndefined()
+    await pane.unmount()
   })
 }
-
-test('a parent that only renames the column away does not have it', async ($, on) => {
-  const manifest = JAFFLE_PARENTS("select * from {{ ref('stg_orders') }}", { status: TABLE_DOC })
-  manifest['model.shop.stg_orders'] = node('stg_orders', {}, { raw_code: 'select status as old_status from {{ ref("raw_orders") }}' })
-  await start($, on, { schemaText: '', docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
-  const out: any = await propagate($, 'orders.status')
-  expect(out.text).not.toContain('stg_orders.status')
-})
