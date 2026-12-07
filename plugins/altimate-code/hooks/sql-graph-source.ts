@@ -136,7 +136,8 @@ function catalogOf($: EngineInterface, loaded: Loaded, root: string): Catalog {
   }
 }
 
-export type LocalGraph = { graph: SqlGraphView } | { message: string }
+/** `root` is the project the graph was built from. */
+export type LocalGraph = { graph: SqlGraphView; root: string } | { message: string }
 
 /** The model's SQL graph from its compiled SQL; a message that says what is missing otherwise. */
 export async function localGraph($: EngineInterface, model: string, file: string | null): Promise<LocalGraph> {
@@ -154,7 +155,7 @@ export async function localGraph($: EngineInterface, model: string, file: string
       const sql = loaded && node ? await compiledOf($, loaded, root, node) : null
       if (loaded && node && sql) {
         const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root))
-        return graph ? { graph } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
+        return graph ? { graph, root } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
       }
       if (node) sawModel = true
       // Nothing to read, or it is older than the model's file: one compile of the project, then look again.

@@ -538,6 +538,20 @@ test('terminal: with the model file read, a CTE shows its own lines with real li
   await ui.unmount()
 })
 
+test('terminal: a model file outside the project the graph came from gives no lines of its own', async ($, on) => {
+  const sql = ['with', '  paid as (', '    select order_id', '  )', 'select * from paid'].join('\n')
+  const { clock } = await start($, on, { sql })
+  await $.tool.call({ tool: 'Read', file_path: '/other/models/fct_orders.sql' })
+  await clock.settle()
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'node-cte:paid' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /lines \d+-\d+ of / })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('terminal: a CTE name defined twice in the model file shows the whole formatted SQL, not one of the two definitions', async ($, on) => {
   const file = ['{% if target.name == "prod" %}', 'with paid as (select 1 as a)', '{% else %}', 'with paid as (select 2 as a)', '{% endif %}', 'select * from paid'].join('\n')
   const { clock } = await start($, on, { sql: file })

@@ -4,7 +4,7 @@
 // other files since. The project says where the model lives, so that is asked first.
 import type { EngineInterface } from 'claude-code'
 
-import { projectRoot, projectsBelow, SKIP_DIRS } from './bash-edits'
+import { normalize, projectRoot, projectsBelow } from './bash-edits'
 import { projectLayout } from './lineage-graph'
 import { manifestNodes } from './sql-graph-source'
 
@@ -78,7 +78,7 @@ const insideProject = (relative: string) => /\.sql$/i.test(relative) && !NOT_A_M
  */
 async function searchModels($: EngineInterface, root: string, model: string): Promise<{ hits: string[]; complete: boolean }> {
   const folders = projectLayout(String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))).models
-    .map(folder => folder.replace(/^\.\/+/, '').replace(/^\.$/, '').replace(/\/+$/, ''))
+    .map(folder => normalize(folder).replace(/^\.$/, '').replace(/\/+$/, ''))
     .filter(folder => !folder.startsWith('/') && !folder.replace(/\\/g, '/').split('/').includes('..') && !NOT_A_MODEL_FILE.test(`/${folder}/`))
   const found: string[] = []
   const wanted = `${model}.sql`
@@ -106,7 +106,7 @@ async function searchModels($: EngineInterface, root: string, model: string): Pr
         }
         for (const entry of entries) {
           if (entry.kind === 'dir') {
-            if (!entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name) && !SKIP_DIRS.has(entry.name.toLowerCase())) next.push(`${dir}/${entry.name}`)
+            if (!entry.name.startsWith('.') && !NOT_A_MODEL_FILE.test(`/${entry.name}/`)) next.push(`${dir}/${entry.name}`)
           } else if (entry.name.toLowerCase() === wanted) found.push(`${dir}/${entry.name}`)
         }
       }
@@ -117,12 +117,15 @@ async function searchModels($: EngineInterface, root: string, model: string): Pr
   return { hits: [...new Set(found)], complete }
 }
 
-/** The one file of a model in a project: its manifest's, else the only file of that name in its model folders when the search saw them all. */
-async function inProject($: EngineInterface, root: string, model: string): Promise<string | null> {
+/**
+ * What one project says of a model: its file (the manifest's, else the only file of that name in its model folders),
+ * or that it has none, or that it cannot say (a search cut short, or two files of that name).
+ */
+async function inProject($: EngineInterface, root: string, model: string): Promise<{ file: string | null; unsure: boolean }> {
   const manifest = await fromManifest($, root, model).catch(() => null)
-  if (manifest) return manifest
+  if (manifest) return { file: manifest, unsure: false }
   const { hits, complete } = await searchModels($, root, model).catch(() => ({ hits: [] as string[], complete: false }))
-  return complete && hits.length === 1 ? hits[0]! : null
+  return hits.length === 1 && complete ? { file: hits[0]!, unsure: false } : { file: null, unsure: hits.length > 1 || !complete }
 }
 
 /** The projects a model may be in: the session's, the ones the main agent's reads sit in, and (for a monorepo) the ones below the session folder. */
@@ -164,14 +167,19 @@ export async function resolveModelFile($: EngineInterface, model: string, given:
       for (const root of roots) if (await $.fs.exists(`${root}/${given}`).catch(() => false)) return `${root}/${given}`
     }
   }
-  // The project Claude read the model in answers for itself. Otherwise the projects must agree: two projects that each
-  // have a file of that name leave it open which one is meant, and a guess would show the wrong SQL.
-  const answers: string[] = []
-  for (const [at, root] of roots.entries()) {
-    const path = await inProject($, root, name)
-    if (!path) continue
-    if (at === 0 && readRoot === root) return path
-    if (!answers.includes(path)) answers.push(path)
+  // The project Claude read the model in is the one meant: its answer, or else the file it read. Without such a read
+  // the projects must agree, and a project that cannot say (or two that each hold a file of the name) leaves it open:
+  // a guess would show another project's SQL.
+  if (readRoot) {
+    const own = await inProject($, readRoot, name)
+    return own.file ?? rememberedModelFile(name)
   }
-  return answers.length === 1 ? answers[0]! : rememberedModelFile(name)
+  const answers = new Set<string>()
+  let unsure = false
+  for (const root of roots) {
+    const one = await inProject($, root, name)
+    unsure ||= one.unsure
+    if (one.file) answers.add(one.file)
+  }
+  return answers.size === 1 && !unsure ? [...answers][0]! : rememberedModelFile(name)
 }

@@ -759,3 +759,29 @@ test('a build folder named as a model folder is not searched', async ($, on) => 
 test('a manifest path into a package folder is not a model file', async ($, on) => {
   await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('dbt_packages/pkg/models/customers.sql'), '/proj/dbt_packages/pkg/models/customers.sql': CUSTOMERS } })
 })
+
+test('the project Claude read the model in answers even when it cannot say; another project\'s file is not put in its place', async ($, on) => {
+  const { clock, run } = await start($, on, {
+    cwd: '/mono',
+    files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/mono/a/models/legacy/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': 'select 1' },
+  })
+  await $.tool.call({ tool: 'Read', file_path: '/mono/a/models/customers.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a project whose search could not finish blocks another project\'s single match from being taken as the only one', async ($, on) => {
+  await noFile($, on, { cwd: '/mono', files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS }, unreadable: '/mono/a/models' })
+})
+
+test('a model under a folder named build, dist or venv inside a model folder is found', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/build/customers.sql': CUSTOMERS } })
+})
+
+test('model folders written two ways that reach one folder leave one file, not two', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["models", "models/./marts"]\n', '/proj/models/marts/customers.sql': CUSTOMERS } })
+})
