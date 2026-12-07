@@ -1440,6 +1440,8 @@ const CANNOT_TELL = [
   ['the compiled SQL names the parent unquoted while the manifest quotes it', STATUS_FROM_STG, false, 'select status from db.main.stg_orders join db.main.stg_payments using (order_id)'],
   ['the compiled SQL spells the parent in another case than the manifest', STATUS_FROM_STG, false, 'select status from "db"."main"."STG_ORDERS" join "db"."main"."stg_payments" using (order_id)'],
   ['the compiled SQL reads a database whose name only ends like the parent\'s database', STATUS_FROM_STG, false, 'select status from "otherdb"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL puts a database before the parent\'s relation with spaces around the dot', STATUS_FROM_STG, false, 'select status from archive . "main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL puts a server before the parent\'s whole relation with a space after the dot', STATUS_FROM_STG, false, 'select status from remote_server. "db"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
   ['the parent\'s relation is not in the compiled SQL', STATUS_FROM_STG, false, 'select * from "other"."x"."stg_orders"'],
   ['the column is a calculation', LINEAGE(['stg_orders', 'status', 'Transformation', 'status']), false],
   ['the lineage stops at a block of the model itself', LINEAGE(['orders', 'status', 'Not sure', 'status']), false],
