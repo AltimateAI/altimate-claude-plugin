@@ -65,8 +65,7 @@ async function fromManifest($: EngineInterface, root: string, model: string): Pr
     const versioned = found.filter(node => node.version !== undefined && node.version !== null)
     const declared = versioned.find(node => node.latest_version != null && String(node.version) === String(node.latest_version))
     // Without a declared latest version the highest number is it; versions that are not numbers have no order.
-    const highest = versioned.every(node => Number.isFinite(Number(node.version))) ? [...versioned].sort((x, y) => Number(y.version) - Number(x.version))[0] : undefined
-    const latest = declared ?? highest
+    const latest = declared ?? (versioned.every(node => Number.isFinite(Number(node.version))) ? [...versioned].sort((x, y) => Number(y.version) - Number(x.version))[0] : undefined)
     if (versioned.length !== found.length || !latest) return null
     files = [latest.original_file_path!.replace(/^\.?\/+/, '')]
   }
