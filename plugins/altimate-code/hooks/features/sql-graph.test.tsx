@@ -671,6 +671,9 @@ for (const rows of [30, 50])
     // The SQL block is a window of at least six rows, says where it is, and the columns stop at eight.
     const head = String(((await ui.find({ type: 'Text', text: /^long_one · CTE · formatted SQL · (?:rows|lines) 1–\d+ of \d+$/ })) as any).text)
     expect(Number(/–(\d+) of/.exec(head)![1])).toBeGreaterThanOrEqual(6)
+    // No line is wider than the pane, so none wraps into a row the budget did not count.
+    const wide = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text)).filter(text => !text.includes('\n') && [...text].length > Number((PANE.props as any).bodyColumns))
+    expect(wide).toEqual([])
     await ui.unmount()
   })
 

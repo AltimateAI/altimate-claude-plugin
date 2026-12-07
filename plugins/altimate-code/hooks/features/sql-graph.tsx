@@ -14,7 +14,7 @@ import { localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
-import { collapseBlankLines, columnSources, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
+import { collapseBlankLines, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader, section } from '../desktop-kit'
@@ -385,7 +385,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const nodesNote = table.lines.length > budget.nodeRows ? ` · nodes ${nodeWindow.from + 1}–${nodeWindow.to} of ${table.lines.length}` : ''
   return (
     <Box key="sql-graph" flexDirection="column">
-      <Text key="title" bold>{`${fileName(shown)} · ${flowSummary(flow)}${nodesNote}`}</Text>
+      <Text key="title" bold>{fitMiddle(`${fileName(shown)} · ${flowSummary(flow)}${nodesNote}`, columns)}</Text>
       <Text key="head" dimColor>{table.header}</Text>
       {table.lines.slice(nodeWindow.from, nodeWindow.to).map(row => {
         const selected = row.id === chosen?.id
@@ -397,13 +397,13 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
       })}
       {chosen && (fullReads || sources.length > 0) ? (
         <Box key="detail" flexDirection="column" marginTop={1}>
-          {fullReads && <Text key="reads" dimColor>{`reads: ${fullReads}`}</Text>}
+          {fullReads && <Text key="reads" dimColor>{fitMiddle(`reads: ${fullReads}`, columns)}</Text>}
           {sources.map((line, i) => <Text key={`col-${i}`} dimColor={line.startsWith('…')}>{line}</Text>)}
         </Box>
       ) : null}
       {chosen ? (
         <Box key="sql" flexDirection="column" marginTop={1}>
-          <Text key="sql-head" bold>{`${plain(chosen.name)} · ${kind}${lineRange}${where}`}</Text>
+          <Text key="sql-head" bold>{fitMiddle(`${plain(chosen.name)} · ${kind}${lineRange}${where}`, columns)}</Text>
           {sql === '' ? <Text key="sql-text">(no SQL)</Text> : !clipped && !wrappedSql.wrapped && Code ? (
             <Code key="sql-code" source={sql} language="sql" startLine={span ? span.start : 1} wrap="wrap" />
           ) : (
@@ -413,8 +413,8 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
           )}
         </Box>
       ) : null}
-      {graph.incomplete ? <Text key="incomplete" dimColor>{INCOMPLETE}</Text> : null}
-      {shown.note ? <Text key="note" color="success">{shown.note}</Text> : null}
+      {graph.incomplete ? <Text key="incomplete" dimColor>{fitMiddle(INCOMPLETE, columns)}</Text> : null}
+      {shown.note ? <Text key="note" color="success">{fitMiddle(shown.note, columns)}</Text> : null}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
         <Text dimColor>{`esc close · ↑↓ nodes${clipped ? ' ·' : ''}`}</Text>
         {clipped && sqlWindow.from > 0 ? <Button key="sql-up" plain hotkey="p" label={`SQL ${unit} up`} onPress={() => scrollTo(sqlWindow.from - step)} /> : null}

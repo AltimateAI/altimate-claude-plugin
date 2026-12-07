@@ -487,7 +487,7 @@ const SQL_FLOOR = 2
 const NODES_WHOLE = 10
 const NODE_MIN = 3
 const COLUMN_MIN = 2
-const COLUMN_MAX = 8
+const COLUMN_MAX = 7 // plus the "… N more columns" line: at most 8 lines
 
 /**
  * How many lines each block of the terminal pane gets so the whole pane is at most `height` lines.
@@ -498,7 +498,7 @@ const COLUMN_MAX = 8
 export function paneBudget(input: { height: number; fixed: number; nodes: number; columns: number; reads: boolean; sqlTotal: number; hasChosen: boolean }): PaneBudget {
   const avail = Math.max(0, input.height - input.fixed)
   if (!input.hasChosen) return { nodeRows: Math.min(input.nodes, avail), columnRows: 0, sqlRows: 0 }
-  const columnBlock = (shown: number) => (shown === 0 && !input.reads ? 0 : 1 + (input.reads ? 1 : 0) + shown + (input.columns > shown ? 1 : 0))
+  const columnBlock = (shown: number) => (shown === 0 && !input.reads && input.columns === 0 ? 0 : 1 + (input.reads ? 1 : 0) + shown + (input.columns > shown ? 1 : 0))
   const sqlBlock = (rows: number) => 2 + rows
   let columns = Math.min(input.columns, COLUMN_MAX)
   let sqlWant = Math.min(Math.max(input.sqlTotal, 1), SQL_MIN)

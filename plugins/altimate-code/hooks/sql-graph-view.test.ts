@@ -326,3 +326,11 @@ test('paneBudget on a short pane keeps at least three node rows so the arrow key
     expect(total).toBeLessThanOrEqual(height)
   }
 })
+
+test('paneBudget counts the "more columns" line, so the column block is at most eight lines, and a hidden block costs nothing', () => {
+  const b = paneBudget({ height: 40, fixed: 5, nodes: 3, columns: 20, reads: false, sqlTotal: 60, hasChosen: true })
+  expect(b.columnRows + 1).toBeLessThanOrEqual(8)
+  const hidden = paneBudget({ height: 14, fixed: 5, nodes: 3, columns: 9, reads: false, sqlTotal: 60, hasChosen: true })
+  const lines = 5 + hidden.nodeRows + (hidden.columnRows === 0 && 9 > 0 ? 2 : 1 + hidden.columnRows + 1) + 2 + hidden.sqlRows
+  expect(lines).toBeLessThanOrEqual(14)
+})
