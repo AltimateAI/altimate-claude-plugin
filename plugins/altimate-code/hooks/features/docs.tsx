@@ -1166,14 +1166,14 @@ function selectOutputs(body: string): string[] | null {
     if (!named) return null
     names.push(named.toLowerCase())
   }
-  return names
+  return new Set(names).size === names.length ? names : null
 }
 
 /** Whether a model's SQL puts the column in its select list, as itself or under that name; reading it in a join or filter does not count. */
 function selectsColumn(code: string, column: string): boolean {
   const name = escapeRe(column)
   const text = code.replace(/--[^\n]*/g, ' ').replace(/\{#[\s\S]*?#\}/g, ' ')
-  return new RegExp(`(?:\\bselect\\b|,)\\s*(?:distinct\\s+)?(?:\\w+\\.)?${name}\\s*(?:,|\\bfrom\\b|\\bas\\b|$)`, 'im').test(text) || new RegExp(`\\bas\\s+${name}\\b`, 'i').test(text)
+  return new RegExp(`(?:\\bselect\\b|,)\\s*(?:distinct\\s+)?(?:\\w+\\.)?${name}\\s*(?:,|\\bfrom\\b|$)`, 'im').test(text) || new RegExp(`\\bas\\s+${name}\\b`, 'i').test(text)
 }
 
 /**
@@ -1182,6 +1182,8 @@ function selectsColumn(code: string, column: string): boolean {
  * does not say (a union, a subquery, a macro): the caller must not guess.
  */
 export function traceColumn(code: string, column: string): Source[] | null {
+  // Which model is read depends on a variable: the SQL does not say.
+  if (/\{%-?\s*(?:if|elif|else)\b/.test(code)) return null
   const text = code
     .replace(/\{#[\s\S]*?#\}/g, ' ')
     .replace(/--[^\n]*/g, ' ')
@@ -1246,6 +1248,7 @@ export function traceColumn(code: string, column: string): Source[] | null {
     const read = (alias: string | undefined, col: string): Source[] | null => {
       const target = alias ? sources.get(alias.toLowerCase()) : single
       if (!target) return null
+      if (target.includes('__expr__')) return null
       if (target.startsWith('__ref__')) return [{ model: target.slice(7), column: col }]
       const inner = ctes.get(target)
       if (inner) return walk(inner, col, depth + 1)
@@ -1261,6 +1264,7 @@ export function traceColumn(code: string, column: string): Source[] | null {
       const out = (simple ? (simple[3] ?? simple[2]!) : (/\bas\s+(\w+)$/i.exec(item)?.[1] ?? '')).toLowerCase()
       if (out !== name) continue
       if (!simple) return []
+      if (simple[2] === '__expr__') return null
       return read(simple[1], simple[2]!)
     }
     // No item names it: a `select *` carries it, from every source it reads.
@@ -1325,8 +1329,6 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
     const one = await build(parent, column)
     if (one) has.push(one)
   }
-  // With no SQL to read there is nothing to contradict the one parent that has the column.
-  if (has.length <= 1 && !(node.raw_code ?? node.raw_sql ?? '').trim()) return { found: has, unsure: [] }
   if (!has.length) return { found: [], unsure: [] }
   // The lineage engine may settle it: a parent whose column it traces into this one.
   const feeding: Upstream[] = []

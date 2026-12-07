@@ -1218,7 +1218,7 @@ const TABLE_DOC = 'Orders can be one of the following statuses:\n\n| status | de
 const NO_REACH = { column_reach: { models: [], untraced: [], exposures: [] } }
 const CHAIN = (up: string, down: string) => ({
   'model.shop.stg_orders': node('stg_orders', { status: up }),
-  'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders'] } }),
+  'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders'] }, raw_code: "select status from {{ ref('stg_orders') }}" }),
 })
 const ORDERS_DOCS = { 'doc.shop.orders_status': { name: 'orders_status', package_name: 'shop', block_contents: TABLE_DOC } }
 const ASK = `description: '{{ doc("orders_status") }}'`
@@ -1371,7 +1371,7 @@ test('/propagate on the parent with agreeing descriptions drops the copy offered
 test('an upstream column with no description, found only in the model SQL, is offered a copy', async ($, on) => {
   const manifest = {
     'model.shop.stg_orders': node('stg_orders', {}, { raw_code: 'select id, status from raw_orders' }),
-    'model.shop.orders': node('orders', { status: 'Paid.' }, { depends_on: { nodes: ['model.shop.stg_orders'] } }),
+    'model.shop.orders': node('orders', { status: 'Paid.' }, { depends_on: { nodes: ['model.shop.stg_orders'] }, raw_code: "select status from {{ ref('stg_orders') }}" }),
   }
   await start($, on, { reach: NO_REACH, manifest })
   const out: any = await propagate($, 'orders.status')
@@ -1504,4 +1504,28 @@ test('a parent that only reads the column in a join is not a parent that has it'
   await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
   const out: any = await propagate($, 'orders.status')
   expect(out.text).not.toContain('stg_payments')
+})
+
+const CANNOT_TELL = [
+  ['a macro', "select {{ pick_status() }} as status from {{ ref('stg_orders') }}"],
+  ['a conditional ref', "select status from {% if var('p') %} {{ ref('stg_payments') }} {% else %} {{ ref('stg_orders') }} {% endif %}"],
+  ['a union with repeated output names', "select order_id, status from {{ ref('stg_orders') }} union all select status as x, order_id as x from {{ ref('stg_payments') }}"],
+] as const
+for (const [what, sql] of CANNOT_TELL) {
+  test(`/propagate says it cannot tell when the model reads ${what}`, async ($, on) => {
+    const manifest = JAFFLE_PARENTS(sql, { status: TABLE_DOC })
+    manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
+    await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+    const out: any = await propagate($, 'orders.status')
+    expect(out.text).toContain("can't tell which model status comes from")
+    expect(out.text).not.toContain('[ Copy')
+  })
+}
+
+test('a parent that only renames the column away does not have it', async ($, on) => {
+  const manifest = JAFFLE_PARENTS("select * from {{ ref('stg_orders') }}", { status: TABLE_DOC })
+  manifest['model.shop.stg_orders'] = node('stg_orders', {}, { raw_code: 'select status as old_status from {{ ref("raw_orders") }}' })
+  await start($, on, { schemaText: '', docs: JAFFLE_DOCS, reach: NO_REACH, manifest })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('stg_orders.status')
 })
