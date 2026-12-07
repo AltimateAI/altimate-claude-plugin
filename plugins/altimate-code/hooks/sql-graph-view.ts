@@ -276,7 +276,7 @@ export function columnSources(node: Node, inputs: readonly string[], limit: numb
     return `${fit(column.name, nameW, true)}  ${origin && room >= 2 ? `← ${fit(origin, room)}` : ''}`.trimEnd()
   })
   const more = node.columns.length - limit
-  return more > 0 ? [...lines, `… ${more} more ${more === 1 ? 'column' : 'columns'}`] : lines
+  return more > 0 ? [...lines, fit(`… ${more} more ${more === 1 ? 'column' : 'columns'}`, width)] : lines
 }
 
 /** The relative path to show for a model file: from `models/` (or `snapshots/`, `analyses/`) when it is inside one, else its name. */
@@ -503,7 +503,7 @@ export function windowAround(total: number, size: number, selected: number): { f
   return windowOf(total, size, selected - Math.floor(size / 2))
 }
 
-export type PaneBudget = { nodeRows: number; columnRows: number; sqlRows: number; sqlHidden: boolean }
+export type PaneBudget = { nodeRows: number; columnRows: number; sqlRows: number; sqlHidden: boolean; detail: boolean }
 
 const SQL_FLOOR = 2
 const COLUMN_MAX = 7 // plus the "… N more columns" line: at most 8 lines
@@ -518,16 +518,18 @@ const COLUMN_MAX = 7 // plus the "… N more columns" line: at most 8 lines
  */
 export function paneBudget(input: { height: number; fixed: number; nodes: number; columns: number; reads: boolean; sqlTotal: number; hasChosen: boolean; sqlOpen?: boolean }): PaneBudget {
   const rest = Math.max(0, input.height - input.fixed) - input.nodes
-  if (!input.hasChosen) return { nodeRows: input.nodes, columnRows: 0, sqlRows: 0, sqlHidden: false }
+  if (!input.hasChosen) return { nodeRows: input.nodes, columnRows: 0, sqlRows: 0, sqlHidden: false, detail: false }
   const columnBlock = (shown: number) => (shown === 0 && !input.reads && input.columns === 0 ? 0 : 1 + (input.reads ? 1 : 0) + shown + (input.columns > shown ? 1 : 0))
   const total = Math.max(input.sqlTotal, 1)
   const floor = Math.min(total, SQL_FLOOR)
   const full = Math.min(input.columns, COLUMN_MAX)
   const sqlSpace = (columns: number) => rest - columnBlock(columns) - 2
-  const give = (columns: number, space: number): PaneBudget => ({ nodeRows: input.nodes, columnRows: columns, sqlRows: Math.min(total, Math.max(space, floor)), sqlHidden: false })
+  const give = (columns: number, space: number): PaneBudget => ({ nodeRows: input.nodes, columnRows: columns, sqlRows: Math.min(total, Math.max(space, floor)), sqlHidden: false, detail: true })
   if (sqlSpace(full) >= floor) return give(full, sqlSpace(full))
-  if (sqlSpace(0) >= floor || input.sqlOpen) return give(0, sqlSpace(0))
+  if (sqlSpace(0) >= floor) return give(0, sqlSpace(0))
+  // The SQL was asked for: it takes the room the reads and column lines would have.
+  if (input.sqlOpen) return { nodeRows: input.nodes, columnRows: 0, sqlRows: Math.min(total, Math.max(1, rest - 2)), sqlHidden: false, detail: false }
   let columns = 0
   while (columns < full && rest - columnBlock(columns + 1) >= 0) columns++
-  return { nodeRows: input.nodes, columnRows: columns, sqlRows: 0, sqlHidden: true }
+  return { nodeRows: input.nodes, columnRows: columns, sqlRows: 0, sqlHidden: true, detail: columnBlock(columns) <= rest }
 }

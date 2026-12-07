@@ -341,7 +341,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const footerWidth = cellWidth(`esc close · ↑↓ nodes · p: SQL ▲ n: SQL ▼ · c: copy · a: ask Claude about ${what}`) + 8
   const fixed = 2 + 1 + Math.max(1, Math.ceil(footerWidth / Math.max(1, columns))) + (graph.incomplete ? 1 : 0) + (shown.note ? 1 : 0)
   const budget = paneBudget({ height, fixed, nodes: table.lines.length, columns: chosen?.columns.length ?? 0, reads: !!fullReads, sqlTotal: sqlRows.length, hasChosen: !!chosen, sqlOpen })
-  const sources = chosen ? columnSources(chosen, inputs, budget.columnRows, columns - 4) : []
+  const sources = chosen && budget.detail ? columnSources(chosen, inputs, budget.columnRows, columns - 4) : []
   const mine = chosen && scroll?.request === shown.request && scroll.node === chosen.id ? scroll.from : 0
   const sqlWindow = windowOf(sqlRows.length, budget.sqlRows, mine)
   const clipped = !budget.sqlHidden && sqlRows.length > budget.sqlRows
@@ -374,7 +374,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
           </Button>
         )
       })}
-      {chosen && (fullReads || sources.length > 0) ? (
+      {chosen && budget.detail && (fullReads || sources.length > 0) ? (
         <Box key="detail" flexDirection="column" marginTop={1}>
           {fullReads && <Text key="reads" dimColor>{fitMiddle(`reads: ${fullReads}`, columns)}</Text>}
           {sources.map((line, i) => <Text key={`col-${i}`} dimColor={line.startsWith('…')}>{line}</Text>)}

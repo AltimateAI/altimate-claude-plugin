@@ -693,6 +693,8 @@ test('a short pane still draws every node: the SQL hides behind "n: show SQL" be
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /^long_one · CTE · formatted SQL · (?:rows|lines) 1–/ })).toBeDefined()
   expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(ORDER)
+  // paneHeight counts the blank line above a detail block, which is not drawn here.
+  expect((await paneHeight(ui)) - 1).toBeLessThanOrEqual(24)
   await ui.unmount()
 })
 

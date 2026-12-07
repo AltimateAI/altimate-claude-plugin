@@ -320,7 +320,7 @@ test('paneBudget always draws every node; the SQL gives way first, then the colu
   // 24 rows with 12 nodes: no room for both; the column block collapses to its summary line before the SQL goes.
   expect(run(24, 8).sqlRows).toBeGreaterThanOrEqual(2)
   expect(run(18, 8)).toMatchObject({ sqlHidden: true })
-  expect(run(18, 8, true)).toMatchObject({ sqlHidden: false, columnRows: 0 })
+  expect(run(18, 8, true)).toMatchObject({ sqlHidden: false, columnRows: 0, detail: false })
 })
 
 test('paneBudget never exceeds the height unless the node list alone does', () => {
@@ -342,4 +342,14 @@ test('fit and fitMiddle clip to terminal cells, so wide characters do not wrap',
   }
   const node = { id: 'n', name: 'n', type: 'cte', columns: [{ name: '顧客名前', expression: '顧客名前の長い式を含むもの' }] } as any
   for (const width of [16, 24, 40]) for (const line of columnSources(node, [], 5, width)) expect(cellWidth(line)).toBeLessThanOrEqual(width)
+})
+
+test('paneBudget: showing the SQL, or hiding it, never pushes the pane over the height while the nodes fit', () => {
+  for (const height of [20, 22, 24, 26, 30])
+    for (const nodes of [8, 12, 15, 18])
+      for (const sqlOpen of [false, true]) {
+        const b = paneBudget({ height, fixed: 4, nodes, columns: 20, reads: true, sqlTotal: 60, hasChosen: true, sqlOpen })
+        const total = 4 + nodes + (b.detail ? 1 + 1 + b.columnRows + 1 : 0) + (b.sqlHidden ? 0 : 2 + b.sqlRows)
+        if (4 + nodes + 3 <= height) expect(total).toBeLessThanOrEqual(height)
+      }
 })
