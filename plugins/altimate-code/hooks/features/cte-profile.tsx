@@ -370,11 +370,9 @@ export function register(on: On, context: FeatureContext) {
 const ROW = 'cte-row-'
 const rowId = (row: CteRow) => `${row.clause}-${row.name}-${row.line}`
 
-/** The model's file for the lines of a CTE: the one the run found, else the explicit path it was given. */
+/** The model's file for the lines of a CTE: the one the run found. */
 function fileOf(state: CteProfileState): string | null {
-  if (state.file) return state.file
-  if (/\.sql$/i.test(state.model)) return state.model
-  return null
+  return state.file ?? null
 }
 
 /** The terminal pane: a header, the CTEs as an aligned table slowest first with a bar for each one's own time, the chosen CTE's detail, and the keys that work. */

@@ -22,7 +22,7 @@ const COMPILED = `with paid as (
 select order_id, amount from paid`
 const MODELS: [string, string][] = [['fct_orders', 'models/fct_orders.sql'], ['orders', 'models/orders.sql'], ['v', 'models/v.sql'], ['x', 'models/x.sql'], ['d', 'models/d.sql'], ['n', 'models/n.sql'], ['p', 'models/p.sql'], ['dim_a', 'models/marts/dim_a.sql']]
 
-type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; local?: boolean; unplaced?: boolean; answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; yml?: string; surfaces?: string[]; instance?: string }
+type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; local?: boolean; unplaced?: boolean; answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
@@ -44,7 +44,16 @@ async function start($: any, on: any, options: Options = {}) {
     const { Box } = $$.ui.resolve(e)
     return <Box key="engine" />
   })
-  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: !options.noProject && (e.path === `${ROOT}/dbt_project.yml` || (e.path === `${ROOT}/target/manifest.json` && !options.noManifest) || e.path === `${ROOT}/dbt_packages/pkg/dbt_project.yml` || e.path === `${ROOT}/dbt_packages/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/nested/child/dbt_project.yml` || (!!options.modelFiles && e.path === FILE)) }))
+  let readNow = options.readDuringLookup
+  on('fs.exists', async (_: unknown, e: { path: string }) => {
+    // A read of the model in another project that lands while its file is being looked for.
+    if (readNow && e.path === `${ROOT}/dbt_project.yml`) {
+      const path = readNow
+      readNow = undefined
+      await $.tool.call({ tool: 'Read', file_path: path })
+    }
+    return { value: (e.path === '/other/dbt_project.yml' || e.path === '/other/models') && !!options.readDuringLookup || !options.noProject && (e.path === `${ROOT}/dbt_project.yml` || (e.path === `${ROOT}/target/manifest.json` && !options.noManifest) || e.path === `${ROOT}/dbt_packages/pkg/dbt_project.yml` || e.path === `${ROOT}/dbt_packages/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/nested/child/dbt_project.yml` || (!!options.modelFiles && e.path === FILE)) }
+  })
   const manifest = JSON.stringify({
     nodes: {
       ...Object.fromEntries(MODELS.map(([name, file]) => [`model.shop.${name}`, { unique_id: `model.shop.${name}`, name, resource_type: 'model', package_name: 'shop', original_file_path: file }])),
@@ -569,6 +578,18 @@ test('terminal: a model file in a project nested under the graph\'s project give
 test('terminal: the model file is found through the manifest when Claude read no model at all', async ($, on) => {
   const sql = ['with', '  orders as (', '    select * from {{ ref("stg") }}', '  ),', '  paid as (', '    select order_id, amount', "    from orders where status = 'paid'", '  )', 'select * from paid'].join('\n')
   const { clock } = await start($, on, { sql, modelFiles: true })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'node-cte:paid' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'paid · CTE · lines 5-8 of models/fct_orders.sql' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('terminal: a read of the model in another project while its file is looked for does not take the lines away', async ($, on) => {
+  const sql = ['with', '  orders as (', '    select * from {{ ref("stg") }}', '  ),', '  paid as (', '    select order_id, amount', "    from orders where status = 'paid'", '  )', 'select * from paid'].join('\n')
+  const { clock } = await start($, on, { sql, modelFiles: true, readDuringLookup: '/other/models/fct_orders.sql' })
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })

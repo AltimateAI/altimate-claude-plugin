@@ -892,3 +892,11 @@ test('a read of the model in another project while the list is coming changes no
   expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
   await ui.unmount()
 })
+
+test('a relative path that no folder holds is no file', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/marts/customers.sql': CUSTOMERS } }, 'models/customers.sql')
+})
+
+test('model folders that all leave the project leave the search open, so a sibling project\'s file is not taken', async ($, on) => {
+  await noFile($, on, { cwd: '/mono', files: { '/mono/a/dbt_project.yml': 'name: shop\nmodel-paths: ["../shared"]\n', '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS } })
+})

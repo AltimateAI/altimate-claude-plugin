@@ -14,7 +14,7 @@ import { normalize, projectRoot } from '../bash-edits'
 import { localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
-import { forgetModelFiles, resolveModelFile } from '../model-file'
+import { forgetModelFiles, readsAtStart, resolveModelFile } from '../model-file'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { cellWidth, collapseBlankLines, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -210,7 +210,7 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
   let outcome: 'shown' | 'failed' = 'failed'
   try {
     // The model's own file, when Claude read it: it says which project and which file, and each CTE's lines there, as written.
-    const own = await resolveModelFile($, model).catch(() => null)
+    const own = await resolveModelFile($, model, null, readsAtStart(model)).catch(() => null)
     const built = await localGraph($, model, own)
     if (!('graph' in built)) {
       await showing($, request, { loading: false, message: plain(built.message) })

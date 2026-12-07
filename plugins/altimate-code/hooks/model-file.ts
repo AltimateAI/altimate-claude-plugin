@@ -82,13 +82,15 @@ async function searchModels($: EngineInterface, root: string, model: string): Pr
   const yml = String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))
   // Settings that cannot be read say nothing of where the models are.
   if (!yml.trim()) return { hits: [], complete: false }
-  const folders = projectLayout(yml).models
+  const declared = projectLayout(yml).models
+  const folders = declared
     .map(folder => normalize(folder).replace(/^\.$/, '').replace(/\/+$/, ''))
     .filter(folder => !folder.startsWith('/') && !folder.replace(/\\/g, '/').split('/').includes('..') && !NOT_A_MODEL_FILE.test(`/${folder}/`))
+  // Folders the project names but that cannot be searched (outside it, or build folders) leave it open where the model is.
+  let complete = folders.length === declared.length
   const found: string[] = []
   const wanted = `${model}.sql`
   let seen = 0
-  let complete = true
   for (const folder of folders) {
     let level = [folder ? `${root}/${folder}` : root]
     for (let depth = 0; level.length > 0; depth++) {
@@ -160,8 +162,8 @@ async function projectsFor($: EngineInterface, model: string, at: ReadsAtStart |
   return { roots: [...roots], read, readRoot }
 }
 
-/** The path a person typed: as given when absolute, else joined to the working folder, the session root or a project, whichever has the file. */
-async function explicitFile($: EngineInterface, path: string, at: ReadsAtStart | undefined): Promise<string> {
+/** The path a person typed: as given when absolute, else joined to the working folder, the session root or a project, whichever has the file; none when no folder has it. */
+async function explicitFile($: EngineInterface, path: string, at: ReadsAtStart | undefined): Promise<string | null> {
   if (path.startsWith('/') || /^[a-z]:[\\/]/i.test(path)) return path
   const cwd = (await $.session.cwd().catch(() => null)) as string | null
   const sessionRoot = (await $.session.root().catch(() => null)) as string | null
@@ -170,7 +172,7 @@ async function explicitFile($: EngineInterface, path: string, at: ReadsAtStart |
     const joined = normalize(`${base}/${path}`)
     if (await $.fs.exists(joined).catch(() => false)) return joined
   }
-  return path
+  return null
 }
 
 /**
