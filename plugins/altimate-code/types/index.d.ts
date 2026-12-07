@@ -595,8 +595,6 @@ export interface HealthState {
 export interface SqlGraphState {
   /** The model Claude last read or edited, which /sql-graph shows when it is given no name. */
   lastModel: string | null
-  /** The file Claude last read or edited for that model, so the pane can show a CTE's own lines. */
-  lastPath?: string | null
   /** The model the pane shows, with its graph once the tool answered; `request` is the ask that owns it, so an older ask's answer is dropped. */
   shown: {
     model: string

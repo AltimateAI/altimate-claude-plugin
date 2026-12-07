@@ -80,6 +80,8 @@ type Setup = {
   listedFile?: string
   /** A folder (and what is under it) whose listing fails. */
   unreadable?: string
+  /** The session's root, the folder above when it is not the working folder. */
+  root?: string
   /** The session folder, /proj unless said. */
   cwd?: string
 }
@@ -106,7 +108,7 @@ async function start($: any, on: any, setup: Setup = {}) {
     const files = setup.files
     const dirs = (path: string) => [...new Set(Object.keys(files).filter(one => one.startsWith(`${path}/`)).map(one => one.slice(path.length + 1).split('/')[0]!))]
     on('session.cwd', () => ({ value: setup.cwd ?? '/proj' }))
-    on('session.root', () => ({ value: setup.cwd ?? '/proj' }))
+    on('session.root', () => ({ value: setup.root ?? setup.cwd ?? '/proj' }))
     on('fs.read', (_: unknown, e: { path: string }) => ({ value: files[e.path] ?? setup.sql ?? '' }))
     on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path in files || Object.keys(files).some(one => one.startsWith(`${e.path}/`)) }))
     on('fs.stat', (_: unknown, e: { path: string }) => {
@@ -802,5 +804,23 @@ test('a model file read outside any dbt project is not shown as the model\'s fil
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Code' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /Couldn't find customers\.sql in this project/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a file inside a project nested in the model folders belongs to that project, not the outer one', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/child/dbt_project.yml': PROJECT_YML, '/proj/models/child/customers.sql': CUSTOMERS } })
+})
+
+test('a relative listing path that two projects both hold names neither', async ($, on) => {
+  await noFile($, on, { cwd: '/mono', listedFile: 'models/customers.sql', files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS } })
+})
+
+test('a project at the session root is found though the working folder is outside any project', async ($, on) => {
+  const { clock, run } = await start($, on, { cwd: '/tmp', root: '/proj', files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': CUSTOMERS } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
   await ui.unmount()
 })

@@ -14,7 +14,7 @@ import { normalize, projectRoot } from '../bash-edits'
 import { localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
-import { forgetModelFiles, nameOfPath, resolveModelFile } from '../model-file'
+import { forgetModelFiles, resolveModelFile } from '../model-file'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { cellWidth, collapseBlankLines, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -210,9 +210,7 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
   let outcome: 'shown' | 'failed' = 'failed'
   try {
     // The model's own file, when Claude read it: it says which project and which file, and each CTE's lines there, as written.
-    const last = (await read($, stateAtom))?.lastPath ?? null
-    const readBefore = last && nameOfPath(last) === model.toLowerCase() ? last : null
-    const own = (await resolveModelFile($, model).catch(() => null)) ?? readBefore
+    const own = await resolveModelFile($, model).catch(() => null)
     const built = await localGraph($, model, own)
     if (!('graph' in built)) {
       await showing($, request, { loading: false, message: plain(built.message) })
@@ -555,7 +553,7 @@ export async function editAfter($: EngineInterface, e: FileCall, result: ToolCal
 /** The model Claude last read or edited is the one /sql-graph shows without a name. */
 export async function readOrEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: { path: string }): Promise<ContextLines> {
   const model = await modelOf($, file.path)
-  if (model) await merge($, prev => (prev.lastModel === model && prev.lastPath === file.path ? prev : { ...prev, lastModel: model, lastPath: file.path }))
+  if (model) await merge($, prev => (prev.lastModel === model ? prev : { ...prev, lastModel: model }))
 }
 
 /** Whether `editAfter` needs the file's text from before the edit (one extra read per edit). */

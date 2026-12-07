@@ -123,22 +123,27 @@ async function searchModels($: EngineInterface, root: string, model: string): Pr
  * or that it has none, or that it cannot say (a search cut short, or two files of that name).
  */
 async function inProject($: EngineInterface, root: string, model: string): Promise<{ file: string | null; unsure: boolean }> {
+  // A file of a project nested inside this one belongs to that project, as the panes treat it.
+  const owned = async (path: string) => (await projectRoot($, path, true).catch(() => null)) === normalize(root)
   const manifest = await fromManifest($, root, model).catch(() => null)
-  if (manifest) return { file: manifest, unsure: false }
-  const { hits, complete } = await searchModels($, root, model).catch(() => ({ hits: [] as string[], complete: false }))
-  return hits.length === 1 && complete ? { file: hits[0]!, unsure: false } : { file: null, unsure: hits.length > 1 || !complete }
+  if (manifest && (await owned(manifest))) return { file: manifest, unsure: false }
+  const found = await searchModels($, root, model).catch(() => ({ hits: [] as string[], complete: false }))
+  const hits: string[] = []
+  for (const hit of found.hits) if (await owned(hit)) hits.push(hit)
+  return hits.length === 1 && found.complete ? { file: hits[0]!, unsure: false } : { file: null, unsure: hits.length > 1 || !found.complete }
 }
 
 /** The projects a model may be in: the session's, the ones the main agent's reads sit in, and (for a monorepo) the ones below the session folder. */
-async function projectsFor($: EngineInterface, model: string): Promise<{ roots: string[]; readRoot: string | null }> {
+async function projectsFor($: EngineInterface, model: string): Promise<{ roots: string[]; read: string | null; readRoot: string | null }> {
   const roots = new Set<string>()
   // The project of a file the main agent read under this model's name comes first: in a monorepo it says which project is meant.
   const read = rememberedModelFile(model)
   const readRoot = read ? await projectRoot($, read, true).catch(() => null) : null
   if (readRoot) roots.add(readRoot)
   const cwd = (await $.session.cwd().catch(() => null)) as string | null
-  const start = cwd || ((await $.session.root().catch(() => null)) as string | null)
-  if (start) {
+  const sessionRoot = (await $.session.root().catch(() => null)) as string | null
+  const starts = [...new Set([cwd, sessionRoot].filter((one): one is string => !!one))]
+  for (const start of starts) {
     const own = await projectRoot($, start, false).catch(() => null)
     if (own) roots.add(own)
   }
@@ -146,8 +151,8 @@ async function projectsFor($: EngineInterface, model: string): Promise<{ roots: 
     const own = await projectRoot($, path, true).catch(() => null)
     if (own) roots.add(own)
   }
-  if (start) for (const own of await projectsBelow($, start).catch(() => [] as string[])) roots.add(own)
-  return { roots: [...roots], readRoot }
+  if (starts[0]) for (const own of await projectsBelow($, starts[0]).catch(() => [] as string[])) roots.add(own)
+  return { roots: [...roots], read, readRoot }
 }
 
 /**
@@ -158,14 +163,18 @@ async function projectsFor($: EngineInterface, model: string): Promise<{ roots: 
 export async function resolveModelFile($: EngineInterface, model: string, given: string | null = null): Promise<string | null> {
   if (/\.sql$/i.test(model)) return model
   const name = model.toLowerCase()
-  const { roots, readRoot } = await projectsFor($, name)
+  const { roots, read, readRoot } = await projectsFor($, name)
   if (given && /\.sql$/i.test(given) && !NOT_A_MODEL_FILE.test(given)) {
     // dbt writes a path from the project's root; a path that names no file falls through to the project's own answer.
     const absolute = given.startsWith('/') || /^[a-z]:[\\/]/i.test(given)
     if (absolute) {
       if (await $.fs.exists(given).catch(() => false)) return given
     } else if (insideProject(given)) {
-      for (const root of roots) if (await $.fs.exists(`${root}/${given}`).catch(() => false)) return `${root}/${given}`
+      // Several projects with a file at that path leave it open which one the tool meant, unless Claude read the model in one of them.
+      const holding: string[] = []
+      for (const root of roots) if (await $.fs.exists(`${root}/${given}`).catch(() => false)) holding.push(`${root}/${given}`)
+      const mine = readRoot ? holding.find(path => path.startsWith(`${readRoot}/`)) : undefined
+      if (mine ?? (holding.length === 1 ? holding[0] : undefined)) return (mine ?? holding[0])!
     }
   }
   // The project Claude read the model in is the one meant: its answer, or else the file it read. Without such a read
@@ -173,7 +182,8 @@ export async function resolveModelFile($: EngineInterface, model: string, given:
   // a guess would show another project's SQL. A read file in no dbt project is not a model's file at all.
   if (readRoot) {
     const own = await inProject($, readRoot, name)
-    return own.file ?? rememberedModelFile(name)
+    // The file read when this run began: a read that lands while the project answers is another model's, not this run's.
+    return own.file ?? read
   }
   const answers = new Set<string>()
   let unsure = false
