@@ -57,8 +57,9 @@ for (const { setting, a, b, other, otherValue } of SETTING_CASES) {
   for (const otherBefore of ['known', 'unknown'] as const) {
     for (const before of ['known', 'unknown'] as const) {
       for (const after of ['known', 'unknown'] as const) {
-        for (const same of [true, false]) {
-          test(`fix ${setting}: ${before} when drafted, ${after} now, ${same ? 'same' : 'different'} value; ${other} ${otherBefore === 'known' ? 'known throughout' : 'read only now'}`, () => {
+        // The value is compared only when it is known on both sides: otherwise there is one case, not two.
+        for (const same of before === 'known' && after === 'known' ? [true, false] : [true]) {
+          test(`fix ${setting}: ${before} when drafted, ${after} now${before === 'known' && after === 'known' ? `, ${same ? 'same' : 'different'} value` : ''}; ${other} ${otherBefore === 'known' ? 'known throughout' : 'read only now'}`, () => {
             const was = { [other]: otherBefore === 'known' ? otherValue : null, [setting]: before === 'known' ? a : null } as WarehouseConfig
             const now = { [other]: otherValue, [setting]: after === 'known' ? (same ? a : b) : null } as WarehouseConfig
             const drafted = fix({ config: was, changedSeen: '2026-11-10' })

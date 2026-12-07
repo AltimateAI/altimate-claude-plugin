@@ -1,7 +1,7 @@
 # Privacy Policy — Altimate Code plugin for Claude Code
 
 **Effective date:** November 2, 2026
-**Last revised:** November 23, 2026
+**Last revised:** December 6, 2026
 **Applies to:** the `altimate-code` Claude Code plugin distributed from this repository, and the data flows it initiates through the [altimate-code](https://github.com/AltimateAI/altimate-code) MCP server and CLI.
 
 This policy supplements the Altimate AI [Privacy Policy](https://www.altimate.ai/privacy) and [Terms](https://www.altimate.ai/terms), which govern Altimate services generally. Where this document is silent, the master policy applies. Questions: **info@altimate.ai**.
@@ -213,9 +213,7 @@ The plugin and the altimate-code CLI are professional developer tools, not direc
 
 We will update this document in this repository and revise the effective date when our practices change. Material changes to Altimate-wide practices are governed by the master [Privacy Policy](https://www.altimate.ai/privacy).
 
-**November 19, 2026:** [The savings check](#the-savings-check) now covers Snowflake, the 7-day local copy of the last answer, which local files are read to match a tool call to its warehouse, and the local report page.
-
-**November 19, 2026:** added [The savings check](#the-savings-check) (plugin 1.9.0): `/savings` runs altimate-code's savings tool with telemetry off, sends no plugin usage event, and keeps the findings out of the conversation.
+**December 6, 2026:** added [The savings check](#the-savings-check) (plugin 1.9.0): `/savings` runs altimate-code's savings tool on Databricks and Snowflake with telemetry off, sends no plugin usage event, and keeps the findings out of the conversation; the 7-day local copy of the last answer, which local files are read to match a tool call to its warehouse, and the local report page.
 
 **November 23, 2026:** added [dbt Power User features](#dbt-power-user-features): what team comments, the model context, the dbt run history, the cost check, project health, the SQL graph, CTE timing, `/to-model`, defer and the lineage pane read, where it goes, what the run history keeps and for how long, the docs coverage and `/propagate` row, and the tools the plugin runs with `--allow-write` without asking.
 

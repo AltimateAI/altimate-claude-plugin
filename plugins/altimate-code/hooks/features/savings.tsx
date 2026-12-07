@@ -18,7 +18,7 @@ import type { DbtInvocation } from '../dbt-command'
 import { openReport } from '../open-report'
 import { changedSettings, comparable, configLabel, configOf, covers, fillUnknown, learns, loadConfig } from '../savings-config'
 import { checksNotRun, HOSTED_CHECK_COUNT, jobCheckRanInPart, LOCAL_CHECK_COUNT, nothingRan, skippedChecks } from '../savings-checks'
-import { FIX_PREFIX, fixChanged, fixConfig, fixKey, fixProgress, isFixRecord, readsAllKnown, sameWorkspace, severalWorkspaces, type FixRecord } from '../savings-fixes'
+import { FIX_PREFIX, fixChanged, fixConfig, fixKey, fixProgress, isFixRecord, namesOneResource, readsAllKnown, sameWorkspace, type FixRecord } from '../savings-fixes'
 import { amount, cleanText, cleanTree, combinedTotal, compared, count, DAY_MS, distinctFindingCount, dollars, findingKey, findingsTotal, known, limitedText, OBSERVED_NOTE, oneLine, PLATFORM_NAME, PLATFORMS, range, resourceKey, size, windowDays } from '../savings-format'
 import { savingsReportHtml } from '../savings-report'
 import {
@@ -44,8 +44,6 @@ import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain
 import { SHELLS, leaderEnd, shellScript, simpleCommands } from '../shell'
 import { findProject } from './defer'
 import type { BandUi, FeatureContext } from './index'
-
-export { compared, dollars, windowDays }
 
 const COMMAND = 'savings'
 const PANE = 'altimate-savings'
@@ -383,8 +381,8 @@ export function evidenceLines(evidence: Record<string, unknown> | undefined, day
 }
 
 const daysOf = (value: unknown) => {
-  const days = Array.isArray(value) ? value.length : 0
-  return `${days} day${days === 1 ? '' : 's'}`
+  if (!Array.isArray(value)) return '? days'
+  return `${value.length} day${value.length === 1 ? '' : 's'}`
 }
 
 /** Idle time out of active time, in the largest unit the active time fills, so a short one does not read 0.0 of 0.0. */
@@ -442,10 +440,7 @@ const sameResource = (
   view: SavingsView,
   finding: Pick<SavingsFinding, 'resourceType' | 'resourceId' | 'resourceName' | 'workspaceId'>,
   line: Pick<SavingsFixLine, 'resourceType' | 'resourceId' | 'resourceName' | 'workspaceId'>,
-) =>
-  finding.resourceType === line.resourceType &&
-  (finding.resourceId === line.resourceId || (view.platform === 'snowflake' && finding.resourceName === line.resourceName)) &&
-  sameWorkspace(finding.workspaceId, line.workspaceId, severalWorkspaces(view))
+) => finding.resourceType === line.resourceType && namesOneResource(view, view.platform, finding, line)
 
 /** A size as the Databricks API spells it: `2X_SMALL` is `2X-Small`. */
 export function apiSize(value: unknown): string {
@@ -1398,6 +1393,7 @@ async function runCheck($: EngineInterface, mine: Claim) {
     const sure = !asked || kindOf(asked, connections)
     mine.name = sure ? checkName(targets) : 'savings check'
     await update($, busyAtom, now => (live() ? (sure ? busyFor(targets) : BUSY_UNKNOWN) : now))
+    if (!live()) return
     mine.reading = true
     const answers = await Promise.all(targets.map(target => checkOne($, target, connections, until, live))).finally(() => {
       mine.reading = false
@@ -1408,6 +1404,8 @@ async function runCheck($: EngineInterface, mine: Claim) {
     const notices: string[] = []
     const refusals: { platform: SavingsPlatform | null; text: string; recovery: string }[] = []
     const fresh: Record<string, SavingsKept> = {}
+    // The answers the store took: only their earlier answers are deleted from it.
+    const stored: Record<string, SavingsKept> = {}
     let unsaved = false
     for (const answer of answers) {
       if (!answer) continue
@@ -1417,7 +1415,8 @@ async function runCheck($: EngineInterface, mine: Claim) {
         // Each answer is offered to the store, whether or not an earlier one fit; none after a /clear.
         if (!live()) return
         const saved = await $.store.set(`${REPORT_PREFIX}${keyOf(answer.view)}`, kept).then(() => true, () => false)
-        if (!saved) unsaved = true
+        if (saved) stored[keyOf(answer.view)] = kept
+        else unsaved = true
         notices.push(summary(answer.view))
       } else {
         refusals.push({ platform: sure ? answer.platform : null, ...answer.why })
@@ -1427,8 +1426,10 @@ async function runCheck($: EngineInterface, mine: Claim) {
     await update($, whatIfAtom, now => (live() ? null : now))
     await update($, messagesAtom, now => (live() ? refusals : now))
     if (!live()) return
-    const replaced = replacedKeys(await read($, reportsAtom), fresh)
-    for (const key of replaced) await $.store.delete(`${REPORT_PREFIX}${key}`).catch(() => undefined)
+    const before = await read($, reportsAtom)
+    if (!live()) return
+    const replaced = replacedKeys(before, fresh)
+    for (const key of replacedKeys(before, stored)) await $.store.delete(`${REPORT_PREFIX}${key}`).catch(() => undefined)
     await update($, reportsAtom, kept => (live() ? { ...Object.fromEntries(Object.entries(kept).filter(([key]) => !replaced.includes(key))), ...fresh } : kept))
     if (unsaved) await update($, sharedAtom, now => (live() ? { text: 'This answer could not be kept on this machine (the plugin store is full): the next session shows the last one that was, if any.' } : now))
     if (notices.length > 0 && live()) notify($, notices.join(' '))

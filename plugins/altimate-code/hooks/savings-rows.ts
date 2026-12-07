@@ -4,6 +4,7 @@
 import type { SavingsConnection, SavingsFinding, SavingsKept, SavingsPlatform, SavingsWarehouseRef } from '../types'
 import { parseDbtCommand, type DbtInvocation } from './dbt-command'
 import { amount, oneLine } from './savings-format'
+import { leaderEnd, simpleCommands } from './shell'
 
 const platformOfType = (type: unknown): SavingsPlatform | null => {
   const name = String(type ?? '').trim().toLowerCase()
@@ -98,7 +99,7 @@ export function withFacts(list: { name: string; platform: SavingsPlatform | null
 // The altimate-code tools that run SQL on a warehouse; without a `warehouse` they use the first connection.
 const SQL_TOOLS = new Set(['sql_execute', 'sql_explain'])
 const MCP_TOOL = /^mcp__.*altimate-code__([a-z_]+)$/
-const CLI_CALL = /(?:^|[\s;&|(])altimate(?:-code)?\s+tool\s+run\s+([a-z_]+)\s+--args\s+(?:'([^']*)'|"((?:[^"\\]|\\.)*)")/
+const CLI_NAMES = new Set(['altimate', 'altimate-code'])
 
 /** The connection each statement of an altimate-code SQL call runs on; null for one left to the default. */
 function connectionsAsked(input: unknown): (string | null)[] {
@@ -114,15 +115,20 @@ export function sqlCallOf(tool: string, input: unknown): (string | null)[] | nul
   if (mcp) return SQL_TOOLS.has(mcp[1]!) ? connectionsAsked(input) : null
   if (tool !== 'Bash') return null
   const command = String((input as { command?: unknown } | null)?.command ?? '')
-  const cli = CLI_CALL.exec(command)
-  if (!cli || !SQL_TOOLS.has(cli[1]!)) return null
-  try {
-    const asked = connectionsAsked(JSON.parse(cli[2] ?? cli[3]!.replace(/\\(.)/g, '$1')))
-    // With --allow-write and no connection named, altimate-code may go through dbt instead of the first connection.
-    return asked.includes(null) && /\s--allow-write\b/.test(command) ? null : asked
-  } catch {
-    return null
+  // Read as the shell reads it, so a call quoted in an echo, a commit message or a heredoc's text is no call.
+  for (const words of simpleCommands(command)) {
+    const at = leaderEnd(words)
+    if (!CLI_NAMES.has(words[at] ?? '') || words[at + 1] !== 'tool' || words[at + 2] !== 'run' || words[at + 4] !== '--args') continue
+    if (!SQL_TOOLS.has(words[at + 3]!) || words[at + 5] === undefined) return null
+    try {
+      const asked = connectionsAsked(JSON.parse(words[at + 5]!))
+      // With --allow-write and no connection named, altimate-code may go through dbt instead of the first connection.
+      return asked.includes(null) && words.includes('--allow-write', at + 6) ? null : asked
+    } catch {
+      return null
+    }
   }
+  return null
 }
 
 /** The compute a connection runs on: its config, else the warehouse its kept run went through. */

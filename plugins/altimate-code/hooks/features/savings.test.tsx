@@ -2,8 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { SNOWFLAKE_CAPTURE } from './savings-snowflake-capture.test-data'
 import { skippedChecks } from '../savings-checks'
-import { distinctFindingCount } from '../savings-format'
-import { ROWS_KEPT, SAVINGS_MIN_ALTIMATE_CODE, SIGNUP_URL, SLIM_WIDTH, apiSize, compared, dollars, errorText, evidenceLines, explain, fitLine, fixRequest, isDatabricksConfig, mentions, runsDatabricksCompute, slimTitle, statusText, supportsSavings, toView, withLatestRow } from './savings'
+import { compared, distinctFindingCount, dollars } from '../savings-format'
+import { ROWS_KEPT, SAVINGS_MIN_ALTIMATE_CODE, SIGNUP_URL, SLIM_WIDTH, apiSize, errorText, evidenceLines, explain, fitLine, fixRequest, isDatabricksConfig, mentions, runsDatabricksCompute, slimTitle, statusText, supportsSavings, toView, withLatestRow } from './savings'
 import { DATABRICKS_FACTS, DATABRICKS_REPORT, SNOWFLAKE_FACTS, SNOWFLAKE_REPORT } from './savings-core.testkit'
 
 const ROOT = '/repo'
@@ -796,6 +796,34 @@ test('Hide whose write is under way when a /clear lands leaves the new conversat
   band = await $.ui.mount(BAND)
   expect(await band.find({ type: 'Text', text: /^Databricks compute in play/ })).toBeDefined()
   await band.unmount()
+})
+
+test('a /clear while a typed /savings marks itself running starts no warehouse check', async ($, on) => {
+  // Holds the run's second write of the running flag, the one made just before it reads the warehouse.
+  let armed = false
+  let writes = 0
+  let reached = () => {}
+  const writing = new Promise<void>(resolve => (reached = resolve))
+  let release = () => {}
+  const released = new Promise<void>(resolve => (release = resolve))
+  const hook = on as any
+  hook('state.set', async (_: unknown, e: { key: string }, next: (e: unknown) => Promise<unknown>) => {
+    if (!armed || e.key !== 'savingsBusy' || ++writes !== 2) return next(e)
+    reached()
+    await released
+    return next(e)
+  })
+  const { clock, runs } = await start($, on, { list: DATABRICKS_ONLY })
+  armed = true
+  const asked = savings($)
+  const settling = clock.settle()
+  await writing
+  await $.session.end({ reason: 'clear' } as any)
+  release()
+  await asked
+  await settling
+  await clock.settle()
+  expect(runs.length).toBe(0)
 })
 
 test('/savings typed while a band press\'s run is going says it is running, and asks again for a connection it is not reading', async ($, on) => {
@@ -1726,6 +1754,20 @@ test('a rerun after a connection is repointed replaces the answer for its earlie
   expect(lastStatus(statuses)).toBe(alone)
 })
 
+test('a repointed connection whose fresh answer the store refused keeps its earlier stored answer', async ($, on) => {
+  const path = `${HOME}/.altimate-code/connections.json`
+  const at = (host: string) => JSON.stringify({ dbxmega: { type: 'databricks', server_hostname: host, http_path: '/sql/1.0/warehouses/w' } })
+  const earlier = 'savings-report:databricks:a.example.com/dbxmega'
+  const files = { [path]: at('a.example.com') }
+  const storeRefuses = (key: string) => key.includes('b.example.com')
+  const { clock, store } = await start($, on, { env: { HOME }, files, storeRefuses, store: { [earlier]: keptAnswer('databricks:a.example.com') } })
+  await clock.settle()
+  files[path] = at('b.example.com')
+  await savings($, 'dbxmega')
+  await clock.settle()
+  expect(store.has(earlier)).toBe(true)
+})
+
 test('the same workspace reached from any project shows its answer', async ($, on) => {
   const files = { [`${HOME}/.altimate-code/connections.json`]: JSON.stringify({ dbxmega: { type: 'databricks', server_hostname: 'A.example.com', http_path: '/sql/1.0/warehouses/w' } }) }
   const here = await start($, on, { env: { HOME }, files, store: { 'savings-report:databricks:a.example.com/dbxmega': keptAnswer('databricks:a.example.com') } })
@@ -1968,7 +2010,7 @@ test('a run of calls folded into one line gets one note, for the largest finding
   ]
   const ui = await $.ui.mount(group(calls))
   expect(await ui.find({ type: 'Text', text: NOTE })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /COMPUTE_WH/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /BI_WH/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -3333,8 +3375,9 @@ for (const { setting, a, b, other, otherValue } of SETTING_CASES) {
   for (const otherBefore of ['known', 'unknown'] as const) {
     for (const before of ['known', 'unknown'] as const) {
       for (const after of ['known', 'unknown'] as const) {
-        for (const same of [true, false]) {
-          test(`baseline ${setting}: ${before} before, ${after} after, ${same ? 'same' : 'different'} value; ${other} ${otherBefore === 'known' ? 'known throughout' : 'read only now'}`, async ($, on) => {
+        // The value is compared only when it is known on both sides: otherwise there is one case, not two.
+        for (const same of before === 'known' && after === 'known' ? [true, false] : [true]) {
+          test(`baseline ${setting}: ${before} before, ${after} after${before === 'known' && after === 'known' ? `, ${same ? 'same' : 'different'} value` : ''}; ${other} ${otherBefore === 'known' ? 'known throughout' : 'read only now'}`, async ($, on) => {
             const was = { [other]: otherBefore === 'known' ? otherValue : null, [setting]: before === 'known' ? a : null } as Record<string, string | null>
             const now = { [other]: otherValue, [setting]: after === 'known' ? (same ? a : b) : null } as Record<string, string | null>
             const key = 'savings-baseline:dbxmega:wh-classic'

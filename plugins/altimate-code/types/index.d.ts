@@ -737,8 +737,10 @@ export type SavingsView = {
   ranOn: string | null
   /** The window the check read (YYYY-MM-DD, UTC) and its length in days; `days` is derived from the ends when the CLI did not send `lookback_days`, and is absent only on reports saved before it was kept. */
   window: { start: string; end: string; days?: number }
-  /** What was read; `workspaces` counts the Databricks workspaces the run read warehouses, clusters or jobs from. */
-  /** `submitted`: workloads of one-time submissions; absent in a view kept from before that check. */
+  /**
+   * What was read; `workspaces` counts the Databricks workspaces the run read warehouses, clusters or jobs from.
+   * `submitted`: workloads of one-time submissions; absent in a view kept from before that check.
+   */
   checked: { warehouses: number; clusters: number; jobs: number; submitted?: number; workspaces: number }
   /**
    * What did not run in full, each with the CLI's reason in brackets: a check whose system tables the connection
@@ -765,8 +767,10 @@ export type SavingsView = {
   /** Warehouses whose size or type changed since a run first flagged them, with their observed spend a month before and
    * after: billed in different weeks, so not a saving measured with the workload held constant. */
   changes: { resourceId: string; workspaceId: string | null; name: string; from: string; to: string; since: string; monthlyBefore: number; monthlyNow: number }[]
-  /** Every warehouse the run read, with what it cost over the window. */
-  /** `workspaceId` is null when the answer did not say; an answer kept before it was stored has none. */
+  /**
+   * Every warehouse the run read, with what it cost over the window. `workspaceId` is null when the answer did not
+   * say; an answer kept before it was stored has none.
+   */
   inventory: { id: string; workspaceId?: string | null; name: string; type: string; size: string | null; windowCost: number | null }[]
   /** Queries the findings' evidence counted; null when none did. */
   queryCount: number | null

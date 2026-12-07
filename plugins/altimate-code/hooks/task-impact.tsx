@@ -34,8 +34,6 @@ import { modelsNamed, openPane, readGraph } from './lineage'
 import { projectRoot } from './bash-edits'
 import { openReport } from './open-report'
 
-export { openReport }
-
 export const REPORT_COMMAND = 'lineage-report'
 // Under the project's target/, which dbt already keeps out of git.
 const LINEAGE_DIR = 'target/.altimate-lineage'

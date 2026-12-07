@@ -76,19 +76,21 @@ export const severalWorkspaces = (view: SavingsView) => (view.checked?.workspace
  */
 export const sameWorkspace = (row: string | null | undefined, wanted: string | null | undefined, several: boolean) =>
   several ? (row ?? null) === (wanted ?? null) : !row || !wanted || row === wanted
-// Snowflake gives a warehouse with no usage its name for an id, so there the name finds it too.
+type ResourceRef = { resourceId: string; resourceName: string; workspaceId?: string | null }
+/**
+ * Whether two sides name one resource: the same id or, on Snowflake, the same name (Snowflake gives a warehouse with
+ * no usage its name for an id), in the same workspace (`sameWorkspace`).
+ */
+export const namesOneResource = (view: SavingsView, platform: SavingsPlatform, a: ResourceRef, b: ResourceRef) =>
+  (a.resourceId === b.resourceId || (platform === 'snowflake' && a.resourceName === b.resourceName)) &&
+  sameWorkspace(a.workspaceId, b.workspaceId, severalWorkspaces(view))
 const rowOf = (fix: FixRecord, view: SavingsView) =>
-  view.inventory.find(
-    one =>
-      (one.id === fix.resourceId || (fix.platform === 'snowflake' && one.name === fix.resourceName)) &&
-      sameWorkspace(one.workspaceId, fix.workspaceId, severalWorkspaces(view)),
-  )
+  view.inventory.find(one => namesOneResource(view, fix.platform, { resourceId: one.id, resourceName: one.name, workspaceId: one.workspaceId }, fix))
 const isFlagged = (fix: FixRecord, view: SavingsView, sameCheck: boolean) =>
   view.findings.some(
     one =>
-      (one.resourceId === fix.resourceId || (fix.platform === 'snowflake' && one.resourceName === fix.resourceName)) &&
       one.resourceType === fix.resourceType &&
-      sameWorkspace(one.workspaceId, fix.workspaceId, severalWorkspaces(view)) &&
+      namesOneResource(view, fix.platform, one, fix) &&
       (!sameCheck || !fix.checkId || one.checkId === fix.checkId),
   )
 

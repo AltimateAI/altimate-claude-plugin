@@ -112,6 +112,10 @@ test('a SQL call is recognized over MCP and in a shell, and nothing else is', ()
   expect(sqlCallOf('Bash', { command: `altimate tool run sql_execute --args '{broken'` })).toBeNull()
   expect(sqlCallOf('Bash', { command: `altimate tool run schema_inspect --args '{"warehouse":"a"}'` })).toBeNull()
   expect(sqlCallOf('Bash', { command: 'echo altimate' })).toBeNull()
+  // A call quoted in another command's text, or written into a file by a heredoc, runs nothing.
+  expect(sqlCallOf('Bash', { command: `echo 'then altimate tool run sql_execute --args "{\\"warehouse\\":\\"classic\\"}"'` })).toBeNull()
+  expect(sqlCallOf('Bash', { command: `cat > run.sh <<'END'\naltimate tool run sql_execute --args '{"warehouse":"classic"}'\nEND` })).toBeNull()
+  expect(sqlCallOf('Bash', { command: `sudo -u me altimate tool run sql_execute --args '{"warehouse":"a"}'` })).toEqual(['a'])
   // With --allow-write and no connection, what it runs on is not the first connection for certain.
   expect(sqlCallOf('Bash', { command: `altimate tool run sql_execute --args '{"query":"x"}' --allow-write` })).toBeNull()
   expect(sqlCallOf('Bash', { command: `altimate tool run sql_execute --args '{"warehouse":"a"}' --allow-write` })).toEqual(['a'])
