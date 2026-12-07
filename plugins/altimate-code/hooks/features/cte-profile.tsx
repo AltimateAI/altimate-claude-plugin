@@ -13,7 +13,7 @@ import type { CteProfileState, CteRow, CteTier } from '../../types'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { creditsRefusal, later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
-import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, rememberModelFile, resolveModelFile } from '../model-file'
+import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, rememberModelFile, rememberedModelFile, resolveModelFile } from '../model-file'
 import { setStatusPart } from '../status-line'
 import { clip, cteSpan, fit, fitMiddle, shortPath } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -204,6 +204,8 @@ const failedCall = (error: unknown) => ({ ok: false, text: String(error), metada
 async function profile($: EngineInterface, model: string, generation: number) {
   const current = () => generation === sessionGeneration
   try {
+    // The file read under this model's name when the run began: a read that lands while the list is coming is another model's.
+    const readAtStart = rememberedModelFile(model)
     const listed = await runTool($, TOOL, { model }, { cliOnly: true }).catch(failedCall)
     if (!current()) return
     const list = Array.isArray(listed.metadata?.ctes) ? (listed.metadata.ctes as { name: string; line: number; clause: number; position: number; reads?: unknown }[]) : null
@@ -219,7 +221,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
     }
     // The model's file, for the lines of a CTE: found once per run, from what the project says.
     const given = [listed.metadata?.file, listed.metadata?.path, listed.metadata?.original_file_path, listed.metadata?.filePath].find((one): one is string => typeof one === 'string' && /\.sql$/i.test(one)) ?? null
-    const file = await resolveModelFile($, model, given).catch(() => null)
+    const file = await resolveModelFile($, model, given, readAtStart).catch(() => null)
     if (!current()) return
     // A Stop pressed while the list was coming ends the run before any query.
     let asked = false

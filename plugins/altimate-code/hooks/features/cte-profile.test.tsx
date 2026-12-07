@@ -843,3 +843,23 @@ test('projects below the session root are found when the working folder is elsew
 test('a model folder that is not on disk does not leave the search open', async ($, on) => {
   await shows($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["models", "gone"]\n', '/proj/models/customers.sql': CUSTOMERS } })
 })
+
+test('a read of the same model in another project while the list is coming does not change the run\'s file', async ($, on) => {
+  let release!: () => void
+  const holdList = new Promise<void>(resolve => (release = resolve))
+  const { clock, run } = await start($, on, {
+    holdList,
+    cwd: '/mono',
+    files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/other.sql': 'select 1', '/mono/a/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/customers.sql': 'select 2' },
+  })
+  await $.tool.call({ tool: 'Read', file_path: '/mono/a/customers.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  await $.tool.call({ tool: 'Read', file_path: '/mono/b/customers.sql' } as any)
+  release()
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})

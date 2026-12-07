@@ -135,10 +135,10 @@ async function inProject($: EngineInterface, root: string, model: string): Promi
 }
 
 /** The projects a model may be in: the session's, the ones the main agent's reads sit in, and (for a monorepo) the ones below the session folder. */
-async function projectsFor($: EngineInterface, model: string): Promise<{ roots: string[]; read: string | null; readRoot: string | null }> {
+async function projectsFor($: EngineInterface, model: string, readAtStart: string | null | undefined): Promise<{ roots: string[]; read: string | null; readRoot: string | null }> {
   const roots = new Set<string>()
   // The project of a file the main agent read under this model's name comes first: in a monorepo it says which project is meant.
-  const read = rememberedModelFile(model)
+  const read = readAtStart !== undefined ? readAtStart : rememberedModelFile(model)
   const readRoot = read ? await projectRoot($, read, true).catch(() => null) : null
   if (readRoot) roots.add(readRoot)
   const cwd = (await $.session.cwd().catch(() => null)) as string | null
@@ -161,10 +161,10 @@ async function projectsFor($: EngineInterface, model: string): Promise<{ roots: 
  * a search under the project's model folders (only when exactly one file has the name), then a file the main
  * agent read. Null when none of them finds it.
  */
-export async function resolveModelFile($: EngineInterface, model: string, given: string | null = null): Promise<string | null> {
+export async function resolveModelFile($: EngineInterface, model: string, given: string | null = null, readAtStart?: string | null): Promise<string | null> {
   if (/\.sql$/i.test(model)) return model
   const name = model.toLowerCase()
-  const { roots, read, readRoot } = await projectsFor($, name)
+  const { roots, read, readRoot } = await projectsFor($, name, readAtStart)
   if (given && /\.sql$/i.test(given) && !NOT_A_MODEL_FILE.test(given)) {
     // dbt writes a path from the project's root; a path that names no file falls through to the project's own answer.
     const absolute = given.startsWith('/') || /^[a-z]:[\\/]/i.test(given)
