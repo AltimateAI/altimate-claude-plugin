@@ -644,3 +644,21 @@ test('a bare /profile-ctes profiles the model read last, though an earlier one i
   await clock.settle()
   expect(models[0]).toBe('/repo/models/customers.sql')
 })
+
+test('two projects with the same model name: the one Claude read is the one shown', async ($, on) => {
+  const other = CUSTOMERS.replace('select amount', 'select other_amount')
+  const { clock, run } = await start($, on, {
+    files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('models/customers.sql'), '/proj/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': other },
+  })
+  await $.tool.call({ tool: 'Read', file_path: '/mono/b/models/customers.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toContain('other_amount')
+  await ui.unmount()
+})
+
+test('a path the listing gives relative to the project is joined to the project', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/custom/customers.sql': CUSTOMERS, '/proj/custom/a/customers.sql': CUSTOMERS }, listedFile: 'custom/customers.sql' })
+})

@@ -129,7 +129,7 @@ function oneLine(text: string, max: number): string {
 }
 
 /** A model's name for a plain line: its file's name, control characters out, cut at 80. */
-const modelName = (model: string) => nameOfPath(model).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, 80)
+const modelName = (model: string) => model.replace(/\\/g, '/').split('/').pop()!.replace(/\.sql$/i, '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, 80)
 
 /** The most the note for Claude holds. */
 const MAX_NOTE = 3000

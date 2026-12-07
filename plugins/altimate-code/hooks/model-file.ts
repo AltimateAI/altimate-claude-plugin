@@ -91,8 +91,12 @@ async function searchModels($: EngineInterface, root: string, model: string): Pr
 }
 
 /** The projects a model may be in: the session's, the ones the main agent's reads sit in, and (for a monorepo) the ones below the session folder. */
-async function projectsFor($: EngineInterface): Promise<string[]> {
+async function projectsFor($: EngineInterface, model: string): Promise<string[]> {
   const roots = new Set<string>()
+  // The project of a file the main agent read under this model's name comes first: in a monorepo it says which project is meant.
+  const read = rememberedModelFile(model)
+  const readRoot = read ? await projectRoot($, read, true).catch(() => null) : null
+  if (readRoot) roots.add(readRoot)
   const cwd = (await $.session.cwd().catch(() => null)) as string | null
   const start = cwd || ((await $.session.root().catch(() => null)) as string | null)
   if (start) {
@@ -115,14 +119,16 @@ async function projectsFor($: EngineInterface): Promise<string[]> {
 export async function resolveModelFile($: EngineInterface, model: string, given: string | null = null): Promise<string | null> {
   if (/\.sql$/i.test(model)) return model
   const name = model.toLowerCase()
-  if (given && /\.sql$/i.test(given)) return given
-  const roots = await projectsFor($)
+  const roots = await projectsFor($, name)
+  if (given && /\.sql$/i.test(given)) {
+    // dbt writes a path from the project's root: it counts once a file is there.
+    if (given.startsWith('/') || /^[a-z]:[\\/]/i.test(given)) return given
+    for (const root of roots) if (await $.fs.exists(`${root}/${given}`).catch(() => false)) return `${root}/${given}`
+  }
+  // Project by project, the one Claude read in first: the manifest, else the only file of that name in its model folders.
   for (const root of roots) {
-    const path = await fromManifest($, root, name).catch(() => null)
+    const path = (await fromManifest($, root, name).catch(() => null)) ?? (await searchModels($, root, name).catch(() => [] as string[]).then(hits => (hits.length === 1 ? hits[0]! : null)))
     if (path) return path
   }
-  const hits = new Set<string>()
-  for (const root of roots) for (const path of await searchModels($, root, name).catch(() => [] as string[])) hits.add(path)
-  if (hits.size === 1) return [...hits][0]!
   return rememberedModelFile(name)
 }
