@@ -117,6 +117,7 @@ async function start($: any, on: any, setup: Setup = {}) {
     })
     on('fs.list', (_: unknown, e: { path: string }) => {
       if (setup.unreadable && e.path.startsWith(setup.unreadable)) throw new Error('EACCES')
+      if (!Object.keys(files).some(one => one.startsWith(`${e.path}/`))) throw new Error('ENOENT')
       return { value: dirs(e.path).map(name => ({ name, kind: `${e.path}/${name}` in files ? 'file' : 'dir' })) }
     })
   } else on('fs.read', () => ({ value: setup.sql ?? '' }))
@@ -823,4 +824,22 @@ test('a project at the session root is found though the working folder is outsid
   await openSql($, ui, clock)
   expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
   await ui.unmount()
+})
+
+test('a relative listing path inside a nested project is not the outer project\'s file', async ($, on) => {
+  await noFile($, on, { listedFile: 'models/child/customers.sql', files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/child/dbt_project.yml': PROJECT_YML, '/proj/models/child/customers.sql': CUSTOMERS } })
+})
+
+test('projects below the session root are found when the working folder is elsewhere', async ($, on) => {
+  const { clock, run } = await start($, on, { cwd: '/tmp', root: '/mono', files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/tmp/x': '' } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a model folder that is not on disk does not leave the search open', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["models", "gone"]\n', '/proj/models/customers.sql': CUSTOMERS } })
 })

@@ -102,7 +102,8 @@ async function searchModels($: EngineInterface, root: string, model: string): Pr
         try {
           entries = await $.fs.list(dir)
         } catch {
-          complete = false
+          // A folder that is not there holds nothing; one that is there and cannot be read leaves the search open.
+          if (await $.fs.exists(dir).catch(() => true)) complete = false
           continue
         }
         for (const entry of entries) {
@@ -151,7 +152,7 @@ async function projectsFor($: EngineInterface, model: string): Promise<{ roots: 
     const own = await projectRoot($, path, true).catch(() => null)
     if (own) roots.add(own)
   }
-  if (starts[0]) for (const own of await projectsBelow($, starts[0]).catch(() => [] as string[])) roots.add(own)
+  for (const start of starts) for (const own of await projectsBelow($, start).catch(() => [] as string[])) roots.add(own)
   return { roots: [...roots], read, readRoot }
 }
 
@@ -172,7 +173,7 @@ export async function resolveModelFile($: EngineInterface, model: string, given:
     } else if (insideProject(given)) {
       // Several projects with a file at that path leave it open which one the tool meant, unless Claude read the model in one of them.
       const holding: string[] = []
-      for (const root of roots) if (await $.fs.exists(`${root}/${given}`).catch(() => false)) holding.push(`${root}/${given}`)
+      for (const root of roots) if (await $.fs.exists(`${root}/${given}`).catch(() => false) && (await projectRoot($, `${root}/${given}`, true).catch(() => null)) === root) holding.push(`${root}/${given}`)
       const mine = readRoot ? holding.find(path => path.startsWith(`${readRoot}/`)) : undefined
       if (mine ?? (holding.length === 1 ? holding[0] : undefined)) return (mine ?? holding[0])!
     }
