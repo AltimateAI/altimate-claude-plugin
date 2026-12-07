@@ -395,10 +395,10 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
       {graph.incomplete ? <Text key="incomplete" dimColor>{fitMiddle(INCOMPLETE, columns)}</Text> : null}
       {shown.note ? <Text key="note" color="success">{fitMiddle(shown.note, columns)}</Text> : null}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
-        <Text dimColor>{`esc close · ↑↓ nodes${clipped || budget.sqlHidden ? ' ·' : ''}`}</Text>
+        <Text dimColor>{`esc close · ↑↓ nodes${clipped || (budget.sqlHidden && budget.canOpen) ? ' ·' : ''}`}</Text>
         {clipped && sqlWindow.from > 0 ? <Button key="sql-up" plain hotkey="p" label="SQL ▲" onPress={() => scrollTo(sqlWindow.from - step)} /> : null}
         {clipped && sqlWindow.to < sqlRows.length ? <Button key="sql-down" plain hotkey="n" label="SQL ▼" onPress={() => scrollTo(sqlWindow.from + step)} /> : null}
-        {budget.sqlHidden ? <Button key="sql-show" plain hotkey="n" label="show SQL" onPress={showSql} /> : null}
+        {budget.sqlHidden && budget.canOpen ? <Button key="sql-show" plain hotkey="n" label="show SQL" onPress={showSql} /> : null}
         <Text dimColor>·</Text>
         {chosen ? <Button key="copy" plain hotkey="c" label="copy" onPress={copy} /> : null}
         {chosen ? <Text dimColor>·</Text> : null}

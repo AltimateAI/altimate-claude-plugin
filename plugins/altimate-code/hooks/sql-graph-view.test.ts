@@ -352,4 +352,6 @@ test('paneBudget: showing the SQL, or hiding it, never pushes the pane over the 
         const total = 4 + nodes + (b.detail ? 1 + 1 + b.columnRows + 1 : 0) + (b.sqlHidden ? 0 : 2 + b.sqlRows)
         if (4 + nodes + 3 <= height) expect(total).toBeLessThanOrEqual(height)
       }
+  // No room for even one SQL row: it stays hidden and no key offers it.
+  expect(paneBudget({ height: 24, fixed: 4, nodes: 19, columns: 20, reads: true, sqlTotal: 60, hasChosen: true, sqlOpen: true })).toMatchObject({ sqlHidden: true, canOpen: false })
 })
