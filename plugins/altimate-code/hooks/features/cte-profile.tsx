@@ -172,7 +172,7 @@ async function interrupt($: EngineInterface) {
 }
 
 async function say($: EngineInterface, message: string) {
-  await update($, stateAtom, (prev): CteProfileState => ({ model: prev?.model ?? '', status: 'failed', rows: prev?.rows ?? [], message }))
+  await update($, stateAtom, (prev): CteProfileState => ({ model: prev?.model ?? '', status: 'failed', rows: prev?.rows ?? [], ...(prev?.file && { file: prev.file }), message }))
 }
 
 /** The placeholder a build of altimate-code without this tool answers with, or no such tool at all. */

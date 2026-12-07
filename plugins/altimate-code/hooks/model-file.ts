@@ -59,8 +59,10 @@ async function fromManifest($: EngineInterface, root: string, model: string): Pr
     const own = projectLayout(String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))).name
     found = found.filter(node => node.package_name === own)
   }
-  if (found.length !== 1) return null
-  const path = `${root}/${found[0]!.original_file_path!.replace(/^\.?\/+/, '')}`
+  // Versions of a model are nodes of one name that may share a file: one file is one answer.
+  const files = [...new Set(found.map(node => node.original_file_path!.replace(/^\.?\/+/, '')))]
+  if (files.length !== 1) return null
+  const path = `${root}/${files[0]}`
   return (await $.fs.exists(path).catch(() => false)) ? path : null
 }
 
@@ -107,7 +109,7 @@ async function projectsFor($: EngineInterface, model: string): Promise<string[]>
     const own = await projectRoot($, path, true).catch(() => null)
     if (own) roots.add(own)
   }
-  if (roots.size === 0 && start) for (const own of await projectsBelow($, start).catch(() => [] as string[])) roots.add(own)
+  if (start) for (const own of await projectsBelow($, start).catch(() => [] as string[])) roots.add(own)
   return [...roots]
 }
 
@@ -120,10 +122,10 @@ export async function resolveModelFile($: EngineInterface, model: string, given:
   if (/\.sql$/i.test(model)) return model
   const name = model.toLowerCase()
   const roots = await projectsFor($, name)
-  if (given && /\.sql$/i.test(given)) {
-    // dbt writes a path from the project's root: it counts once a file is there.
-    if (given.startsWith('/') || /^[a-z]:[\\/]/i.test(given)) return given
-    for (const root of roots) if (await $.fs.exists(`${root}/${given}`).catch(() => false)) return `${root}/${given}`
+  if (given && /\.sql$/i.test(given) && !NOT_A_MODEL_FILE.test(given)) {
+    // dbt writes a path from the project's root; a path that names no file falls through to the project's own answer.
+    const absolute = given.startsWith('/') || /^[a-z]:[\\/]/i.test(given)
+    for (const path of absolute ? [given] : roots.map(root => `${root}/${given}`)) if (await $.fs.exists(path).catch(() => false)) return path
   }
   // Project by project, the one Claude read in first: the manifest, else the only file of that name in its model folders.
   for (const root of roots) {

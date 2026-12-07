@@ -78,6 +78,8 @@ type Setup = {
   files?: Record<string, string>
   /** A path the listing itself gives for the model file. */
   listedFile?: string
+  /** The session folder, /proj unless said. */
+  cwd?: string
 }
 
 async function start($: any, on: any, setup: Setup = {}) {
@@ -101,8 +103,8 @@ async function start($: any, on: any, setup: Setup = {}) {
   if (setup.files) {
     const files = setup.files
     const dirs = (path: string) => [...new Set(Object.keys(files).filter(one => one.startsWith(`${path}/`)).map(one => one.slice(path.length + 1).split('/')[0]!))]
-    on('session.cwd', () => ({ value: '/proj' }))
-    on('session.root', () => ({ value: '/proj' }))
+    on('session.cwd', () => ({ value: setup.cwd ?? '/proj' }))
+    on('session.root', () => ({ value: setup.cwd ?? '/proj' }))
     on('fs.read', (_: unknown, e: { path: string }) => ({ value: files[e.path] ?? setup.sql ?? '' }))
     on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path in files || Object.keys(files).some(one => one.startsWith(`${e.path}/`)) }))
     on('fs.list', (_: unknown, e: { path: string }) => ({ value: dirs(e.path).map(name => ({ name, kind: `${e.path}/${name}` in files ? 'file' : 'dir' })) }))
@@ -589,7 +591,7 @@ const shows = async ($: any, on: any, setup: Setup) => {
 }
 
 test('the file is found through the dbt manifest alone', async ($, on) => {
-  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('models/marts/customers.sql'), '/proj/models/marts/customers.sql': CUSTOMERS } })
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('custom/place/customers.sql'), '/proj/custom/place/customers.sql': CUSTOMERS } })
 })
 
 test('the file is found through the project search alone', async ($, on) => {
@@ -661,4 +663,24 @@ test('two projects with the same model name: the one Claude read is the one show
 
 test('a path the listing gives relative to the project is joined to the project', async ($, on) => {
   await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/custom/customers.sql': CUSTOMERS, '/proj/custom/a/customers.sql': CUSTOMERS }, listedFile: 'custom/customers.sql' })
+})
+
+test('a model with two versions in one file, or the same name in a package, still resolves through the manifest', async ($, on) => {
+  const node = (id: string, pkg: string, path: string) => [id, { resource_type: 'model', name: 'customers', package_name: pkg, original_file_path: path }]
+  const nodes = Object.fromEntries([node('model.shop.customers.v1', 'shop', 'custom/customers.sql'), node('model.shop.customers.v2', 'shop', 'custom/customers.sql'), node('model.pkg.customers', 'pkg', 'dbt_packages/pkg/customers.sql')])
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers.sql': CUSTOMERS } })
+})
+
+test('a model in a sibling project is found though another project\'s file was read', async ($, on) => {
+  const { clock, run } = await start($, on, {
+    cwd: '/mono',
+    files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/orders.sql': 'select 1', '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS },
+  })
+  await $.tool.call({ tool: 'Read', file_path: '/mono/a/models/orders.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
 })
