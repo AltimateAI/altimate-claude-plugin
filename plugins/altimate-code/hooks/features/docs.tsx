@@ -1192,7 +1192,8 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   }
   // The parser is told only about the parents, so a column of any other table would come back unplaced: the SQL must read exactly the parents, one `from` or `join` each, with no comma-joined tables.
   const reads = String(sql).match(/\b(?:from|join)\b/gi)?.length ?? 0
-  if (reads !== parents.length || /\bfrom\s+[^\s,()]+(?:\s+(?:as\s+)?\w+)?\s*,/i.test(String(sql))) return null
+  // A string literal can carry a relation's text, and a comma anywhere after the first `from` can join a table the count did not see: nothing is offered.
+  if (reads !== parents.length || /'/.test(String(sql)) || /\bfrom\b[^]*,/i.test(String(sql))) return null
   const result = await runTool($, 'altimate_core_column_lineage', { sql: String(sql), schema_context: { tables } }, { cliOnly: true, until: (await $.clock.now()) + 20_000 }).catch(() => null)
   if (!result?.ok || typeof result.text !== 'string') return null
   const edges = lineageEdges(result.text, column)

@@ -1452,6 +1452,8 @@ const CANNOT_TELL = [
   ['the compiled SQL reads a table-valued function of the parent\'s name', STATUS_FROM_STG, false, 'select status from "db"."main"."stg_orders"() join "db"."main"."stg_payments" using (order_id)'],
   ['the compiled SQL reads the parent through a database link', STATUS_FROM_STG, false, 'select status from "db"."main"."stg_orders"@remote join "db"."main"."stg_payments" using (order_id)'],
   ['the compiled SQL joins a table with a comma', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p, "raw"."other" x join "db"."main"."stg_payments" q on q.id = p.id'],
+  ['the compiled SQL joins a table with a comma after a join condition', STATUS_FROM_STG, false, 'select x.status from "db"."main"."stg_orders" p join "db"."main"."stg_payments" q on p.id = q.id, "raw"."other" x'],
+  ['the compiled SQL has a string literal that spells the parent\'s relation', STATUS_FROM_STG, false, 'select x.status, \'"db"."main"."stg_orders" \' as marker from "raw"."other" x join "db"."main"."stg_payments" q on q.id = x.id'],
   ['the parent\'s relation is not in the compiled SQL', STATUS_FROM_STG, false, 'select * from "other"."x"."stg_orders"'],
   ['the column is a calculation', LINEAGE(['stg_orders', 'status', 'Transformation', 'status']), false],
   ['the lineage stops at a block of the model itself', LINEAGE(['orders', 'status', 'Not sure', 'status']), false],
