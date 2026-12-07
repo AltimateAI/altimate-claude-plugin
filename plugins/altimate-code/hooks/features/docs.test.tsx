@@ -1411,6 +1411,15 @@ test("/propagate says it can't tell when the manifest relation has a doubled quo
   expect(out.text).toContain("can't tell which model status comes from")
 })
 
+test("/propagate says it can't tell when an unquoted manifest relation only ends like the database the SQL reads", async ($, on) => {
+  const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: TABLE_DOC })
+  manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], relation_name: 'db.main.stg_orders' }
+  manifest['model.shop.stg_payments'] = node('stg_payments', { status: '', order_id: '' }, { raw_code: 'select 1' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, manifest, lineage: STATUS_FROM_STG, compiledSql: 'select status from otherdb.main.stg_orders join "db"."main"."stg_payments" using (order_id)' })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain("can't tell which model status comes from")
+})
+
 const CANNOT_TELL = [
   ['the lineage tool fails', undefined, false],
   ['the compiled SQL is older than the model', STATUS_FROM_STG, true],
@@ -1430,6 +1439,7 @@ const CANNOT_TELL = [
   ['the compiled SQL reads one parent from another database than the other', STATUS_FROM_STG, false, 'select a.status from "archive"."main"."stg_orders" a join "db"."main"."stg_payments" p on p.order_id = a.order_id'],
   ['the compiled SQL names the parent unquoted while the manifest quotes it', STATUS_FROM_STG, false, 'select status from db.main.stg_orders join db.main.stg_payments using (order_id)'],
   ['the compiled SQL spells the parent in another case than the manifest', STATUS_FROM_STG, false, 'select status from "db"."main"."STG_ORDERS" join "db"."main"."stg_payments" using (order_id)'],
+  ['the compiled SQL reads a database whose name only ends like the parent\'s database', STATUS_FROM_STG, false, 'select status from "otherdb"."main"."stg_orders" join "db"."main"."stg_payments" using (order_id)'],
   ['the parent\'s relation is not in the compiled SQL', STATUS_FROM_STG, false, 'select * from "other"."x"."stg_orders"'],
   ['the column is a calculation', LINEAGE(['stg_orders', 'status', 'Transformation', 'status']), false],
   ['the lineage stops at a block of the model itself', LINEAGE(['orders', 'status', 'Not sure', 'status']), false],

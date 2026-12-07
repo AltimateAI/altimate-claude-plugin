@@ -1185,7 +1185,8 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
     // The parent's table is read exactly once, as exactly its own relation: counting text cannot say which relation a repeated bare name means.
     if (count(relation) !== 1 || count(parts[parts.length - 1]!) !== 1) return null
     // The SQL spells the whole relation, database included, exactly as the manifest does, quotes and case included: another database, or a quoted lower-case name against an unquoted one, can be another table.
-    if (!String(sql).includes(parent.relation_name ?? '')) return null
+    const spelled = parent.relation_name ?? ''
+    if (!spelled || !new RegExp(`(?<![\\w$.\`"-])${spelled.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$.\`"-])`).test(String(sql))) return null
     tables[key] = { columns: Object.values(parent.columns ?? {}).flatMap(one => (one.name ? [{ name: one.name, type: 'VARCHAR' }] : [])) }
   }
   const result = await runTool($, 'altimate_core_column_lineage', { sql: String(sql), schema_context: { tables } }, { cliOnly: true, until: (await $.clock.now()) + 20_000 }).catch(() => null)
