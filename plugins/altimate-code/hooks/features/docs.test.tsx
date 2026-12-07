@@ -1395,6 +1395,13 @@ test('/propagate still names the parent when the compiled SQL was built on anoth
   expect(out.text).toContain('stg_orders.status')
 })
 
+test("/propagate says it can't tell when a same-named table in a schema whose name only ends like the parent's schema is read", async ($, on) => {
+  const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '{{ doc("orders_status") }}' })
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: STATUS_FROM_STG, manifest, compiledSql: 'select x.status from "db"."main"."stg_orders" p join "db"."notmain"."stg_orders" x on p.id = x.id join "db"."main"."stg_payments" q on q.id = p.id' })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain("can't tell which model status comes from")
+})
+
 const CANNOT_TELL = [
   ['the lineage tool fails', undefined, false],
   ['the compiled SQL is older than the model', STATUS_FROM_STG, true],

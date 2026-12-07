@@ -1163,7 +1163,8 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   const sql = await $.fs.read(compiledPath).catch(() => null)
   if (!sql || !String(sql).trim()) return null
   const text = String(sql).toLowerCase().replace(/["`]/g, '')
-  const count = (needle: string) => text.split(needle).length - 1
+  // Whole identifiers only: `main.stg_orders` is not inside `notmain.stg_orders`, nor `stg_orders` inside `stg_orders_old`.
+  const count = (needle: string) => text.match(new RegExp(`(?<![\\w$])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$])`, 'g'))?.length ?? 0
   // The parents' columns, so the parser can place a bare or starred column in one of them. The parser prints a table by its last name
   // alone, so every table the SQL reads under a parent's name must be that parent's own relation: otherwise nothing is offered.
   const tables: Record<string, { columns: { name: string; type: string }[] }> = {}
