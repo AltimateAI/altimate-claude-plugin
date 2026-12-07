@@ -1325,6 +1325,18 @@ test('a job line reads right for one short run, and a cluster name cannot add a 
   expect(evidenceLines(IDLE_CLUSTER.evidence)[1]).toContain('billed on all-purpose compute over 7 days')
 })
 
+test('a cluster line names the reason that held: idle time, a brief run beside a mostly idle cluster, or both', () => {
+  const base = { kind: 'underutilized_cluster', max_cluster_count: 2, recommended_max_cluster_count: 1, flagged_days: ['2026-11-13'] }
+  const line = (figures: Record<string, unknown>) => evidenceLines({ ...base, ...figures })[0]
+  expect(line({ highest_idle_percent: 70, dwarfed_runtime_percent: null, below_idle_percent: null })).toBe('The highest of its 2 clusters was barely needed on 1 day (up to 70% idle)')
+  expect(line({ highest_idle_percent: null, dwarfed_runtime_percent: 9.996, below_idle_percent: 41 })).toBe(
+    'The highest of its 2 clusters was barely needed on 1 day (on one day it ran 9.9% as long as the cluster below, which sat 41% idle)',
+  )
+  expect(line({ highest_idle_percent: 65, dwarfed_runtime_percent: 0, below_idle_percent: 80 })).toBe(
+    'The highest of its 2 clusters was barely needed on 1 day (up to 65% idle; on one day it ran 0.0% as long as the cluster below, which sat 80% idle)',
+  )
+})
+
 test('a control character in a workspace name does not blank the pane', async ($, on) => {
   const answer = JSON.parse(JSON.stringify(ANSWER))
   const whatIf = { ...ANSWER.metadata.report.what_if[0], resource_name: 'what\u0007if' }

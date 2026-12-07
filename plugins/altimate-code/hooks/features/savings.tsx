@@ -357,12 +357,20 @@ export function evidenceLines(evidence: Record<string, unknown> | undefined, day
       const change = `${oneLine(evidence.current_size) || '?'} could be ${oneLine(evidence.recommended_size) || '?'}`
       return [signals.length > 0 ? `${change}: ${signals.join('; ')}` : change, `The saving is a share of $${fixed(evidence.cost_basis, 2)} over the window`]
     }
-    case 'underutilized_cluster':
+    case 'underutilized_cluster': {
+      // The cluster the check flags is always the highest the warehouse may start, so core names only that maximum.
+      // Each reason's figures are null when no day qualified on it; the runtime share is under 10%, so it is floored.
+      const why = [
+        known(evidence.highest_idle_percent) ? `up to ${percentOf(evidence.highest_idle_percent)} idle` : null,
+        known(evidence.dwarfed_runtime_percent)
+          ? `on one day it ran ${(Math.floor(Number(evidence.dwarfed_runtime_percent) * 10) / 10).toFixed(1)}% as long as the cluster below, which sat ${percentOf(evidence.below_idle_percent)} idle`
+          : null,
+      ].filter((part): part is string => part !== null)
       return [
-        // The cluster the check flags is always the highest the warehouse may start, so core names only that maximum.
-        `The highest of its ${count(evidence.max_cluster_count)} clusters was barely needed on ${daysOf(evidence.flagged_days)} (up to ${percentOf(evidence.highest_idle_percent)} idle)`,
+        `The highest of its ${count(evidence.max_cluster_count)} clusters was barely needed on ${daysOf(evidence.flagged_days)}${why.length > 0 ? ` (${why.join('; ')})` : ''}`,
         `Lowering the maximum to ${count(evidence.recommended_max_cluster_count)} cluster${Number(evidence.recommended_max_cluster_count) === 1 ? '' : 's'} may add some queueing; no dollar estimate`,
       ]
+    }
     case 'frequent_restart':
       return [
         `${count(evidence.bounces)} suspend-and-resume bounces inside a billed minute on ${daysOf(evidence.flagged_days)}`,
