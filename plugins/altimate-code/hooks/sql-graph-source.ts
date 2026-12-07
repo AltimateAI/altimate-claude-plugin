@@ -104,6 +104,11 @@ async function manifestOf($: EngineInterface, root: string): Promise<string> {
   return manifestFile($, root)
 }
 
+/** The model-like nodes of the manifest the project at `root` writes (its target-path, a runner's manifest, the size limit and the cache all as /sql-graph has them); null when there is none. */
+export async function manifestNodes($: EngineInterface, root: string): Promise<(ManifestNode & { original_file_path?: string; version?: string | number | null; latest_version?: string | number | null })[] | null> {
+  return (await load($, await manifestOf($, root)))?.nodes ?? null
+}
+
 /** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or the model file is newer. */
 async function compiledOf($: EngineInterface, loaded: Loaded, root: string, node: RawNode): Promise<string | null> {
   const relative = node.original_file_path

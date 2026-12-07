@@ -78,6 +78,8 @@ type Setup = {
   files?: Record<string, string>
   /** A path the listing itself gives for the model file. */
   listedFile?: string
+  /** A folder (and what is under it) whose listing fails. */
+  unreadable?: string
   /** The session folder, /proj unless said. */
   cwd?: string
 }
@@ -107,7 +109,14 @@ async function start($: any, on: any, setup: Setup = {}) {
     on('session.root', () => ({ value: setup.cwd ?? '/proj' }))
     on('fs.read', (_: unknown, e: { path: string }) => ({ value: files[e.path] ?? setup.sql ?? '' }))
     on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path in files || Object.keys(files).some(one => one.startsWith(`${e.path}/`)) }))
-    on('fs.list', (_: unknown, e: { path: string }) => ({ value: dirs(e.path).map(name => ({ name, kind: `${e.path}/${name}` in files ? 'file' : 'dir' })) }))
+    on('fs.stat', (_: unknown, e: { path: string }) => {
+      if (!(e.path in files)) throw new Error('ENOENT')
+      return { value: { kind: 'file', size: files[e.path]!.length, mtimeMs: 1, isLink: false } }
+    })
+    on('fs.list', (_: unknown, e: { path: string }) => {
+      if (setup.unreadable && e.path.startsWith(setup.unreadable)) throw new Error('EACCES')
+      return { value: dirs(e.path).map(name => ({ name, kind: `${e.path}/${name}` in files ? 'file' : 'dir' })) }
+    })
   } else on('fs.read', () => ({ value: setup.sql ?? '' }))
   on('ui.status', () => ({ value: undefined }))
   on('tool.call', () => ({ result: { ok: true } }))
@@ -695,4 +704,58 @@ test('a latest version the manifest names resolves even when versions are not nu
   const node = (v: string, latest: string) => [`model.shop.customers.v${v}`, { resource_type: 'model', name: 'customers', package_name: 'shop', version: v, latest_version: latest, original_file_path: `custom/customers_${v}.sql` }]
   const nodes = Object.fromEntries([node('2023-01', '2024-01'), node('2024-01', '2024-01')])
   await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers_2023-01.sql': 'select 1', '/proj/custom/customers_2024-01.sql': CUSTOMERS } })
+})
+
+const noFile = async ($: any, on: any, setup: Setup, run = 'customers') => {
+  const { clock, run: go } = await start($, on, setup)
+  await go(run)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Code' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Couldn't find customers\.sql in this project/ })).toBeDefined()
+  await ui.unmount()
+}
+
+test('a model read earlier, and found by no project search, is still shown from the read', async ($, on) => {
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/elsewhere/customers.sql': CUSTOMERS, '/elsewhere/stg_orders.sql': 'select 1' } })
+  for (const name of ['customers', 'stg_orders']) await $.tool.call({ tool: 'Read', file_path: `/elsewhere/${name}.sql` } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a manifest in the project\'s own target-path is read for the file', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["models"]\ntarget-path: build\n', '/proj/build/manifest.json': manifest('custom/place/customers.sql'), '/proj/custom/place/customers.sql': CUSTOMERS } })
+})
+
+test('two projects that each hold the model leave it open: neither file is shown', async ($, on) => {
+  await noFile($, on, { cwd: '/mono', files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS } })
+})
+
+test('a search that could not read a folder does not call the one file it found the only one', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/a/customers.sql': CUSTOMERS, '/proj/models/b/customers.sql': CUSTOMERS }, unreadable: '/proj/models/b' })
+})
+
+test('a search that ran past its depth limit does not call the one file it found the only one', async ($, on) => {
+  const deep = Array.from({ length: 14 }, (_, i) => `d${i}`).join('/')
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': CUSTOMERS, [`/proj/models/${deep}/customers.sql`]: CUSTOMERS } })
+})
+
+test('a path from the listing that leaves the project is not a model file', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/outside/customers.sql': CUSTOMERS }, listedFile: '../outside/customers.sql' })
+})
+
+test('a path from the manifest that leaves the project is not a model file', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('../outside/customers.sql'), '/outside/customers.sql': CUSTOMERS } })
+})
+
+test('a build folder named as a model folder is not searched', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["target"]\n', '/proj/target/customers.sql': CUSTOMERS } })
+})
+
+test('a manifest path into a package folder is not a model file', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('dbt_packages/pkg/models/customers.sql'), '/proj/dbt_packages/pkg/models/customers.sql': CUSTOMERS } })
 })

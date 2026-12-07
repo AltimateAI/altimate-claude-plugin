@@ -13,7 +13,7 @@ import { later, within } from '../altimate-cli'
 import { localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
-import { forgetModelFiles, nameOfPath, rememberModelFile, resolveModelFile } from '../model-file'
+import { forgetModelFiles, nameOfPath, resolveModelFile } from '../model-file'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { cellWidth, collapseBlankLines, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -553,7 +553,6 @@ export async function editAfter($: EngineInterface, e: FileCall, result: ToolCal
 /** The model Claude last read or edited is the one /sql-graph shows without a name. */
 export async function readOrEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: { path: string }): Promise<ContextLines> {
   const model = await modelOf($, file.path)
-  if (model && !(e as { agentId?: string }).agentId) rememberModelFile(file.path)
   if (model) await merge($, prev => (prev.lastModel === model && prev.lastPath === file.path ? prev : { ...prev, lastModel: model, lastPath: file.path }))
 }
 
