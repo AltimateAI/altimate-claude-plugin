@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { orderNodes } from './features/sql-graph'
-import { cteSpan, fitMiddle, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
+import { collapseBlankLines, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
 
 const node = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, name: id, type, sql: '', columns: [], ...extra })
 // The model of the live screenshot: two refs, four CTEs, a group by and a left join, and the final select.
@@ -288,4 +288,41 @@ test('wrapSql ignores a quote or dashes inside a block comment, on one line or a
   expect(one.some((row) => /\bor$/.test(row.text.trim()) || row.text.trim() === 'ders')).toBe(false)
   const multi = wrapSql("/* it's -- a note\n   still a note */ select amount_total, customer_id from orders_enriched", 1, 30).rows
   expect(multi.map((row) => row.text.trim()).join(' ')).toContain('orders_enriched')
+})
+
+test('collapseBlankLines keeps one blank line at most, none in a select list, none at the ends, and leaves a string alone', () => {
+  const sql = '\nselect\n\n  a,\n\n\n  b\n\nfrom t\n\n\n\nwhere a = 1\n\n'
+  expect(collapseBlankLines(sql)).toBe('select\n  a,\n  b\nfrom t\n\nwhere a = 1')
+  expect(collapseBlankLines("select 'a\n\n\nb' as s from t")).toBe("select 'a\n\n\nb' as s from t")
+})
+
+test('windowOf holds a window inside the rows; windowAround centres on the selection', () => {
+  expect(windowOf(21, 12, 0)).toEqual({ from: 0, to: 12 })
+  expect(windowOf(21, 12, 50)).toEqual({ from: 9, to: 21 })
+  expect(windowOf(5, 12, 3)).toEqual({ from: 0, to: 5 })
+  expect(windowAround(20, 6, 10)).toEqual({ from: 7, to: 13 })
+  expect(windowAround(20, 6, 0)).toEqual({ from: 0, to: 6 })
+  expect(windowAround(20, 6, 19)).toEqual({ from: 14, to: 20 })
+})
+
+test('paneBudget fits every block in the height: all the nodes when they fit, columns at most 8, the SQL at least 6 rows', () => {
+  for (const height of [30, 50])
+    for (const nodes of [3, 14, 40]) {
+      const b = paneBudget({ height, fixed: 5, nodes, columns: 20, reads: true, sqlTotal: 60, hasChosen: true })
+      const total = 5 + b.nodeRows + (1 + 1 + b.columnRows + 1) + 2 + b.sqlRows
+      expect(total).toBeLessThanOrEqual(height)
+      expect(b.columnRows).toBeLessThanOrEqual(8)
+      expect(b.sqlRows).toBeGreaterThanOrEqual(6)
+      expect(b.nodeRows).toBeLessThanOrEqual(nodes)
+    }
+  expect(paneBudget({ height: 50, fixed: 5, nodes: 3, columns: 2, reads: true, sqlTotal: 12, hasChosen: true }).nodeRows).toBe(3)
+})
+
+test('paneBudget on a short pane keeps at least three node rows so the arrow keys have rows to move to, and still fits', () => {
+  for (const height of [18, 20, 24]) {
+    const b = paneBudget({ height, fixed: 7, nodes: 7, columns: 9, reads: true, sqlTotal: 14, hasChosen: true })
+    const total = 7 + b.nodeRows + (1 + 1 + b.columnRows + 1) + 2 + b.sqlRows
+    expect(b.nodeRows).toBeGreaterThanOrEqual(3)
+    expect(total).toBeLessThanOrEqual(height)
+  }
 })

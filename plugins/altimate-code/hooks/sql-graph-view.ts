@@ -444,3 +444,72 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
   })
   return { rows, wrapped }
 }
+
+/** Formatted SQL for display: at most one blank line in a row, none inside a select list (from `select` to `from`), none at either end. Lines inside a quoted string that spans lines are left as they are. */
+export function collapseBlankLines(sql: string): string {
+  const lines = sql.split('\n')
+  const masked = maskBlockComments(lines)
+  const out: string[] = []
+  let quote = ''
+  let inSelect = false
+  lines.forEach((line, i) => {
+    const open = quote
+    quote = scanQuote(masked[i], quote, commentSuffix(masked[i], quote))
+    const blank = line.trim() === ''
+    if (!blank || open) {
+      if (!open) {
+        if (/^\s*select\b/i.test(line)) inSelect = true
+        if (/^\s*from\b/i.test(line)) inSelect = false
+      }
+      out.push(line)
+    } else if (!inSelect && out.length > 0 && out[out.length - 1]!.trim() !== '') out.push('')
+  })
+  while (out.length && out[out.length - 1]!.trim() === '') out.pop()
+  return out.join('\n')
+}
+
+/** The rows `from..from+size` of `total`, with `from` held inside what leaves a full window. */
+export function windowOf(total: number, size: number, from: number): { from: number; to: number } {
+  const start = Math.max(0, Math.min(from, Math.max(0, total - size)))
+  return { from: start, to: Math.min(total, start + Math.max(0, size)) }
+}
+
+/** The window of `size` rows that keeps `selected` in view, centred where it can be. */
+export function windowAround(total: number, size: number, selected: number): { from: number; to: number } {
+  return windowOf(total, size, selected - Math.floor(size / 2))
+}
+
+export type PaneBudget = { nodeRows: number; columnRows: number; sqlRows: number }
+
+const SQL_MIN = 6
+const SQL_FLOOR = 2
+// A node list this short is drawn whole even when that leaves the SQL fewer than 6 rows; a longer one is a window.
+const NODES_WHOLE = 10
+const NODE_MIN = 3
+const COLUMN_MIN = 2
+const COLUMN_MAX = 8
+
+/**
+ * How many lines each block of the terminal pane gets so the whole pane is at most `height` lines.
+ * `fixed` is what is always drawn (title, table header, footer, any notes); the blocks are the node list
+ * (all of it, else a window), the column block (at most 8 columns, plus its "more" line), and the SQL
+ * (at least 6 rows). Short of room, the columns give up lines first (down to 2), then the SQL (down to 2 rows), then the columns entirely, and only then the node list, which is a window of at least 3 rows and moves only when the selection reaches its edge.
+ */
+export function paneBudget(input: { height: number; fixed: number; nodes: number; columns: number; reads: boolean; sqlTotal: number; hasChosen: boolean }): PaneBudget {
+  const avail = Math.max(0, input.height - input.fixed)
+  if (!input.hasChosen) return { nodeRows: Math.min(input.nodes, avail), columnRows: 0, sqlRows: 0 }
+  const columnBlock = (shown: number) => (shown === 0 && !input.reads ? 0 : 1 + (input.reads ? 1 : 0) + shown + (input.columns > shown ? 1 : 0))
+  const sqlBlock = (rows: number) => 2 + rows
+  let columns = Math.min(input.columns, COLUMN_MAX)
+  let sqlWant = Math.min(Math.max(input.sqlTotal, 1), SQL_MIN)
+  const left = () => avail - nodes - columnBlock(columns) - sqlBlock(sqlWant)
+  // A short node list is drawn whole whenever the smallest columns and SQL blocks fit beside it, a long one leaves the SQL its 6 rows: a window that moves while the arrow keys walk it is the last resort.
+  const squeeze = input.nodes <= NODES_WHOLE ? Math.min(sqlWant, SQL_FLOOR) : sqlWant
+  let nodes = Math.min(input.nodes, Math.max(NODE_MIN, avail - columnBlock(Math.min(columns, COLUMN_MIN)) - sqlBlock(squeeze)))
+  while (left() < 0 && columns > Math.min(input.columns, COLUMN_MIN)) columns--
+  while (left() < 0 && sqlWant > Math.min(sqlWant, SQL_FLOOR)) sqlWant--
+  while (left() < 0 && columns > 0) columns--
+  if (left() < 0) nodes = Math.max(Math.min(input.nodes, 1), nodes + left())
+  const sql = Math.max(1, avail - nodes - columnBlock(columns) - 2)
+  return { nodeRows: nodes, columnRows: columns, sqlRows: Math.min(sql, Math.max(input.sqlTotal, 1)) }
+}

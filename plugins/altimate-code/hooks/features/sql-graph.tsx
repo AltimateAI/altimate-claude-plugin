@@ -14,7 +14,7 @@ import { localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
-import { columnSources, cteSpan, flowRows, flowSummary, foldGraph, shortPath, tableLines, wrapSql } from '../sql-graph-view'
+import { collapseBlankLines, columnSources, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader, section } from '../desktop-kit'
@@ -30,6 +30,37 @@ const PANE_SIZE = { columns: 100, rows: 30 }
 const stateAtom = atom({ plugin: 'altimate-code', key: 'sqlGraph' } as const, null, { shape: 'sql-graph-1' })
 
 const EMPTY: SqlGraphState = { lastModel: null, shown: null }
+
+// Where the SQL block's window starts: its first row, for the node and ask it belongs to. A newer ask or another node starts at the top.
+type SqlScroll = { request: number; node: string; from: number }
+// Where the node list's window starts, for the ask it belongs to. It moves only when the selection comes within a row of its edge, so the rows keep their places while the arrow keys walk them and the next row is always drawn.
+const nodesAtom = atom({ plugin: 'altimate-code', key: 'sqlGraphNodes' } as const, null as { request: number; from: number } | null)
+// How many node rows the last drawing gave the list: the focus handler needs it to move the window, and a drawing cannot write state.
+let nodeRowsDrawn = 0
+
+/** The first row of the node window after the selection moved to row `at`, from where the window started. */
+export function nodesFrom(prev: number, total: number, size: number, at: number): number {
+  if (size <= 0 || size >= total) return 0
+  if (size < 3) return Math.max(0, Math.min(at, total - size))
+  let from = prev
+  if (at <= from && from > 0) from = at - 1
+  else if (at >= from + size - 1 && from + size < total) from = at - size + 2
+  return Math.max(0, Math.min(from, total - size))
+}
+
+/** Selects a node and moves the node window with it. */
+async function choose($: EngineInterface, shown: NonNullable<SqlGraphState['shown']>, id: string) {
+  const nodes = foldGraph(shown.graph!, orderNodes).nodes
+  const at = nodes.findIndex(node => node.id === id)
+  const kept = await read($, nodesAtom)
+  // The selection first: a drawing in between would put the focus back on the node that was selected before.
+  await showing($, shown.request, { selected: id, note: null })
+  await update($, nodesAtom, () => ({ request: shown.request, from: nodesFrom(kept?.request === shown.request ? kept.from : 0, nodes.length, nodeRowsDrawn, Math.max(0, at)) }))
+}
+
+const scrollAtom = atom({ plugin: 'altimate-code', key: 'sqlGraphScroll' } as const, null as SqlScroll | null)
+// The desktop pane has no height to measure: its SQL block shows this many lines at a time.
+const DESKTOP_SQL_LINES = 20
 
 // Folders at the top of a dbt project that hold no model, and build or package folders at any depth. A folder inside a model path keeps its name: `models/tests/orders.sql` is a model.
 const NOT_MODEL_TOP = /^(macros|tests|analyses|analysis|snapshots|seeds)$/i
@@ -122,7 +153,7 @@ function plain(text: string): string {
 
 /** A node's SQL as drawn: lines kept, escape sequences and other control characters out, and cut at SQL_LIMIT. */
 function sqlText(sql: string): string {
-  const kept = sql.slice(0, SQL_LIMIT).split('\n').map(plain).join('\n')
+  const kept = collapseBlankLines(sql.slice(0, SQL_LIMIT).split('\n').map(plain).join('\n'))
   return sql.length > SQL_LIMIT ? `${kept}\n… ${sql.length - SQL_LIMIT} more characters not shown` : kept
 }
 
@@ -248,7 +279,7 @@ export function register(on: On, context: FeatureContext) {
     // Per render: the desktop's text is proportional, so its table is drawn on the monospaced cell.
     const Code = 'Code' in ui ? (ui as any).Code : null
     const shown = (await read($, stateAtom))?.shown
-    if (isApp(e)) return desktopPane($, { Box, Button, Text, Code }, shown ?? null)
+    if (isApp(e)) return desktopPane($, { Box, Button, Text, Code }, shown ?? null, await read($, scrollAtom))
     if (!shown) {
       return (
         <Box key="sql-graph" flexDirection="column">
@@ -274,7 +305,10 @@ export function register(on: On, context: FeatureContext) {
         </Box>
       )
     }
-    return terminalPane($, { Box, Button, Text, Code }, shown, Number((e as any).props?.bodyColumns) || 80)
+    const scroll = await read($, scrollAtom)
+    const height = Number((e as any).props?.scroll?.bodyRows) || PANE_SIZE.rows
+    const kept = await read($, nodesAtom)
+    return terminalPane($, { Box, Button, Text, Code }, shown, Number((e as any).props?.bodyColumns) || 80, height, scroll, kept?.request === shown.request ? kept.from : 0)
   })
 
   // The arrow keys move the focus ring over the rows: the row it lands on is the selected one.
@@ -282,7 +316,7 @@ export function register(on: On, context: FeatureContext) {
     const element = (e as { element?: string; key?: string }).element ?? (e as { key?: string }).key
     const id = typeof element === 'string' && element.startsWith('node-') ? element.slice('node-'.length) : null
     const shown = id === null ? null : (await read($, stateAtom))?.shown
-    if (id !== null && shown && shown.selected !== id && shown.graph?.nodes.some(node => node.id === id)) await showing($, shown.request, { selected: id, note: null })
+    if (id !== null && shown && shown.selected !== id && shown.graph?.nodes.some(node => node.id === id)) await choose($, shown, id)
     return next(e)
   })
 }
@@ -303,8 +337,8 @@ const INCOMPLETE = 'Some parts of this SQL could not be read; the graph may be i
 /** The model's file name for the header, else the model. */
 const fileName = (shown: NonNullable<SqlGraphState['shown']>) => (shown.file ? shortPath(shown.file).split('/').pop()! : `${plain(shown.model)}.sql`)
 
-/** The terminal pane: the flow and its table, the chosen node's columns, and its SQL once opened; the keys that work sit in the footer. */
-function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any; Code: any }, shown: NonNullable<SqlGraphState['shown']>, columns: number) {
+/** The terminal pane: the flow and its table, the chosen node's columns, and its SQL in a window; the whole pane never exceeds `height` lines, and the keys that work sit in the footer. */
+function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any; Code: any }, shown: NonNullable<SqlGraphState['shown']>, columns: number, height: number, scroll: SqlScroll | null, nodeFrom: number) {
   const { Box, Button, Text, Code } = ui
   const graph = shown.graph!
   const flow = foldGraph(graph, orderNodes)
@@ -316,13 +350,25 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const span = chosen ? (shown.spans && Object.prototype.hasOwnProperty.call(shown.spans, chosen.id) ? shown.spans[chosen.id] : undefined) : undefined
   const sql = chosen ? (span ? span.text : chosen.sql ? sqlText(chosen.sql) : '') : ''
   const lines = sql.split('\n')
-  const SHOWN_LINES = 40
-  const body = lines.length > SHOWN_LINES ? `${lines.slice(0, SHOWN_LINES).join('\n')}\n… ${lines.length - SHOWN_LINES} more lines` : sql
-  const wrappedSql = wrapSql(body, span ? span.start : 1, columns)
-  const SHOWN_ROWS = 120
-  const sqlRows = wrappedSql.rows.length > SHOWN_ROWS ? [...wrappedSql.rows.slice(0, SHOWN_ROWS), { no: '', text: `… ${wrappedSql.rows.length - SHOWN_ROWS} more ${wrappedSql.rows.length - SHOWN_ROWS === 1 ? 'row' : 'rows'} not shown` }] : wrappedSql.rows
+  const wrappedSql = wrapSql(sql, span ? span.start : 1, columns)
+  const sqlRows = wrappedSql.rows
+  const inputs = chosen ? flow.edges.filter(([, to]) => to === chosen.id).map(([from]) => nameOf.get(from) ?? from) : []
+  const fullReads = chosen ? rows.find(row => row.id === chosen.id)?.reads ?? '' : ''
+  const unit = sqlRows.length === lines.length ? 'lines' : 'rows'
+  // Title, table header, and a footer that may wrap to two lines are always drawn; so are the notes when there are any.
+  const fixed = 2 + 3 + (graph.incomplete ? 1 : 0) + (shown.note ? 1 : 0)
+  const budget = paneBudget({ height, fixed, nodes: table.lines.length, columns: chosen?.columns.length ?? 0, reads: !!fullReads, sqlTotal: sqlRows.length, hasChosen: !!chosen })
+  const selectedAt = Math.max(0, table.lines.findIndex(row => row.id === chosen?.id))
+  nodeRowsDrawn = budget.nodeRows
+  const nodeWindow = windowOf(table.lines.length, budget.nodeRows, nodesFrom(nodeFrom, table.lines.length, budget.nodeRows, selectedAt))
+  const sources = chosen ? columnSources(chosen, inputs, budget.columnRows, columns - 4) : []
+  const mine = chosen && scroll?.request === shown.request && scroll.node === chosen.id ? scroll.from : 0
+  const sqlWindow = windowOf(sqlRows.length, budget.sqlRows, mine)
+  const clipped = sqlRows.length > budget.sqlRows
+  const step = Math.max(1, Math.floor(budget.sqlRows / 2))
+  const scrollTo = (from: number) => later($, () => update($, scrollAtom, () => ({ request: shown.request, node: chosen!.id, from: windowOf(sqlRows.length, budget.sqlRows, from).from })))
   const what = kind === 'CTE' ? 'this CTE' : 'this node'
-  const select = (id: string) => later($, () => showing($, shown.request, { selected: id, note: null }))
+  const select = (id: string) => later($, () => choose($, shown, id))
   const copy = (press: any) =>
     later($, async () => {
       const result = await $.ui.copy({ text: sql || chosen!.name, surface: press?.surface })
@@ -334,15 +380,14 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
       await $.prompt.submit({ text: `In the dbt model ${plain(shown.model)}, look at ${kind === 'CTE' ? 'the CTE' : 'the node'} \`${plain(chosen!.name)}\`${where}:\n\n\`\`\`sql\n${sql || '(no SQL)'}\n\`\`\`\n\nWhat does it do, and can it be simpler or faster?` })
       await showing($, shown.request, { note: `Asked Claude about ${plain(chosen!.name)}.` })
     })
-  const inputs = chosen ? flow.edges.filter(([, to]) => to === chosen.id).map(([from]) => nameOf.get(from) ?? from) : []
-  const sources = chosen ? columnSources(chosen, inputs, 8, columns - 4) : []
-  const fullReads = chosen ? rows.find(row => row.id === chosen.id)?.reads ?? '' : ''
   const lineRange = span ? ` · lines ${span.start}-${span.end} of ${shown.file ? shortPath(shown.file) : ''}` : sql ? ' · formatted SQL' : ''
+  const where = clipped ? ` · ${unit} ${sqlWindow.from + 1}–${sqlWindow.to} of ${sqlRows.length}` : ''
+  const nodesNote = table.lines.length > budget.nodeRows ? ` · nodes ${nodeWindow.from + 1}–${nodeWindow.to} of ${table.lines.length}` : ''
   return (
     <Box key="sql-graph" flexDirection="column">
-      <Text key="title" bold>{`${fileName(shown)} · ${flowSummary(flow)}`}</Text>
+      <Text key="title" bold>{`${fileName(shown)} · ${flowSummary(flow)}${nodesNote}`}</Text>
       <Text key="head" dimColor>{table.header}</Text>
-      {table.lines.map(row => {
+      {table.lines.slice(nodeWindow.from, nodeWindow.to).map(row => {
         const selected = row.id === chosen?.id
         return (
           <Button key={`node-${row.id}`} plain autoFocus={selected ? true : undefined} onPress={() => select(row.id)}>
@@ -350,7 +395,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
           </Button>
         )
       })}
-      {chosen ? (
+      {chosen && (fullReads || sources.length > 0) ? (
         <Box key="detail" flexDirection="column" marginTop={1}>
           {fullReads && <Text key="reads" dimColor>{`reads: ${fullReads}`}</Text>}
           {sources.map((line, i) => <Text key={`col-${i}`} dimColor={line.startsWith('…')}>{line}</Text>)}
@@ -358,18 +403,23 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
       ) : null}
       {chosen ? (
         <Box key="sql" flexDirection="column" marginTop={1}>
-          <Text key="sql-head" bold>{`${plain(chosen.name)} · ${kind}${lineRange}`}</Text>
-          {!body ? <Text key="sql-text">(no SQL)</Text> : wrappedSql.wrapped || !Code ? (
+          <Text key="sql-head" bold>{`${plain(chosen.name)} · ${kind}${lineRange}${where}`}</Text>
+          {sql === '' ? <Text key="sql-text">(no SQL)</Text> : !clipped && !wrappedSql.wrapped && Code ? (
+            <Code key="sql-code" source={sql} language="sql" startLine={span ? span.start : 1} wrap="wrap" />
+          ) : (
             <Box key="sql-rows" flexDirection="column">
-              {sqlRows.map((row, i) => <Text key={`sql-row-${i}`}><Text dimColor>{`${row.no}  `}</Text>{row.text}</Text>)}
+              {sqlRows.slice(sqlWindow.from, sqlWindow.to).map((row, i) => <Text key={`sql-row-${i}`}><Text dimColor>{`${row.no}  `}</Text>{row.text}</Text>)}
             </Box>
-          ) : <Code key="sql-code" source={body} language="sql" startLine={span ? span.start : 1} wrap="wrap" />}
+          )}
         </Box>
       ) : null}
       {graph.incomplete ? <Text key="incomplete" dimColor>{INCOMPLETE}</Text> : null}
       {shown.note ? <Text key="note" color="success">{shown.note}</Text> : null}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
-        <Text dimColor>esc close · ↑↓ select ·</Text>
+        <Text dimColor>{`esc close · ↑↓ nodes${clipped ? ' ·' : ''}`}</Text>
+        {clipped && sqlWindow.from > 0 ? <Button key="sql-up" plain hotkey="p" label={`SQL ${unit} up`} onPress={() => scrollTo(sqlWindow.from - step)} /> : null}
+        {clipped && sqlWindow.to < sqlRows.length ? <Button key="sql-down" plain hotkey="n" label={`SQL ${unit} down`} onPress={() => scrollTo(sqlWindow.from + step)} /> : null}
+        <Text dimColor>·</Text>
         {chosen ? <Button key="copy" plain hotkey="c" label="copy" onPress={copy} /> : null}
         {chosen ? <Text dimColor>·</Text> : null}
         {chosen ? <Button key="ask" plain hotkey="a" label={`ask Claude about ${what}`} onPress={ask} /> : null}
@@ -379,7 +429,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
 }
 
 /** The pane on an app: the model's nodes as a table, the chosen one's SQL as code. */
-async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text: any; Code: any }, shown: NonNullable<SqlGraphState['shown']> | null) {
+async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text: any; Code: any }, shown: NonNullable<SqlGraphState['shown']> | null, scroll: SqlScroll | null) {
   const { Box, Button, Text, Code } = ui
   if (!shown) {
     return (
@@ -420,6 +470,12 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
   const consumed = new Set(graph.edges.map(([from]) => from))
   const finals = nodes.filter(node => node.type !== 'cte' && !consumed.has(node.id)).length
   const select = (id: string) => later($, () => showing($, shown.request, { selected: id }))
+  // The SQL is its own window of DESKTOP_SQL_LINES lines: a long statement does not make the pane taller than the node list needs.
+  const sqlLines = chosen?.sql ? sqlText(chosen.sql).split('\n') : []
+  const sqlClipped = sqlLines.length > DESKTOP_SQL_LINES
+  const sqlWindow = windowOf(sqlLines.length, DESKTOP_SQL_LINES, chosen && scroll?.request === shown.request && scroll.node === chosen.id ? scroll.from : 0)
+  const visibleSql = sqlClipped ? sqlLines.slice(sqlWindow.from, sqlWindow.to).join('\n') : sqlLines.join('\n')
+  const scrollSql = (from: number) => later($, () => update($, scrollAtom, () => ({ request: shown.request, node: chosen!.id, from: windowOf(sqlLines.length, DESKTOP_SQL_LINES, from).from })))
   return (
     <Box key="sql-graph" flexDirection="column">
       {paneHeader({ Box, Text }, { key: 'sql-graph-header', title: PANE_TITLE, subtitle: model, status: { text: `${ctes} ${ctes === 1 ? 'CTE' : 'CTEs'} · ${finals} final select${finals === 1 ? '' : 's'}`, tone: 'neutral' } })}
@@ -443,8 +499,18 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       })}
       {section({ Box, Text }, {
         key: 'sql-graph-sql',
-        title: chosen ? `SQL · ${plain(nodeLabel(graph, chosen))}` : 'SQL',
-        children: chosen ? (chosen.sql && Code ? <Code key="text" source={sqlText(chosen.sql)} language="sql" /> : <Text key="text">{chosen.sql ? sqlText(chosen.sql) : '(no SQL)'}</Text>) : <Text dimColor>Select a CTE to see its SQL.</Text>,
+        title: chosen ? `SQL · ${plain(nodeLabel(graph, chosen))}${sqlClipped ? ` · lines ${sqlWindow.from + 1}–${sqlWindow.to} of ${sqlLines.length}` : ''}` : 'SQL',
+        children: chosen ? (
+          <Box key="sql-window" flexDirection="column">
+            {sqlClipped ? (
+              <Box key="sql-scroll" flexDirection="row" columnGap={1}>
+                {sqlWindow.from > 0 ? <Button key="sql-up" plain label="Earlier lines" onPress={() => scrollSql(sqlWindow.from - DESKTOP_SQL_LINES / 2)} /> : null}
+                {sqlWindow.to < sqlLines.length ? <Button key="sql-down" plain label="Later lines" onPress={() => scrollSql(sqlWindow.from + DESKTOP_SQL_LINES / 2)} /> : null}
+              </Box>
+            ) : null}
+            {chosen.sql && Code ? <Code key="text" source={visibleSql} language="sql" /> : <Text key="text">{chosen.sql ? visibleSql : '(no SQL)'}</Text>}
+          </Box>
+        ) : <Text dimColor>Select a CTE to see its SQL.</Text>,
       })}
       {graph.incomplete ? <Text key="incomplete" dimColor>{INCOMPLETE}</Text> : null}
     </Box>

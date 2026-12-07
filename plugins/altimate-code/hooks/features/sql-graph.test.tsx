@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { nothingToReport } from '../inert-features'
-import { cteCount, inputsOf, nodeLabel, orderNodes } from './sql-graph'
+import { cteCount, inputsOf, nodeLabel, nodesFrom, orderNodes } from './sql-graph'
 
 const ROOT = '/repo'
 const FILE = `${ROOT}/models/fct_orders.sql`
@@ -221,7 +221,7 @@ test('/sql-graph <model> builds the graph once, with no tool run, and the pane l
   expect(await ui.find({ type: 'Text', text: /^▸ .*paid\s+CTE\s+2\s+stg_orders$/ })).toBeDefined()
   // The chosen node's SQL is already on screen, so no hint offers to show it.
   expect(await ui.find({ type: 'Text', text: 'paid · CTE · formatted SQL' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'esc close · ↑↓ select ·' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'esc close · ↑↓ nodes' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /show SQL/ })).toBeUndefined()
   expect(await ui.find({ key: 'copy' })).toBeDefined()
   expect(await ui.find({ key: 'ask' })).toBeDefined()
@@ -306,8 +306,8 @@ test('the SQL of a selected node is cut at a limit and says how much was left ou
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'node-cte:big' })
   await clock.settle()
-  // The text is one long token: it wraps in the pane, and the pane shows a bounded number of rows and says how many were left out.
-  expect(await ui.find({ type: 'Text', text: /… \d+ more rows not shown$/ })).toBeDefined()
+  // The text is one long token: it wraps into many rows, the pane shows a window of them, and the last row says how much was left out.
+  expect(await ui.find({ type: 'Text', text: /^big · CTE · formatted SQL · rows 1–\d+ of \d+$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /TAILMARK/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -619,4 +619,167 @@ test('terminal: a long SQL line wraps at a word with a hanging indent and a blan
   expect(texts.some(t => /\ben\s*$/.test(t))).toBe(false)
   expect(await ui.find({ type: 'Text', text: /show SQL/ })).toBeUndefined()
   await ui.unmount()
+})
+
+// A model with many CTEs and one long CTE: the pane has to fit the height it is given.
+const LONG_BODY = Array.from({ length: 60 }, (_, i) => `    col_${i} + ${i} as c_${i}${i < 59 ? ',' : ''}`).join('\n')
+const BIG = `with ${Array.from({ length: 12 }, (_, i) => `s${i} as (select 1 as a from "db"."main"."stg_orders")`).join(',\n')},
+long_one as (
+  select
+${LONG_BODY}
+  from s0
+)
+select * from long_one`
+
+const paneHeight = async (ui: any) => {
+  const texts: any[] = await ui.findAll({ type: 'Text' })
+  // Each Text is one line, but for the footer's own pieces (one line together) and a SQL row's line-number gutter (part of its row).
+  const lines = texts.map(t => String(t.text ?? '')).filter(t => t !== '·' && !t.startsWith('esc close') && !/^\s*\d*\s*$/.test(t)).length
+  const code: any = await ui.find({ type: 'Code' })
+  const codeLines = code ? String(code.props.source).split('\n').length : 0
+  // plus the blank lines above the detail block, the SQL block and the footer, and the footer's line.
+  return lines + codeLines + 3 + 1
+}
+
+const ORDER = ['node-rel:model.shop.stg_orders', ...Array.from({ length: 12 }, (_, i) => `node-cte:s${i}`), 'node-cte:long_one', 'node-final']
+
+/** Presses the drawn node nearest to `key`, one after another, as the arrow keys do, until `key` is drawn; then presses it. */
+const reach = async (ui: any, clock: any, key: string) => {
+  for (let i = 0; i < 30 && !(await ui.find({ key })); i++) {
+    const keys = nodeKeys(await ui.findAll({ type: 'Button' }))
+    const above = ORDER.indexOf(key) < ORDER.indexOf(keys[0])
+    await ui.press({ key: above ? keys[0] : keys[keys.length - 1] })
+    await clock.settle()
+  }
+  await ui.press({ key })
+  await clock.settle()
+}
+
+for (const rows of [30, 50])
+  test(`the pane is never taller than the ${rows} rows it gets, with a 60-line SQL and a long node list`, async ($, on) => {
+    const { clock } = await start($, on, { compiled: BIG })
+    await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: rows } }, surface: 'terminal' })
+    await reach(ui, clock, 'node-cte:long_one')
+    expect(await paneHeight(ui)).toBeLessThanOrEqual(rows)
+    // The footer and its key line are on screen, with the keys that act.
+    expect(await ui.find({ type: 'Text', text: /^esc close · ↑↓ nodes/ })).toBeDefined()
+    expect(await ui.find({ key: 'copy' })).toBeDefined()
+    expect(await ui.find({ key: 'sql-down' })).toBeDefined()
+    expect(await ui.find({ key: 'sql-up' })).toBeUndefined()
+    // The SQL block is a window of at least six rows, says where it is, and the columns stop at eight.
+    const head = String(((await ui.find({ type: 'Text', text: /^long_one · CTE · formatted SQL · (?:rows|lines) 1–\d+ of \d+$/ })) as any).text)
+    expect(Number(/–(\d+) of/.exec(head)![1])).toBeGreaterThanOrEqual(6)
+    await ui.unmount()
+  })
+
+test('the node list becomes a window that follows the selection when the pane is short', async ($, on) => {
+  const { clock } = await start($, on, { compiled: BIG })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 24 } }, surface: 'terminal' })
+  const all = 14
+  const first = nodeKeys(await ui.findAll({ type: 'Button' }))
+  expect(first.length).toBeLessThan(all)
+  await reach(ui, clock, 'node-cte:long_one')
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toContain('node-cte:long_one')
+  expect(await ui.find({ type: 'Text', text: /· nodes \d+–\d+ of \d+$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('arrow keys keep moving the node selection when the SQL is long: the focus ring lands on a node, never on the SQL', async ($, on) => {
+  const { clock } = await start($, on, { compiled: BIG })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 30 } }, surface: 'terminal' })
+  await reach(ui, clock, 'node-cte:long_one')
+  // No focusable thing sits inside the SQL block: the only buttons are the nodes and the footer keys.
+  const buttons: any[] = await ui.findAll({ type: 'Button' })
+  expect(buttons.map(b => String(b.key)).filter(k => !k.startsWith('node-'))).toEqual(['sql-down', 'copy', 'ask'])
+  // A focus move onto another node selects it.
+  await $.ui.focus({ requestId: 'altimate-sql-graph', element: 'node-cte:s3' } as any).catch(() => undefined)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^▸ .*s3\s+CTE/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the SQL window moves with [ and ], stops at its ends, and starts at the top for another node', async ($, on) => {
+  const { clock } = await start($, on, { compiled: BIG })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 30 } }, surface: 'terminal' })
+  await reach(ui, clock, 'node-cte:long_one')
+  const header = async () => String(((await ui.find({ type: 'Text', text: /^long_one · CTE/ })) as any).text)
+  const from = async () => Number(/(?:rows|lines) (\d+)–/.exec(await header())![1])
+  expect(await from()).toBe(1)
+  const down: any = await ui.find({ key: 'sql-down' })
+  expect(down.props.hotkey).toBe('n')
+  await ui.press({ key: 'sql-down' })
+  await clock.settle()
+  const moved = await from()
+  expect(moved).toBeGreaterThan(1)
+  expect(((await ui.find({ key: 'sql-up' })) as any).props.hotkey).toBe('p')
+  await ui.press({ key: 'sql-up' })
+  await clock.settle()
+  expect(await from()).toBe(1)
+  for (let i = 0; i < 100 && (await ui.find({ key: 'sql-down' })); i++) {
+    await ui.press({ key: 'sql-down' })
+    await clock.settle()
+  }
+  expect(await ui.find({ key: 'sql-down' })).toBeUndefined()
+  expect(await ui.find({ key: 'sql-up' })).toBeDefined()
+  await reach(ui, clock, 'node-cte:s0')
+  expect(await ui.find({ key: 'sql-up' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a short SQL shows no SQL scroll keys and the key line names only keys that act', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'sql-down' })).toBeUndefined()
+  expect(await ui.find({ key: 'sql-up' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'esc close · ↑↓ nodes' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('formatted SQL drops runs of blank lines, and every blank line in a select list', async ($, on) => {
+  const compiled = 'with a as (\n  select\n\n    x,\n\n\n    y\n\n  from "db"."main"."stg_orders"\n\n\n\n  where x = 1\n) select * from a'
+  const { clock } = await start($, on, { compiled })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const source = String(((await ui.find({ type: 'Code' })) as any).props.source)
+  expect(source).not.toMatch(/\n\s*\n\s*\n/)
+  expect(source).not.toMatch(/select\s*\n\s*\n/)
+  expect(source).not.toMatch(/x,\s*\n\s*\n/)
+  await ui.unmount()
+})
+
+test('on the desktop a long SQL is a window of its own and the node list is unaffected', async ($, on) => {
+  const { clock } = await start($, on, { compiled: BIG, surfaces: ['desktop'] })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'node-cte:long_one' })
+  await clock.settle()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(String(code.props.source).split('\n').length).toBeLessThanOrEqual(20)
+  expect(await ui.find({ key: 'sql-down' })).toBeDefined()
+  await ui.press({ key: 'sql-down' })
+  await clock.settle()
+  expect(await ui.find({ key: 'sql-up' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the node window always holds the selected row, even when it is only one or two rows tall', () => {
+  for (const size of [1, 2, 3, 5]) {
+    let from = 0
+    for (const at of [0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0]) {
+      from = nodesFrom(from, 7, size, at)
+      expect(at >= from && at < from + size).toBe(true)
+    }
+  }
 })
