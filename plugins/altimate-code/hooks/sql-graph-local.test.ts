@@ -196,6 +196,7 @@ test('a nested WITH name hides only reads inside it; a bracket-quoted name hides
   const reads = analyse('select * from inner_one, (with inner_one as (select 1 as a) select a from inner_one) s').reads
   expect(reads.map(read => [read.parts.join('.'), read.depth])).toEqual([['inner_one', 0]])
   expect(analyse('select [from phantom] from [actual]').reads.map(read => read.parts)).toEqual([['actual']])
+  expect(analyse('with x as (select [a)b] from t) select * from x').reads.map(read => read.parts.join('.'))).toEqual(['t'])
   expect(analyse('select 1 as x order by x').items!.map(item => item.name)).toEqual(['x'])
 })
 

@@ -101,6 +101,7 @@ export function setRedactions(root: string, values: string[]): void {
 
 export const clearRedactions = (): void => redactions.clear()
 
+
 /** Every value held, for a script that must cut them out of text before it truncates it. */
 export const redactionValues = (): string[] => [...new Set([...redactions.values()].flat())]
 
@@ -318,6 +319,26 @@ export function profilesDirOf(words: string[], env: string[] = []): string | nul
   const set = env.filter(one => one.startsWith('DBT_PROFILES_DIR=')).at(-1)
   const value = set ? set.slice('DBT_PROFILES_DIR='.length) : null
   return value && !/[$`~*?]/.test(value) ? value : null
+}
+
+/**
+ * The project folder an invocation names by its own words: `--project-dir`, else `DBT_PROJECT_DIR` set in front of it (the flag wins).
+ * `unknown` when the value holds an expansion: the folder is then not guessed. Relative to where it ran.
+ */
+export function projectDirOf(words: string[], env: string[] = []): { dir: string | null; unknown: boolean } {
+  let found: string | null = null
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!
+    if (word === '--project-dir') found = words[i + 1] ?? null
+    else if (word.startsWith('--project-dir=')) found = word.slice('--project-dir='.length)
+  }
+  if (found === null) {
+    const set = env.filter(one => one.startsWith('DBT_PROJECT_DIR=')).at(-1)
+    found = set ? set.slice('DBT_PROJECT_DIR='.length) : null
+  }
+  if (!found) return { dir: null, unknown: false }
+  const unknown = /[$`~*?[{]/.test(found)
+  return { dir: unknown ? null : found, unknown }
 }
 
 /** A flag's values in a word list: `--flag a b` (until the next flag) or `--flag=a`, for every occurrence. */

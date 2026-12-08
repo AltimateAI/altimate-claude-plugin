@@ -516,7 +516,7 @@ function columnNames(sql: string): string[] | null {
     if (alias) return alias[1] ?? alias[2] ?? alias[3]!
     // An alias without `as`: a name after an expression or a column, when that is not an operator or a keyword that takes one more word.
     const bare = /^([\s\S]*[)\w"`\]])\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
-    if (bare && !/(?:^|[^\w$])(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval)$/i.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
+    if (bare && !/(?:^|[^\w$])(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval|collate)$/i.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
     // Without an alias only a plain column reference names its output; an expression's name is not in the SQL.
     const column = /^(?:(?:"[^"]+"|`[^`]+`|[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*)*(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
     const name = column?.[1] ?? column?.[2] ?? column?.[3] ?? ''
@@ -684,7 +684,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const words = (one: (typeof runs)[number]) => one.select.flatMap(sel => sel.split(/[\s,]+/).filter(Boolean))
   const names = (one: (typeof runs)[number]) => words(one).some(word => selectsModel(word, view!.name, where))
   // A selection of one model by its own name: a graph operator (`name+`, `+name`, `@name`) selects others with it.
-  const alone = (one: (typeof runs)[number]) => words(one).length === 1 && !/^(?:\d*\+|@)|\+\d*$/.test(words(one)[0]!) && names(one)
+  const alone = (one: (typeof runs)[number]) => words(one).length === 1 && !/^(?:\d*\+|@)|\+\d*$/.test(words(one)[0]!) && selectsModel(words(one)[0]!, view!.name, where, true)
   const asks = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one))
   // A run in another project, or where the shell was not known, says nothing about this model.
   const base = began.cwd ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'
@@ -733,7 +733,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
 }
 
 /** Where the converted file is, for the selectors that name more than its name: its path, and its fqn (package, folders under the models folder, name). */
-type SelectorTarget = { file: string; fqn: string[] | null }
+type SelectorTarget = { file: string; fqn: string[] | null; owner: string | null }
 
 async function selectorTarget($: EngineInterface, view: ToModelState): Promise<SelectorTarget> {
   const file = canonical(await fullPath($, view.file!))
@@ -744,9 +744,9 @@ async function selectorTarget($: EngineInterface, view: ToModelState): Promise<S
   const models = (view.modelsDir ?? '').replace(/^\.\/?$/, '')
   const base = canonical(isAbsolute(models) || !root ? models : `${root.replace(/[\\/]$/, '')}/${models}`)
   const prefix = `${base === '/' ? '' : base}/`
-  if (!pkg || !file.startsWith(prefix)) return { file, fqn: null }
+  if (!pkg || !file.startsWith(prefix)) return { file, fqn: null, owner: owner ? canonical(owner) : null }
   const folders = file.slice(prefix.length).replace(/\.sql$/, '').split('/')
-  return { file, fqn: [pkg, ...folders] }
+  return { file, fqn: [pkg, ...folders], owner: owner ? canonical(owner) : null }
 }
 
 const sameParts = (a: string[], b: string[]) => a.length === b.length && a.every((part, i) => part === b[i])
@@ -756,7 +756,7 @@ const sameParts = (a: string[], b: string[]) => a.length === b.length && a.every
  * without the package) and a path its own file, so `other_pkg.name` or `other/dir/name.sql` is another model's.
  * A graph operator, a `fqn:`, `model:`, `path:` or `file:` prefix and a version suffix are not part of what is named.
  */
-function selectsModel(word: string, name: string, at: SelectorTarget): boolean {
+function selectsModel(word: string, name: string, at: SelectorTarget, only = false): boolean {
   const bare = word.replace(/^(?:\d*\+|@)|\+\d*$/g, '')
   const method = /^([A-Za-z_]+):(.*)$/.exec(bare)
   // `source:shop.orders` or `tag:x` select something else, whatever their last word is.
@@ -766,7 +766,11 @@ function selectsModel(word: string, name: string, at: SelectorTarget): boolean {
   const kind = method ? method[1]! : /[\\/]/.test(body) ? 'path' : /\.(?:sql|py|csv)$/i.test(body) ? 'file' : 'fqn'
   if (kind === 'path') {
     const wanted = canonical(body.replace(/^(?:\.[\\/])+/, '')).replace(/\/+$/, '')
-    return at.file.endsWith(wanted)
+    if (at.file.endsWith(wanted)) return true
+    // A folder selects every resource beneath it (in this model's own project): that is not this model alone.
+    if (only || !wanted) return false
+    const inside = at.owner && at.file.startsWith(`${at.owner}/`) ? at.file.slice(at.owner.length + 1) : null
+    return inside !== null && inside.startsWith(`${wanted.replace(/^\//, "")}/`)
   }
   if (kind === 'file') return body.replace(/^.*[\\/]/, '') === `${name}.sql`
   const parts = body.replace(/\.sql$/, '').split('.')

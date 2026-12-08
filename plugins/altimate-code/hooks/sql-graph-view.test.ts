@@ -107,6 +107,9 @@ test('a split never reuses a lane left of the node, so the ─┐ is always join
 test('cteSpan finds quoted names, ignores parentheses inside quoted names and jinja capture blocks', () => {
   expect(cteSpan('with "orders" as (select 1)', 'orders')).toEqual({ start: 1, end: 1, text: '"orders" as (select 1)' })
   expect(cteSpan('with orders as (\n select `)` from t\n)', 'orders')).toEqual({ start: 1, end: 3, text: 'orders as (\n select `)` from t\n)' })
+  expect(cteSpan('with x as (select [a)b] from t) select * from x', 'x')).toEqual({ start: 1, end: 1, text: 'x as (select [a)b] from t)' })
+  expect(cteSpan('with x as (select [a]]) b] from t) select * from x', 'x')).toEqual({ start: 1, end: 1, text: 'x as (select [a]]) b] from t)' })
+  expect(cteSpan('with [a(b)] as (select 1) select * from [a(b)]', 'a(b)')).toEqual({ start: 1, end: 1, text: '[a(b)] as (select 1)' })
   const source = '{% set example %}\nwith orders as (select 0)\n{% endset %}\nwith orders as (select 1)'
   expect(cteSpan(source, 'orders')).toEqual({ start: 4, end: 4, text: 'orders as (select 1)' })
 })

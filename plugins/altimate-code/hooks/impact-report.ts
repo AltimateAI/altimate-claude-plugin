@@ -375,7 +375,11 @@ function selectListLength(sql: string): number | null {
     if (/[A-Za-z_]/.test(ch)) {
       const word = /^[A-Za-z_]\w*/.exec(sql.slice(i, i + 64))![0]
       const lower = word.toLowerCase()
-      const after = sql.slice(i + word.length, i + word.length + 24)
+      // What follows the word, past whitespace and comments: `order /* x */ by` is still ORDER BY.
+      const gap = /(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\})*/y
+      gap.lastIndex = i + word.length
+      const skipped = gap.exec(sql)![0]
+      const after = (skipped ? ' ' : '') + sql.slice(gap.lastIndex, gap.lastIndex + 24)
       if (!inList) {
         if (lower === 'select' && depth === 0) inList = true
       } else if (depth === 0 && (/^(?:from|where|having|qualify|window|limit|union|intersect|except)$/.test(lower) || (/^(?:order|group)$/.test(lower) && /^\s+by\b/i.test(after)) || (lower === 'offset' && /^\s+[\d?$:(]/.test(after)) || (lower === 'fetch' && /^\s+(?:first|next)\b/i.test(after)))) {

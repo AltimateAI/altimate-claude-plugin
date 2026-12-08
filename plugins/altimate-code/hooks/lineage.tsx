@@ -544,11 +544,11 @@ type FollowInput = {
  * The person's own ask for a model. When it fails by itself (not overtaken by a newer follow, nor ended with its
  * conversation), it is kept for Try again and r to repeat, however late the failure comes.
  */
-function askFollow($: EngineInterface, model: string): Promise<boolean> {
+function askFollow($: EngineInterface, model: string, refresh = false): Promise<boolean> {
   const session = followSession
   // The next follow to start is this one: a later start overtakes it.
   const mine = startedSeq + 1
-  const landed = follow($, { model, dottedColumn: true, open: true })
+  const landed = follow($, { model, dottedColumn: true, open: true, refresh })
   void landed.then(
     ok => {
       if (!ok && startedSeq === mine && session === followSession) failedAsk = model
@@ -566,7 +566,8 @@ async function retryPane($: EngineInterface, shown: string): Promise<void> {
     return
   }
   failedAsk = null
-  await askFollow($, asked)
+  // The caches were read before the ask failed: read again, so a model made since is found.
+  await askFollow($, asked, true)
 }
 
 /** A follow; one Claude or the person started counts for the turn it started in, once it lands. */

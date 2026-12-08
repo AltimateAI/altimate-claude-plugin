@@ -719,6 +719,44 @@ test('a build that selects other models, or the model with a graph operator, sho
   await ui.unmount()
 })
 
+for (const [label, text] of [['quoted', 'select a collate "C", b from t'], ['unquoted', 'select a collate C, b from t']] as const) {
+  test(`a collation after a column is not read as its alias (${label})`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /✓ Created/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^\s+C(?:,|$)/ })).toBeUndefined()
+    await ui.unmount()
+  })
+}
+
+test('a folder selector completes the model beneath it, and a failure of another model in that run is not this one\'s', async ($, on) => {
+  const state = { out: { stdout: COMPILED } as { stdout: string; isError?: boolean } }
+  const { clock } = await start($, on, { rootProject: true, rootYml: "name: shop\n", mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
+  await written($, clock)
+  const elsewhere = "09:00:00  Running with dbt=1.8.0\n09:00:01  Compilation Error in model customers (models/staging/customers.sql)\n  'x' was not found\n"
+  Object.assign(state.out, { stdout: elsewhere, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s path:models/marts' })
+  await clock.settle()
+  const early = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await early.find({ key: 'to-model-explain' })).toBeUndefined()
+  expect(await early.find({ type: 'Text', text: /✓ Created/ })).toBeUndefined()
+  await early.unmount()
+  Object.assign(state.out, { stdout: COMPILED, isError: false })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s path:models/staging' })
+  await clock.settle()
+  const other = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await other.find({ type: 'Text', text: /✓ Created/ })).toBeUndefined()
+  await other.unmount()
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s path:models/marts' })
+  await clock.settle()
+  const done = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await done.find({ type: 'Text', text: /✓ Created models\/marts\/order_totals\.sql/ })).toBeDefined()
+  await done.unmount()
+})
+
 test('a build that failed in two models shows the error of this one', async ($, on) => {
   const both = "09:00:00  Running with dbt=1.8.0\n09:00:01  Compilation Error in model customers (models/customers.sql)\n  'x' was not found\n09:00:02  Database Error in model order_totals (models/marts/order_totals.sql)\n  column amnt does not exist\n"
   const { clock, prompts } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: both, isError: true } })

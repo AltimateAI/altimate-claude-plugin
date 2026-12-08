@@ -2031,10 +2031,30 @@ test('the schema files are listed and read once for every downstream column of o
   const manifest = { ...NODES('', ''), 'model.shop.wide': node('wide', Object.fromEntries(columns.map(c => [c, '']))) }
   const reach = { column_reach: { models: [{ name: 'wide', unique_id: 'model.shop.wide', columns, lens_types: Object.fromEntries(columns.map(c => [c, 'Original'])) }], exposures: [] } }
   const { reads, lists } = await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest, files, listing })
-  await propagate($, 'stg_orders.customer_id')
-  expect(reads.filter(path => path === down).length).toBeLessThanOrEqual(1)
-  expect(lists.filter(path => path === `${ROOT}/models`).length).toBeLessThanOrEqual(1)
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(reads.filter(path => path === down).length).toBe(1)
+  expect(lists.filter(path => path === `${ROOT}/models`).length).toBe(1)
+  expect(out.text).toContain(`wide.${columns[0]}`)
+  expect(out.text).toContain(`wide.${columns[19]}`)
+  expect(out.text).toContain('already have a different description')
 })
+
+for (const gone of ['deleted', 'moved']) {
+  test(`a downstream column whose recorded schema file is ${gone} is read from the schema file that describes it now`, async ($, on) => {
+    const old = `${ROOT}/models/old.yml`
+    const current = `${ROOT}/models/new.yml`
+    const files: Record<string, string> = { [current]: 'models:\n  - name: down\n    columns:\n      - name: customer_id\n        description: The key of a customer.\n' }
+    if (gone === 'deleted') Object.defineProperty(files, old, { enumerable: true, get: () => { throw new Error('ENOENT') } })
+    else files[old] = 'models:\n  - name: other\n    columns:\n      - name: id\n        description: Not this one.\n'
+    const listing = { [`${ROOT}/models`]: [{ name: 'new.yml', kind: 'file' }] }
+    const manifest = { ...NODES('', ''), 'model.shop.down': node('down', { customer_id: 'Old manifest text.' }, { patch_path: 'shop://models/old.yml' }) }
+    const reach = { column_reach: { models: [], untraced: [{ name: 'down', unique_id: 'model.shop.down' }], exposures: [] } }
+    await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest, files, listing })
+    const out: any = await propagate($, 'stg_orders.customer_id')
+    expect(out.text).toContain('down.customer_id already uses the same description')
+    expect(out.text).not.toContain('Old manifest text.')
+  })
+}
 
 for (const target of ['artifacts/dbt', '/tmp/dbt-output']) {
   test(`Apply names the project folder, not the folder of its manifest, for the target-path ${target}`, async ($, on) => {

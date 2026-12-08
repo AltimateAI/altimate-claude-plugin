@@ -12,7 +12,8 @@ import { mustBePlaced, openTracked } from '../usage'
 import { parseDbtCommand, type DbtInvocation } from '../dbt-command'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { desktopTable, type Cell } from '../desktop-table'
-import { appOnly, causeLine, scrubDbt, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
+import { appOnly, causeLine, projectDirOf, scrubDbt, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
+import { dbtModsScrubReady } from '../dbt-mods'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import type { BandUi, FeatureContext } from './index'
 
@@ -212,10 +213,6 @@ const withoutState = (head: string) =>
   head
     .replace(/(^|\s)DBT_STATE=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\])*\s*/g, '$1')
     .replace(new RegExp(`(^|\\s)--state(?:=(?:${VALUE})|\\s+(?:${VALUE}))\\s*`, 'g'), '$1')
-/** `DBT_PROJECT_DIR=folder` in front of the command names the project like `--project-dir` does. */
-const PROJECT_DIR_ENV = /(?:^|\s)DBT_PROJECT_DIR=("[^"]+"|'[^']+'|[^\s"']+)/
-const PROJECT_DIR_FLAG = /(?:^|\s)--project-dir(?:=|\s+)("[^"]+"|'[^']+'|\S+)/
-
 /** The options of each launcher that make it run its command in another folder (`dbt-command.ts` knows them as options that take a value). */
 const LAUNCHER_MOVES: Record<string, RegExp> = {
   uv: /(?:^|\s)(?:--directory|--project)(?:=|\s)/,
@@ -261,10 +258,10 @@ export function resultsInvocations(command: string, root: string, cwd: string = 
     if (/(?:^|\s)[A-Za-z_]\w*=/.test(command.slice(0, one.start).split(/&&|\|\||[;\n|]/).pop()!)) continue
     // A URL with a password in it holds a credential whatever it is named.
     if (holdsCredentialUrl(command.slice(one.start, one.end))) continue
-    const flagged = (PROJECT_DIR_FLAG.exec(body)?.[1] ?? PROJECT_DIR_ENV.exec(command.slice(one.start, one.subcommandEnd - subcommand.length))?.[1])?.replace(/^['"]|['"]$/g, '')
+    const { dir: flagged, unknown } = projectDirOf(one.argv, one.env)
     // A folder that cannot be told, or a target folder the shell expands, is not guessed: the run is not recorded
     // rather than recorded for another project or replayed from another folder.
-    if (dir === null || one.dynamic || /[$`~*?[{]/.test(flagged ?? '')) continue
+    if (dir === null || one.dynamic || unknown) continue
     const projectDir = flagged ? normalize(flagged.startsWith('/') ? flagged : `${dir}/${flagged}`) : dir
     // Always the folder: the session's shell may have moved by the time Re-run is pressed.
     const where = `cd ${quote(dir)} && `
@@ -296,7 +293,7 @@ export function writer(invocations: readonly Invocation[], written: string | nul
 // ---------------------------------------------------------------------------------------------------
 
 /** One run as it is kept: the counts of every node, the rows failures first, each message cut. */
-export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLine' | 'retryLine'>): RunRecord | null {
+export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLine' | 'retryLine'>, scrubbed: boolean): RunRecord | null {
   const completedAt = view.completedAt ?? ''
   // Without an invocation id the finish time stands in; it is only unique per project, so the project is part of it.
   const id = view.invocationId ?? (completedAt ? `${view.projectDir ?? ''}\u0000${completedAt}` : null)
@@ -318,8 +315,9 @@ export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLin
     // The CLI sends a bounded list of nodes: a warning past it is in the counts but not in the rows.
     ...(view.results.length < view.total ? { cut: true } : {}),
     rows: rows.slice(0, MAX_ROWS).map(row => {
-      // A message may quote the profile: cleaned before it is cut, so no cut can leave part of a value.
-      const message = row.message === null ? null : scrubDbt(row.message)
+      // A message may quote the profile: cleaned before it is cut, so no cut can leave part of a value. With the profile's
+      // values not loaded there is nothing to clean it with, so it is not kept.
+      const message = row.message === null || !scrubbed ? null : scrubDbt(row.message)
       return { ...row, message: message === null ? null : message.length > MAX_MESSAGE ? `${message.slice(0, MAX_MESSAGE)}…` : message }
     }),
   }
@@ -529,11 +527,13 @@ async function readRun(
   all: Invocation[],
   began: number,
   ended: number,
+  scrubbed: boolean,
+  until: number,
 ): Promise<{ run: RunRecord; order: number } | null> {
   const last = invocations[invocations.length - 1]!
   const args = { project_dir: last.projectDir, ...(last.targetPath ? { target_path: last.targetPath } : {}) }
   // The CLI's answer carries the rows: the plugin's MCP server offers only a fixed set of tools.
-  const result = await runTool($, 'dbt_run_results', args, { until: ended + READ_MS, cliOnly: true })
+  const result = await runTool($, 'dbt_run_results', args, { until, cliOnly: true })
   const view = result.ok ? readable(result.metadata) : null
   // An answer that cannot be read does not say whether this call replaced the file: that is unknown, not "nothing written".
   if (!view) throw new Error('the artifact could not be read')
@@ -544,7 +544,7 @@ async function readRun(
   if (wrote > ended + CLOCK_SLACK_MS) throw new Error('the artifact is newer than this call')
   if (wrote < began - CLOCK_SLACK_MS) return null
   const written = writer(invocations, view.command)
-  const run = written ? toRecord(view, written) : null
+  const run = written ? toRecord(view, written, scrubbed) : null
   return run && written ? { run: { ...run, folder: folderOf({ ...written, projectDir: view.projectDir ?? written.projectDir }) }, order: all.lastIndexOf(written) } : null
 }
 
@@ -613,6 +613,10 @@ async function record($: EngineInterface, e: BashCall, result?: ToolCallResult):
     await clearRetries($)
     return null
   }
+  // The profile's values are loaded before any message is kept: a load still running (the call's own start gave up waiting for it) is waited for here.
+  const scrubbed = await dbtModsScrubReady($, e.command, began.cwd ?? root)
+  // The wait for the values is not part of the read's time.
+  const until = (await $.clock.now()) + READ_MS
   const mine = [...new Set(invocations.map(folderOf))]
   // Several invocations writing one artifact folder (`dbt build -s a && dbt build -s b`, a retry beside another command):
   // the file cannot say which one ran when a chain stops early, so nothing is recorded, whether the file can be read or not.
@@ -625,7 +629,7 @@ async function record($: EngineInterface, e: BashCall, result?: ToolCallResult):
   let unreadable = false
   const read = await Promise.all(
     mine.map(folder =>
-      readRun($, invocations.filter(one => folderOf(one) === folder), invocations, began.at, ended).catch(() => {
+      readRun($, invocations.filter(one => folderOf(one) === folder), invocations, began.at, ended, scrubbed, until).catch(() => {
         unreadable = true
         return null
       }),

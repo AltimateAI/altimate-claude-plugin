@@ -3382,6 +3382,26 @@ test('desktop: a lookup overtaken by a newer one is not repeated by Refresh', as
   await ui.unmount()
 })
 
+for (const surface of ['desktop', 'terminal'] as const) {
+  test(`${surface}: repeating a failed ask reads the SQL files again, so a model made since is found`, async ($, on) => {
+    const files: Record<string, string> = { 'models/old.sql': 'select 1', 'models/rpt.sql': "select * from {{ ref('old') }}" }
+    const { clock } = await start($, on, { sqlFiles: files })
+    await $.command.run(composerAsk('old'))
+    await clock.settle()
+    // A model made outside the plugin: the SQL graph read before it does not know it.
+    files['models/fresh.sql'] = 'select 2'
+    await $.command.run(composerAsk('fresh'))
+    await clock.settle()
+    const ui: any = await $.ui.mount({ ...PANE, surface })
+    const shows = async (model: string) => !!(await ui.find({ type: 'Text', text: surface === 'desktop' ? new RegExp(`^${model}$`) : new RegExp(`lineage · ${model}`) }))
+    expect(await shows('old')).toBe(true)
+    await ui.press({ key: 'lineage-refresh' })
+    await clock.settle()
+    expect(await shows('fresh')).toBe(true)
+    await ui.unmount()
+  })
+}
+
 test('terminal: r repeats the ask that failed, not the model shown', async ($, on) => {
   let broken = false
   let manifestMtime = 1

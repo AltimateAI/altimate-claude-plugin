@@ -188,6 +188,10 @@ type Options = {
   redact?: string[]
   /** The profile's value script does not answer until this settles. */
   holdRedact?: Promise<void>
+  /** What the CLI's dbt_run_results answers for the project asked about, so /runs can record a run. */
+  runView?: (projectDir: string) => unknown
+  /** The script that reads the profile's values fails. */
+  profileRedactFails?: boolean
   /** Collects what is written to the redaction-aware run_results script's standard input. */
   stdins?: { argv: string[]; stdin: string | undefined }[]
   /** The values the redaction script prints, given the assignments it was sent on stdin. */
@@ -442,12 +446,17 @@ async function start($: any, on: any, options: Options = {}) {
       // The script itself is checked below; here the interpreter answers what it would print.
       return { value: { ...(options.profileAnswer ?? { exitCode: 0, stdout: '{"status":"ok","profile":"shop","target":"dev","type":"duckdb"}' }), stderr: '' } }
     }
+    if (isPython && verb === '-c' && e.argv[2] === PROFILE_REDACT && options.profileRedactFails) return { value: { exitCode: 1, stdout: '', stderr: 'no yaml' } }
     if (isPython && verb === '-c' && e.argv[2] === PROFILE_REDACT) return { value: { exitCode: 0, stdout: JSON.stringify({ redact: options.redactFrom?.(JSON.parse(e.init?.stdin ?? '{}').env ?? {}) ?? options.redactBy?.[e.argv[4] as string] ?? options.redact ?? [] }), stderr: '' } }
     if (isPython && verb === '-c' && e.argv[2] === RUN_FAILURES) return { value: { ...(options.runFailures ?? { exitCode: 0, stdout: JSON.stringify({ results: [] }) }), stderr: '' } }
     if (isPython && verb === '-c' && options.sliceAnswer) return { value: { ...options.sliceAnswer, stderr: '' } }
     if (isPython && verb === '-c') return { value: { exitCode: 0, stdout: JSON.stringify({ nodes: MANIFEST.nodes, parent_map: MANIFEST.parent_map, child_map: MANIFEST.child_map }), stderr: '' } }
     if (bin && verb === '--version' && options.pythonVersions?.[bin]) return { value: { exitCode: 0, stdout: `Python ${options.pythonVersions[bin]}\n`, stderr: '' } }
     if (isPython) return { value: { exitCode: 0, stdout: 'Python 3.13.13\n', stderr: '' } }
+    if (e.argv.includes('dbt_run_results') && options.runView) {
+      const args = JSON.parse(String(e.argv[e.argv.indexOf('--args') + 1]))
+      return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: options.runView(args.project_dir) }), stderr: '' } }
+    }
     if (e.argv.includes('dbt_map_relations')) {
       if (!options.mapRelations) return { value: { exitCode: 1, stdout: '', stderr: 'unknown tool: dbt_map_relations' } }
       mapAsked.push(JSON.parse(String(e.argv[e.argv.indexOf('--args') + 1])))
@@ -6105,22 +6114,91 @@ test('Re-run of Claude\'s dbt show with a global flag before show gives each tar
   await ui.unmount()
 })
 
+// What /runs keeps of a run whose message quotes a profile value: the run's own artifact, read through the CLI.
+const SECRET = 'hunter2-secret'
+// /runs holds the calls it has seen for as long as the plugin runs: each test starts later than the one before.
+let later = 0
+const clockOf = () => 900_000 + ++later * 1_000_000
+const runViewAt = (now: number, command = 'build', after = 1) => (project: string) => ({
+  found: true,
+  projectDir: project,
+  invocationId: `inv-${project}`,
+  command,
+  elapsedSec: 1,
+  completedAt: new Date(now + after).toISOString(),
+  total: 1,
+  passed: 0,
+  failed: 1,
+  skipped: 0,
+  results: [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: `Database Error: password ${SECRET} rejected` }],
+})
+const recorded = (store: Map<string, unknown>) => JSON.stringify(store.get('runs') ?? {})
+
 for (const command of ['dbt compile -s orders', 'dbt clone --state prod-state']) {
-  test(`the profile values are loaded for \`${command}\`, which /runs records, before its output is read`, async ($, on) => {
-    const { clock, setBash, redactSent } = await start($, on, { redact: ['hunter2-secret'], runResultsAt: 1, now: 900_000 })
-    setBash({ stdout: 'Database Error\n  password hunter2-secret rejected', isError: true })
+  test(`/runs keeps no profile value from \`${command}\`: the values are loaded before its messages are recorded`, async ($, on) => {
+    const now = clockOf()
+    const { clock, setBash, redactSent, store } = await start($, on, { redact: [SECRET], runResultsAt: 1, now, runView: runViewAt(now, command.split(' ')[1]) })
+    setBash({ stdout: 'Database Error', isError: true })
     await $.tool.call({ tool: 'Bash', command })
     await clock.settle()
     expect(redactSent.length).toBeGreaterThan(0)
+    expect(recorded(store)).toContain('orders')
+    expect(recorded(store)).not.toContain(SECRET)
+    expect(recorded(store)).toContain('‹redacted›')
   })
 }
 
-kitTest('the profile values are loaded for Claude\'s dbt commands with the dbt helpers turned off, as /runs still records them', { options: { dbt_mods: false } }, async ($: any, on: any) => {
-  const { clock, setBash, redactSent } = await start($, on, { redact: ['hunter2-secret'], runResultsAt: 1, now: 900_000 })
-  setBash({ stdout: 'Database Error\n  password hunter2-secret rejected', isError: true })
+kitTest('/runs keeps no profile value from Claude\'s dbt commands with the dbt helpers turned off', { options: { dbt_mods: false } }, async ($: any, on: any) => {
+  const now = clockOf()
+  const { clock, setBash, redactSent, store } = await start($, on, { redact: [SECRET], runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
   await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
   await clock.settle()
   expect(redactSent.length).toBeGreaterThan(0)
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain(SECRET)
+})
+
+test('a profile load still running when the call starts is waited for before /runs records the run', async ($, on) => {
+  let release!: () => void
+  const now = clockOf()
+  const { clock, setBash, store } = await start($, on, { redact: [SECRET], holdRedact: new Promise<void>(go => (release = go)), runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  const call = $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  // Past the start phase's deadline: the call runs while the load is still going.
+  await clock.advance(30_000)
+  release()
+  await call
+  await clock.settle()
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain(SECRET)
+})
+
+test('with the profile values unavailable /runs keeps the run but not the messages', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, store } = await start($, on, { redact: [SECRET], profileRedactFails: true, runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain('Database Error')
+  expect(recorded(store)).not.toContain(SECRET)
+})
+
+test('DBT_PROJECT_DIR names the project whose profile is loaded, as it names the project /runs records', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, redactSent, store } = await start($, on, { extraProjects: ['/proj2'], redact: [SECRET], runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'DBT_PROJECT_DIR=/proj2 dbt build -s orders' })
+  await clock.settle()
+  expect(redactSent.some(one => one.argv[3] === '/proj2/dbt_project.yml' && one.argv[4] === '/proj/profiles.yml')).toBe(true)
+  expect(recorded(store)).toContain('/proj2')
+  expect(recorded(store)).not.toContain(SECRET)
+  // The flag wins over the environment.
+  redactSent.length = 0
+  await $.tool.call({ tool: 'Bash', command: 'DBT_PROJECT_DIR=/proj3 dbt build -s orders --project-dir /proj2' })
+  await clock.settle()
+  expect(redactSent.some(one => one.argv[3] === '/proj3/dbt_project.yml')).toBe(false)
 })
 
 test('desktop: a manifest that could not be fully checked is Unchecked, not Stale', async ($, on) => {

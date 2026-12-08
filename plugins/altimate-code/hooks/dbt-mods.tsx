@@ -52,6 +52,7 @@ import {
   setRedactions,
   flagOf,
   profilesDirOf,
+  projectDirOf,
   withoutDropped,
   projectPaths,
   replayArgv,
@@ -1593,7 +1594,7 @@ async function profilesPath($: EngineInterface, root: string): Promise<string | 
 }
 
 // What was loaded for a profiles.yml (and the profile asked for): when, and the file's time then.
-const redactionLoaded = new Map<string, { mtimeMs: number; at: number; done: Promise<void> }>()
+const redactionLoaded = new Map<string, { mtimeMs: number; at: number; done: Promise<boolean> }>()
 const REDACTION_REFRESH_MS = 30_000
 
 /**
@@ -1608,10 +1609,12 @@ function forgetRedactions() {
  * Loads the values of the profiles.yml an invocation reads (and of the env vars it names) that dbt's errors may echo,
  * before any dbt output of the invocation is read: the plugin's own profile, and the one the invocation names with
  * `--profiles-dir` or `DBT_PROFILES_DIR`. Again when a file changed, or after 30 seconds (an env var may have).
- * Whatever stops the script leaves what was loaded, or nothing: the fixed-message scrub still applies.
+ * Whatever stops the script leaves what was loaded, or nothing: the fixed-message scrub still applies. False when any
+ * load did not finish, which a caller that saves messages treats as "no values to clean with".
  */
-async function ensureRedactions($: EngineInterface, root: string, from?: ProfilesFrom): Promise<void> {
+async function ensureRedactions($: EngineInterface, root: string, from?: ProfilesFrom): Promise<boolean> {
   try {
+    let all = true
     const paths = new Set<string>(await profileCandidates($, root))
     if (from) for (const path of await profileCandidates($, root, from)) paths.add(path)
     for (const path of paths) {
@@ -1624,19 +1627,29 @@ async function ensureRedactions($: EngineInterface, root: string, from?: Profile
       const seen = redactionLoaded.get(key)
       // A load still running is waited for, not skipped: a caller that gets ahead of it would read dbt's output with no values yet.
       if (seen && stat && seen.mtimeMs === stat.mtimeMs && now - seen.at < REDACTION_REFRESH_MS) {
-        await seen.done
+        if (!(await seen.done)) all = false
         continue
       }
       const done = (async () => {
         const run = await $.process.run([await pythonFor($, root), '-c', PROFILE_REDACT, `${root}/dbt_project.yml`, path, ...(from?.profile ? [from.profile] : [])], { cwd: root, timeoutMs: 30_000, stdin: JSON.stringify({ env }) })
-        if (run.exitCode !== 0) return
+        if (run.exitCode !== 0) return false
         const answer = JSON.parse(run.stdout) as { redact?: unknown }
-        if (Array.isArray(answer.redact)) setRedactions(key, answer.redact.filter((one): one is string => typeof one === 'string'))
-      })().catch(() => {})
-      redactionLoaded.set(key, { mtimeMs: stat?.mtimeMs ?? 0, at: now, done })
-      await done
+        if (!Array.isArray(answer.redact)) return false
+        setRedactions(key, answer.redact.filter((one): one is string => typeof one === 'string'))
+        return true
+      })().catch(() => false)
+      const entry = { mtimeMs: stat?.mtimeMs ?? 0, at: now, done }
+      redactionLoaded.set(key, entry)
+      // A load that failed is tried again by the next caller, not remembered for 30 seconds.
+      void done.then(ok => {
+        if (!ok && redactionLoaded.get(key) === entry) redactionLoaded.delete(key)
+      })
+      if (!(await done)) all = false
     }
-  } catch {}
+    return all
+  } catch {
+    return false
+  }
 }
 
 /** The adapter type the project's profile names, from the profiles.yml dbt itself would read; a problem when it cannot be read, null when there is no such profile. */
@@ -2140,22 +2153,31 @@ const takeStart = (key: string): Start | undefined => {
   return start
 }
 
-/** Where an invocation ran: the folder after the `cd`s before it, and its project (--project-dir, else that folder's). */
+/** Where an invocation ran: the folder after the `cd`s before it, and its project (--project-dir, else DBT_PROJECT_DIR set for it, else that folder's; the same rule as the run history). */
 async function placeOf($: EngineInterface, base: string, one: DbtCommand): Promise<{ dir: string; root: string } | null> {
   const dir = cdTarget(one.cds, base)
   // A `cd ~/x` or `cd $DIR` leaves the folder unknown: nothing is filed under a guessed project.
   if (dir === null) return null
-  const projectDir = one.options.reduce<string | null>((found, value, i) => (one.options[i - 1] === '--project-dir' ? value : found), null)
+  const { dir: projectDir, unknown } = projectDirOf(one.argv, one.assignments)
+  if (unknown) return null
   const root = await projectRoot($, projectDir ? (projectDir.startsWith('/') ? projectDir : `${dir.replace(/\/+$/, '')}/${projectDir}`) : dir, false)
   return root ? { dir, root } : null
 }
 
 /** Loads the profile values of every run in a command, each from the profiles.yml its own words name. */
-async function ensureForRuns($: EngineInterface, base: string, runs: DbtCommand[]): Promise<void> {
+async function ensureForRuns($: EngineInterface, base: string, runs: DbtCommand[]): Promise<boolean> {
+  let all = true
   for (const one of runs) {
     const place = await placeOf($, base, one)
-    if (place) await ensureRedactions($, place.root, { dir: place.dir, profilesDir: one.profilesDir, profile: one.profile, env: one.assignments })
+    // A project that cannot be told has no profile to load.
+    if (!place || !(await ensureRedactions($, place.root, { dir: place.dir, profilesDir: one.profilesDir, profile: one.profile, env: one.assignments }))) all = false
   }
+  return all
+}
+
+/** Whether the profile values of every dbt invocation in the command are loaded (waiting for a load under way): false when any could not be, so a caller that saves dbt's messages keeps none. */
+export async function dbtModsScrubReady($: EngineInterface, command: string, cwd: string): Promise<boolean> {
+  return ensureForRuns($, cwd, dbtCommands(command).filter(one => one.verb)).catch(() => false)
 }
 
 // The dbt verbs that compile the models they select: a shell edit in a command that runs one is left to that run, whichever models it selects.

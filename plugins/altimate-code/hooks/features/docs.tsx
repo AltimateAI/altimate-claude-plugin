@@ -504,24 +504,29 @@ async function sortByDescription($: EngineInterface, project: { root: string; mo
   const files = new Map<string, ReturnType<typeof describedColumns> | null>()
   const scan = newScan()
   const fromFile = async (node: RawNode | undefined, model: string, column: string): Promise<string | null> => {
-    let path = patchFileOf(project, node)
-    // A schema file written since the last compile is not named by the manifest: found in the model folders. A model of
-    // another package is not looked for there: a model of the same name in this project is another model.
-    if (!path) {
-      if (!inProject(project, node)) return null
+    const path = patchFileOf(project, node)
+    const find = (list: ReturnType<typeof describedColumns>) => list.find(one => sameName(one.model, model) && sameName(one.column, column))
+    let readFine = false
+    if (path) {
+      if (!files.has(path)) {
+        const text = await $.fs.read(path).catch(() => null)
+        files.set(path, text == null ? null : describedColumns(String(text)))
+      }
+      const list = files.get(path) ?? null
+      readFine = list != null
+      const own = list ? find(list) : undefined
+      if (own) return own.description
+    }
+    // The recorded schema file is missing, unreadable or no longer describes this column (a file written, renamed or
+    // moved since the last compile): found in the model folders. A model of another package is not looked for there:
+    // a model of the same name in this project is another model.
+    if (inProject(project, node)) {
       const found = await schemaFileWith($, project, model, column, scan)
-      if (!found) return null
-      path = found.path
-      files.set(path, describedColumns(found.text))
+      const own = found ? find(describedColumns(found.text)) : undefined
+      if (own) return own.description
     }
-    if (!files.has(path)) {
-      const text = await $.fs.read(path).catch(() => null)
-      files.set(path, text == null ? null : describedColumns(String(text)))
-    }
-    if (files.get(path) == null) return null
-    const own = files.get(path)!.find(one => sameName(one.model, model) && sameName(one.column, column))
     // The schema file read fine: a column it does not describe has no description, whatever the older manifest says.
-    return own ? own.description : ''
+    return readFine ? '' : null
   }
   for (const one of candidates) {
     const node = nodeOf(manifest ?? { nodes: {}, docs: {} }, one.id, one.model)

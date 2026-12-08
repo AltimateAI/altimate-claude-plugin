@@ -36,8 +36,12 @@ type Options = {
   /** Files git sees as changed against HEAD, project-relative. */
   gitChanged?: () => string[]
   lsTreeFails?: boolean
-  /** The repository has no commit yet. */
+  /** The repository has no commit yet: `git diff HEAD` fails. */
   noHead?: boolean
+  /** Files git lists as untracked, project-relative. */
+  untracked?: () => string[]
+  /** Held files that do not exist at the start, by absolute path. */
+  absent?: string[]
   /** Files whose read fails while this returns true. */
   readFails?: () => string[]
   /** HEAD's text per project-relative path. */
@@ -81,6 +85,7 @@ async function start($: any, on: any, options: Options = {}) {
     [SNAPSHOT_SQL]: '{% snapshot orders_snap %}select id, status from orders{% endsnapshot %}',
     ...options.extra,
   }
+  for (const path of options.absent ?? []) delete files[path]
   const runs: string[][] = []
   const tools: Record<string, any>[] = []
   const writes = new Map<string, string>()
@@ -194,8 +199,8 @@ async function start($: any, on: any, options: Options = {}) {
     if (bin === 'git') {
       const sub = argv[3]
       if (sub === 'rev-parse') return options.noHead && argv[4] === '--verify' ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: Needed a single revision' } } : ok(`${ROOT}\n`)
-      if (sub === 'diff') return ok((options.gitChanged?.() ?? []).join('\n'))
-      if (sub === 'ls-files') return ok('')
+      if (sub === 'diff') return options.noHead ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: ambiguous argument HEAD' } } : ok((options.gitChanged?.() ?? []).join('\n'))
+      if (sub === 'ls-files') return ok((options.untracked?.() ?? []).join('\n'))
       if (sub === 'ls-tree') {
         if (options.lsTreeFails || options.noHead) return { value: { exitCode: 128, stdout: '', stderr: 'fatal' } }
         const path = argv[argv.length - 1]!
@@ -570,13 +575,21 @@ test('a model whose HEAD lookup fails is not taken for a new one', async ($, on)
 
 test('in a repository with no commit yet, a model the task created is a new model', async ($, on) => {
   const changed: string[] = []
-  const { turn, files } = await start($, on, { gitChanged: () => changed, noHead: true })
+  const { turn, files } = await start($, on, { untracked: () => changed, noHead: true, absent: [STAGING] })
   await turn('t1', async () => {
     files[STAGING] = PAYMENTS_SQL
     changed.push('models/stg_payments.sql')
   })
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: /New model stg_payments/ })).toBeDefined()
+  await band.unmount()
+})
+
+test('in a repository with no commit yet, a model that existed unchanged is not a new model', async ($, on) => {
+  const { turn } = await start($, on, { untracked: () => ['models/stg_payments.sql'], noHead: true })
+  await turn('t1', async () => {})
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /New model/ })).toBeUndefined()
   await band.unmount()
 })
 
