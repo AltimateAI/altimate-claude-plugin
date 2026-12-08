@@ -34,6 +34,7 @@ All notable changes to this plugin will be documented in this file.
 - The terminal doctor's **Check environment again** also tests the warehouse connection (the separate Test connection button is gone); on the desktop app a manifest that could not be fully checked reads "Unchecked", not "Stale".
 - The `/to-model` pane shows the tables that need a decision one row each and the rest as one "mapped" line, then the model Claude wrote (Created, or Failed with dbt's first error line); the tab is named "SQL → model".
 - The Min / Default / Max size row is gone from the query results and lineage panes.
+- The query results pane always shows a selected row (a `▸` gutter): `k` / `j` move it, a 20-row window scrolls with it, and `t` opens the record.
 - The end-of-task band says a column the manifest from before the task lacks has a reach that "was not checked" (it used to say the reach is unknown), and a plan's impact shows as a toast over the approval dialog.
 - The task band has a **Run dbt compile** button when models have no compiled SQL.
 - The integrations band appears only for something new: a GitHub, Jira or Linear credential found on this machine that is not yet decided or dismissed. It says these are Altimate workspace connections, and has a **Dismiss** that is kept across sessions (**Later** still hides it for the session only). A provider found in another place or account is a new offer. What Claude's own MCP reaches no longer raises the band by itself.

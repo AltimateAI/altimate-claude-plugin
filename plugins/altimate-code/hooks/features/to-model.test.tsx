@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { shellWrite } from './to-model'
+import { selectsModel, shellWrite } from './to-model'
 
 const ROOT = '/repo'
 const SQL = 'select o.id, c.name from analytics.public.orders o join "PUBLIC"."CUSTOMERS" c on c.id = o.customer_id join raw.events e on e.id = o.id'
@@ -937,6 +937,12 @@ for (const columns of [60, 100]) {
   })
 }
 
+test('a selector for the project root is not this model alone', () => {
+  const at = { file: 'models/marts/order_totals.sql', fqn: ['shop', 'marts', 'order_totals'], owner: null }
+  expect(selectsModel('path:.', 'order_totals', at, true)).toBe(false)
+  expect(selectsModel('path:./', 'order_totals', at, true)).toBe(false)
+})
+
 test('shellWrite: what counts as writing models/**/<name>.sql from the shell, and what does not', () => {
   const w = (command: string) => shellWrite(command, 'order_totals')
   const same = (command: string, want: string | null) => {
@@ -951,6 +957,7 @@ test('shellWrite: what counts as writing models/**/<name>.sql from the shell, an
   same('printf \'select 1 -- #1\' > models/marts/order_totals.sql', 'models/marts/order_totals.sql')
   same('echo "# note" > models/marts/order_totals.sql', 'models/marts/order_totals.sql')
   same("sed -i 's/ #x/y/' models/marts/order_totals.sql", 'models/marts/order_totals.sql')
+  same('echo "a\\"" # > models/marts/order_totals.sql', null)
   same('cat > models/marts/order_totals.sql # done "quoted"', 'models/marts/order_totals.sql')
   same("python3 -c \"open('models/marts/order_totals.sql', 'w').write('select 1')\"", 'models/marts/order_totals.sql')
   same("python3 -c \"from pathlib import Path; Path('models/marts/order_totals.sql').write_text('select 1')\"", 'models/marts/order_totals.sql')

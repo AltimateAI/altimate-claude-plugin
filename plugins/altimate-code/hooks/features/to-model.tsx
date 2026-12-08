@@ -501,8 +501,7 @@ function columnNames(sql: string): string[] | null {
   for (; at < text.length; at++) {
     const ch = text[at]!
     if (quote) {
-      if (ch === '\\' && quote === '"') i++
-      else if (ch === quote) quote = ''
+      if (ch === quote) quote = ''
       continue
     }
     if (ch === "'" || ch === '"' || ch === '`') quote = ch
@@ -757,7 +756,7 @@ const sameParts = (a: string[], b: string[]) => a.length === b.length && a.every
  * without the package) and a path its own file, so `other_pkg.name` or `other/dir/name.sql` is another model's.
  * A graph operator, a `fqn:`, `model:`, `path:` or `file:` prefix and a version suffix are not part of what is named.
  */
-function selectsModel(word: string, name: string, at: SelectorTarget, only = false): boolean {
+export function selectsModel(word: string, name: string, at: SelectorTarget, only = false): boolean {
   const bare = word.replace(/^(?:\d*\+|@)|\+\d*$/g, '')
   const method = /^([A-Za-z_]+):(.*)$/.exec(bare)
   // `source:shop.orders` or `tag:x` select something else, whatever their last word is.
@@ -767,7 +766,7 @@ function selectsModel(word: string, name: string, at: SelectorTarget, only = fal
   const kind = method ? method[1]! : /[\\/]/.test(body) ? 'path' : /\.(?:sql|py|csv)$/i.test(body) ? 'file' : 'fqn'
   if (kind === 'path') {
     const wanted = canonical(body.replace(/^(?:\.[\\/])+/, '')).replace(/\/+$/, '')
-    if (at.file.endsWith(wanted)) return true
+    if (wanted && at.file.endsWith(wanted)) return true
     // A folder selects every resource beneath it (in this model's own project): that is not this model alone.
     if (only || !wanted) return false
     const inside = at.owner && at.file.startsWith(`${at.owner}/`) ? at.file.slice(at.owner.length + 1) : null
@@ -848,7 +847,8 @@ function withoutComment(segment: string): string {
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i]!
     if (quote) {
-      if (ch === quote) quote = ''
+      if (ch === '\\' && quote === '"') i++
+      else if (ch === quote) quote = ''
     } else if (ch === "'" || ch === '"') quote = ch
     else if (ch === '#' && (i === 0 || /\s/.test(segment[i - 1]!))) return segment.slice(0, i)
   }
