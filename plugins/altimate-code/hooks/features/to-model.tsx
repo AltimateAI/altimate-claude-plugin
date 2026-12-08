@@ -861,6 +861,25 @@ function withoutComment(segment: string): string {
   return segment
 }
 
+/** A segment with each `$'...'` string as a plain quoted word and each backslash-escaped character outside quotes as a filler letter, so a quote or redirect that bash reads as text is not read as syntax. */
+function plainQuotes(segment: string): string {
+  let out = ''
+  let quote = ''
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!
+    if (quote === ANSI) {
+      if (ch === '\\') { out += '__'; i++ } else { out += ch; if (ch === "'") quote = '' }
+    } else if (quote) {
+      out += ch
+      if (ch === '\\' && quote === '"' && i + 1 < segment.length) out += segment[++i]
+      else if (ch === quote) quote = ''
+    } else if (ch === '\\' && i + 1 < segment.length) { out += '__'; i++ }
+    else if (ch === "'" && segment[i - 1] === '$') { out = out.slice(0, -1) + "'"; quote = ANSI }
+    else { out += ch; if (ch === "'" || ch === '"') quote = ch }
+  }
+  return out
+}
+
 /** The path a shell command writes the model to (`models/.../<name>.sql`), or null. */
 export function shellWrite(command: string, name: string, modelsDir?: string, startAt = ''): string | null {
   const folder = (modelsDir ?? 'models').replace(/^\.\/?$/, '')
@@ -869,7 +888,7 @@ export function shellWrite(command: string, name: string, modelsDir?: string, st
   let cwd = startAt
   for (const part of splitCommand(withoutHeredocs(command))) {
     // A trailing comment is not an argument.
-    const segment = withoutComment(part)
+    const segment = plainQuotes(withoutComment(part))
     // An unquoted word with a redirection stuck to it (`cat>f`, `x 2>log`) is split at the operator.
     const tokens = (segment.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []).flatMap(t =>
       (t.match(/'[^']*'|"[^"]*"|[^'"]+/g) ?? [])

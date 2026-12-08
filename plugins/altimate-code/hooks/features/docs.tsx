@@ -179,7 +179,7 @@ export function listedColumns(yaml: string): { model: string; column: string }[]
 }
 
 function scanColumns(yaml: string): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[] } {
-  const out: { model: string; column: string; description: string }[] = []
+  const out: { model: string; column: string; description: string; v: number | null }[] = []
   const listed: { model: string; column: string }[] = []
   let listedFrom = 0
   const lines = yaml.replace(/\r\n?/g, '\n').split('\n')
@@ -191,6 +191,10 @@ function scanColumns(yaml: string): { described: { model: string; column: string
   let modelFrom = 0
   let inColumns = false
   let inVersions = false
+  // The version a column list belongs to, and where its descriptions start in `out`.
+  let pendingV: number | null = null
+  let columnsV: number | null = null
+  let versionFrom = 0
   let columnDash = -1
   let columnOpen = false
   let column: string | null = null
@@ -230,6 +234,7 @@ function scanColumns(yaml: string): { described: { model: string; column: string
       listedFrom = listed.length
       inColumns = false
       inVersions = false
+      pendingV = columnsV = null
       columnOpen = false
       column = null
       described = null
@@ -264,23 +269,37 @@ function scanColumns(yaml: string): { described: { model: string; column: string
       described = null
       inColumns = true
       columnDash = -1
+      columnsV = pendingV
+      pendingV = null
+      versionFrom = out.length
+    } else if (inVersions && at > modelKey && key[1] === 'v' && !(inColumns && at === columnKey)) {
+      const n = Number(inlineValue(key[2]!))
+      if (Number.isFinite(n)) {
+        // `v` may come after the item's columns: what was read since they opened takes it.
+        if (columnsV === null && inColumns) for (let j = versionFrom; j < out.length; j++) out[j]!.v = n
+        else pendingV = n
+      }
     } else if (inColumns && columnOpen && at === columnKey) {
       if (key[1] === 'name') {
         column = nameOf(key[2]!)
         listed.push({ model: model ?? '', column })
-        if (described) out.push({ model: model ?? '', column, description: described })
+        if (described) out.push({ model: model ?? '', column, description: described, v: columnsV })
         described = null
       } else if (key[1] === 'description') {
         const { value, last } = valueAt(lines, i, at, key[2]!)
         if (value) {
-          if (column !== null) out.push({ model: model ?? '', column, description: value })
+          if (column !== null) out.push({ model: model ?? '', column, description: value, v: columnsV })
           else described = value
         }
         i = last
       }
     }
   }
-  return { described: out.filter(one => one.model !== ''), listed: listed.filter(one => one.model !== '') }
+  // A versioned model is described by its newest version: an older version's text is not what the model says now.
+  const newest = new Map<string, number>()
+  for (const one of out) if (one.v !== null) newest.set(one.model, Math.max(newest.get(one.model) ?? -Infinity, one.v))
+  const current = out.filter(one => one.model !== '' && (one.v === null || one.v === newest.get(one.model))).map(({ v: _v, ...rest }) => rest)
+  return { described: current, listed: listed.filter(one => one.model !== '') }
 }
 
 /** The descriptions `after` writes that `before` did not (new or changed), `before` being null for a file that did not exist. */

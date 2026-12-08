@@ -867,6 +867,25 @@ test('a versioned model lists its columns under each version, on the same model'
   ])
 })
 
+test('a versioned model is described by its newest version only, whatever the order of the keys', () => {
+  const yaml = `models:
+  - name: orders
+    versions:
+      - v: 1
+        columns:
+          - name: status
+            description: Old.
+      - columns:
+          - name: status
+            description: New.
+          - name: note
+        v: 2
+`
+  expect(columnDescriptions(yaml).get('orders.status')).toBe('New.')
+  expect(changedDescriptions(yaml, yaml)).toEqual([])
+  expect(listedColumns(yaml).map(one => one.column)).toEqual(['status', 'status', 'note'])
+})
+
 test('a schema file the call creates offers every description it writes', async ($, on) => {
   const { clock, calls } = await start($, on, { newFile: true })
   const result: any = await $.tool.call({ tool: 'Write', file_path: SCHEMA, content: AFTER })

@@ -361,3 +361,8 @@ test('a bracket name with an escaped or inner bracket stays one name in the sele
   expect(odd.items!.map(item => item.name)).toEqual(['c', 'e'])
   expect(odd.reads.map(read => read.parts)).toEqual([['t']])
 })
+
+test('a nested array literal keeps its brackets balanced inside a call', () => {
+  expect(analyse('select f([[1,2]], b) as v from t').items!.map(item => item.name)).toEqual(['v'])
+  expect(analyse('select [[1,2],[3,4]] as x, y from t').items!.map(item => item.name)).toEqual(['x', 'y'])
+})
