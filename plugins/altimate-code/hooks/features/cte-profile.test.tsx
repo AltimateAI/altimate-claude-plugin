@@ -61,6 +61,8 @@ type Setup = {
   ctes?: string[]
   hold?: { cte: string; until: Promise<void> }
   holdList?: Promise<void>
+  /** Environment reads wait for this: the wording of a credits refusal is still coming. */
+  holdEnv?: Promise<void>
   times?: Record<string, number>
   /** Per CTE, the positions of the CTEs it reads, as a newer altimate-code lists them. */
   reads?: Record<string, number[]>
@@ -99,6 +101,7 @@ async function start($: any, on: any, setup: Setup = {}) {
     return { text: e.text } as any
   })
   const ctes = setup.ctes ?? ['orders', 'payments', 'final']
+  if (setup.holdEnv) on('env.get', async () => (await setup.holdEnv, { value: undefined }))
   if (setup.surfaces) on('session.surfaces', () => ({ value: setup.surfaces! }))
   on('command.register', () => ({ value: { command: 'profile-ctes' } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
@@ -278,8 +281,7 @@ test('a failed CTE is shown as failed; the CTE after it keeps its total but clai
 test('a credits refusal still being worded when the session restarts is not shown on the replacement run', async ($, on) => {
   let release!: () => void
   const wording = new Promise<void>(resolve => (release = resolve))
-  const { clock, run } = await start($, on, { fail: 'orders', failText: 'status 402 subscription limit' })
-  on('env.get', async () => (await wording, { value: undefined }))
+  const { clock, run } = await start($, on, { fail: 'orders', failText: 'status 402 subscription limit', holdEnv: wording })
   await run('customers')
   await clock.settle()
   await $.session.end({ reason: 'clear' } as any)

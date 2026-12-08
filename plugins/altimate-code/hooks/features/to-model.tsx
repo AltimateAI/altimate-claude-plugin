@@ -691,8 +691,8 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const alone = (one: (typeof runs)[number]) => words(one).length === 1 && !/^(?:\d*\+|@)|\+\d*$/.test(words(one)[0]!) && selectsModel(words(one)[0]!, view!.name, where, true)
   const asks = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one))
   // A membership selector (`tag:`, `config.materialized:`, `state:`) may or may not hold the model: only dbt's own line for it can say.
-  // A name, fqn, path, file or package selector that is not this model's never does, whatever the output names.
-  const membership = (word: string) => /^(?:\d*\+|@)?(?!(?:fqn|path|file|model|package)[.:])[A-Za-z_]+(?:\.[\w.]+)?:/.test(word)
+  // dbt's membership methods are the only ones: a name, fqn, path, file, package, source or other resource selector that is not this model's never does.
+  const membership = (word: string) => /^(?:\d*\+|@)?(?:tag|config(?:\.[\w.]+)?|state|result|resource_type|access|group|version|test_type|test_name):/.test(word)
   const mayHold = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one) || words(one).every(membership))
   // A run in another project, or where the shell was not known, says nothing about this model.
   const base = began.cwd ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'

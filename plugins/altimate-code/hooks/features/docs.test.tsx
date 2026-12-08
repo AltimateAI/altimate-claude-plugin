@@ -1880,10 +1880,10 @@ test('/propagate reads a version-reordered schema file for the version it traces
 test('a downstream column that names one version is classified by that version description', async ($, on) => {
   const { manifest: versions, files } = VERSIONED(2, { [`${ROOT}/models/orders.yml`]: VERSIONED_FILE('2', described('The key of a customer.'), described('Newer.'), 'customer_id') })
   const manifest = { ...NODES('', ''), ...versions }
-  const reach = { column_reach: { models: [], untraced: [{ name: 'orders', unique_id: 'model.shop.orders.v1' }], exposures: [] } }
+  const reach = { column_reach: { models: [{ name: 'orders', unique_id: 'model.shop.orders.v1', columns: ['customer_id'], lens_types: { customer_id: 'Original' } }], untraced: [], exposures: [] } }
   await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest, files })
   const out: any = await propagate($, 'stg_orders.customer_id')
-  expect(out.text).toContain('orders.customer_id already uses the same description')
+  expect(out.text).toContain('- orders.customer_id: already the same description')
   expect(out.text).not.toContain('different description')
 })
 
@@ -1891,10 +1891,10 @@ test('a downstream column the chosen version excludes is not given the model des
   const file = "models:\n  - name: orders\n    latest_version: 2\n    columns:\n      - name: customer_id\n        description: The key of a customer.\n    versions:\n      - v: 1\n      - v: 2\n        columns:\n          - include: all\n            exclude: [customer_id]\n"
   const { manifest: versions, files } = VERSIONED(2, { [`${ROOT}/models/orders.yml`]: file })
   const manifest = { ...NODES('', ''), ...versions }
-  const reach = { column_reach: { models: [], untraced: [{ name: 'orders', unique_id: 'model.shop.orders.v2' }], exposures: [] } }
+  const reach = { column_reach: { models: [{ name: 'orders', unique_id: 'model.shop.orders.v2', columns: ['customer_id'], lens_types: { customer_id: 'Original' } }], untraced: [], exposures: [] } }
   await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest, files })
   const out: any = await propagate($, 'stg_orders.customer_id')
-  expect(out.text).not.toContain('orders.customer_id already uses the same description')
+  expect(out.text).not.toContain('- orders.customer_id: already the same description')
   expect(out.text).toContain('- orders.customer_id: no description, can take it')
 })
 

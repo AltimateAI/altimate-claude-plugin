@@ -81,6 +81,8 @@ async function start($: any, on: any, setup: Setup = {}) {
     return { text: e.text }
   })
   on('process.run', async (_: unknown, e: { argv: readonly string[] }) => {
+    // An unset variable, as a shell prints it: the profile is looked for in the project and home folders.
+    if (e.argv[0] === 'printenv') return { value: { exitCode: 1, stdout: '', stderr: '' } }
     if (e.argv[3] === 'dbt_map_relations') await setup.holdMap
     if (setup.noCli) return { deny: 'spawn altimate ENOENT: command not found' }
     if (e.argv[3] === 'dbt_map_relations') cliArgs.push(JSON.parse(String(e.argv[e.argv.indexOf('--args') + 1])))
@@ -516,7 +518,7 @@ test('the scratch line is left out when the SQL file is gone or was a selection'
 
 test('a compile that fails shows the error line and Explain, which asks Claude to explain and fix; a later passing compile turns it to Created', async ($, on) => {
   const state = { out: { stdout: FAILED, isError: true } as { stdout: string; isError?: boolean } }
-  const { clock, prompts } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
+  const { clock, prompts } = await start($, on, { rootProject: true, rootYml: "name: shop\nmodel-paths: ['models']\n", mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
   await written($, clock)
   await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
   await clock.settle()
@@ -818,7 +820,7 @@ test('a folder selector completes the model beneath it, and a failure of another
 
 test('a build that failed in two models shows the error of this one', async ($, on) => {
   const both = "09:00:00  Running with dbt=1.8.0\n09:00:01  Compilation Error in model customers (models/customers.sql)\n  'x' was not found\n09:00:02  Database Error in model order_totals (models/marts/order_totals.sql)\n  column amnt does not exist\n"
-  const { clock, prompts } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: both, isError: true } })
+  const { clock, prompts } = await start($, on, { rootProject: true, rootYml: "name: shop\nmodel-paths: ['models']\n", mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: both, isError: true } })
   await written($, clock)
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   await clock.settle()
@@ -836,7 +838,7 @@ const textsOf = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((one
 
 test('state by state: mapped and writing, then written and not compiled with Compile, then created, then failed', async ($, on) => {
   const state = { out: { stdout: FAILED, isError: true } as { stdout: string; isError?: boolean } }
-  const { clock, prompts } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
+  const { clock, prompts } = await start($, on, { rootProject: true, rootYml: "name: shop\nmodel-paths: ['models']\n", mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })
   await run($, 'order_totals q.sql')
   await clock.settle()
   const writing = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -1153,20 +1155,21 @@ test('a config hook holding its own {{ }} is one Jinja block, not the model\'s s
 
 test('a SQL-valued config hook is not the model\'s select', async ($, on) => {
   const text = "{{ config(pre_hook=\"select 1 as hook_status from audit_log\") }}\nselect order_id, amount from {{ ref('raw_orders') }}\n"
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
+  const { clock } = await start($, on, { rootProject: true, rootYml: "name: shop\nmodel-paths: ['models']\n", mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
   await written($, clock)
   await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^\s+order_id(?:,|$)/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /hook_status/ })).toBeUndefined()
+  // The preview shows the file as written; the column names must not come from the hook.
+  expect(await ui.find({ type: 'Text', text: /^\s+hook_status(?:,|$)/ })).toBeUndefined()
   await ui.unmount()
 })
 
 test('a failure is kept without dbt\'s text while the profile values are not loaded: the secret is in no state, render or Explain prompt', async ($, on) => {
   const SECRET = 'hunter2-not-a-real-secret'
   const out = `09:00:00  Running with dbt=1.8.0\n09:00:01  Database Error in model order_totals (models/marts/order_totals.sql)\n  password ${SECRET} was rejected\n`
-  const { clock, prompts } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [`${ROOT}/profiles.yml`], bash: { stdout: out, isError: true } })
+  const { clock, prompts } = await start($, on, { rootProject: true, rootYml: "name: shop\nmodel-paths: ['models']\n", mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [`${ROOT}/profiles.yml`], bash: { stdout: out, isError: true } })
   await written($, clock)
   await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
   await clock.settle()
@@ -1423,7 +1426,7 @@ test('editing the model after it compiled takes Created back: it is written and 
 
 test('dbt output that quotes the profile is not shown in the failure line or sent back by Explain', async ($, on) => {
   const out = 'Running with dbt=1.8.0\nRuntime Error\n  Could not load profiles.yml: password: hunter2-secret\n'
-  const { clock, prompts } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: out, isError: true } })
+  const { clock, prompts } = await start($, on, { rootProject: true, rootYml: "name: shop\nmodel-paths: ['models']\n", mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: out, isError: true } })
   await written($, clock)
   await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
   await clock.settle()
