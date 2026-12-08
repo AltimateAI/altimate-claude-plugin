@@ -1464,7 +1464,7 @@ test('a truncated run says some may warn in the header, the list rows and the li
 })
 
 test('a launcher that runs dbt in another folder is seen however its words are quoted, wherever its options stand and whatever path names it', () => {
-  for (const line of ['uv run --directory /other dbt compile', 'uv run "--directory" /other dbt compile', "'uv' run --project=/o dbt run", '/usr/local/bin/uv run --directory /o dbt run', 'poetry -C /o run dbt run', 'uv --directory /o run dbt run', 'uvx --project /o dbt run']) {
+  for (const line of ['uv run --directory /other dbt compile', 'uv run "--directory" /other dbt compile', "'uv' run --project=/o dbt run", '/usr/local/bin/uv run --directory /o dbt run', 'poetry -C /o run dbt run', 'uv --directory /o run dbt run', 'uvx --project /o dbt run', 'uv run --directory /b "dbt" compile', 'uv "run" --directory /b dbt compile']) {
     expect(launcherMoves(line)).toBe(true)
   }
   for (const line of ['uv run dbt compile --project-dir x', 'pdm run dbt run', 'uv run "dbt" compile', 'dbt run']) expect(launcherMoves(line)).toBe(false)
