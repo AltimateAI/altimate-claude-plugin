@@ -416,3 +416,10 @@ test('blanked reads [ as a quoted name only when told the adapter quotes names i
   expect(bracketNames('SQLServer') && bracketNames('synapse') && bracketNames('fabric') && bracketNames('sqlite')).toBe(true)
   expect([bracketNames('fabricspark'), bracketNames('duckdb'), bracketNames('postgres'), bracketNames(null), bracketNames(undefined)]).toEqual([false, false, false, false, false])
 })
+
+test('a config hook holding its own {{ }} does not hide the CTEs after it', () => {
+  const sql = "{{ config(post_hook='grant select on {{ this }} to r') }}\nwith a as (select 1 as x), b as (select x from a)\nselect * from b"
+  expect(blanked(sql)).toHaveLength(sql.length)
+  expect(cteSpan(sql, 'a')).not.toBeNull()
+  expect(cteSpan(sql, 'b')).not.toBeNull()
+})

@@ -675,6 +675,7 @@ async function startScansOnAttach($: EngineInterface, surface: string | null | u
 
 export const register: Register = (on, options) => {
   const workspaceMods = workspaceModsShown(options)
+  const bandSetting = options.integrationsBand !== false && options.integrationsBand !== 'false'
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     if (workspaceMods) {
@@ -721,7 +722,7 @@ export const register: Register = (on, options) => {
         // `/integrations restore` brings the offers back without opening the pane, and says what is offered.
         if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
           // With offers off the band never draws, so nothing is brought back and nothing is claimed shown.
-          if (!((await readOffer($)) ?? options.integrationsBand !== false)) return { text: 'Offers are off, so no offer shows. Turn offers on (the "Offer found integrations" plugin setting, or Settings in the desktop pane), then run /integrations restore.' }
+          if (!((await readOffer($)) ?? bandSetting)) return { text: 'Offers are off, so no offer shows. Turn offers on (the "Offer found integrations" plugin setting, or Settings in the desktop pane), then run /integrations restore.' }
           await saveDismissed($, {})
           await update($, isBandHidden, () => false)
           if (!(await readStatus($))) {
@@ -789,7 +790,7 @@ export const register: Register = (on, options) => {
       )
     const pass = async () => tail ?? next(e)
     const current = await readStatus($)
-    const offering = workspaceMods && ((await readOffer($)) ?? options.integrationsBand !== false)
+    const offering = workspaceMods && ((await readOffer($)) ?? bandSetting)
     if (!current || !offering || (await read($, isBandHidden))) return pass()
 
     // Only what is new to the person: a provider they dismissed, in the place and account it was dismissed in, stays quiet.
@@ -891,7 +892,7 @@ export const register: Register = (on, options) => {
         details: await read($, detailsOf),
         errorShown: await read($, errorDetails),
         offering,
-        bandSetting: options.integrationsBand !== false,
+        bandSetting,
       })
     }
 

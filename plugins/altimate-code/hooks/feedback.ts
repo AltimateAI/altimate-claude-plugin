@@ -41,6 +41,7 @@ const SETTINGS: ReadonlyArray<readonly [string, string, (value: unknown) => bool
   ['healthBlocksPush', 'project health blocks git push', offUnlessTrue],
   ['commentsInContext', 'team comments in context', onUnlessFalse],
   ['show_edit_impact', 'edit impact notes', offUnlessTrue],
+  ['integrationsBand', 'offers of found integrations', value => value !== false && value !== 'false'],
   ['workspaceMods', 'Altimate workspace Mods (integrations, team comments)', offUnlessTrue],
 ]
 

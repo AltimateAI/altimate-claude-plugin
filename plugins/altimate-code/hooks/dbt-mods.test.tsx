@@ -6241,6 +6241,11 @@ test('a profile the script answers for but cannot fully read is not read again o
   await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
   await clock.settle()
   expect(redactSent.length).toBe(first)
+  // The answer is kept until the file changes or 30 s pass.
+  await clock.advance(31_000)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(redactSent.length).toBeGreaterThan(first)
 })
 
 test('DBT_PROJECT_DIR names the project whose profile is loaded, as it names the project /runs records', async ($, on) => {

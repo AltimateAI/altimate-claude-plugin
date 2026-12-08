@@ -16,7 +16,7 @@ import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import { forgetModelFiles, readsAtStart, resolveModelFile } from '../model-file'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
-import { CLAUSE, cellWidth, collapseBlankLines, cutNote, plain, plainLines, sourceText, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
+import { CLAUSE, blanked, cellWidth, collapseBlankLines, cutNote, plain, plainLines, sourceText, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader, section } from '../desktop-kit'
@@ -115,8 +115,7 @@ export async function modelOf($: EngineInterface, file: string): Promise<string 
 
 /** How many CTEs a model's SQL defines: `with a as (…), b (c) as (…)`; comments and strings are not read. */
 export function cteCount(sql: string): number {
-  // One pass, so a `--` inside a string and a quote inside a comment each stay where they are.
-  const bare = sql.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, m => (m[0] === '"' ? '"x"' : ' '))
+  const bare = blanked(sql)
   return [
     ...bare.matchAll(
       /(?:\bwith\s+(?:recursive\s+)?|,\s*)(?:"[^"]+"|`[^`]+`|\w+)\s*(?:\([^)]*\)\s*)?as\s*(?:not\s+materialized\s+|materialized\s+)?\(/gi,

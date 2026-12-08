@@ -567,3 +567,8 @@ test('a manifest from a bracket-quoting adapter marks its graph, and a touched c
   const after = ['select [a[b] as c,\n d + 1 as e from t']
   expect(touchedColumns(before, after, ['c', 'e'], true)).toEqual(['e'])
 })
+
+test('a config hook holding its own {{ }} gives no select items', () => {
+  const sql = '{{ config(post_hook="insert into {{ this }} select audit_col, other_col from x") }}\nselect order_id, amount from t'
+  expect([...selectItems(sql).keys()]).toEqual(['order_id', 'amount'])
+})

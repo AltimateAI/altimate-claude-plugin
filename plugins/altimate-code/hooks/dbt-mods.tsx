@@ -1655,7 +1655,7 @@ async function ensureRedactions($: EngineInterface, root: string, from?: Profile
       const entry = { mtimeMs: stat?.mtimeMs ?? 0, at: now, done }
       redactionLoaded.set(key, entry)
       // A load that failed is tried again by the next caller. One that answered but could not read the whole profile (no PyYAML,
-      // a YAML error) answers the same until the file changes: it is kept like a full one, not rerun on every dbt call.
+      // a YAML error) answers the same until the file changes or the refresh interval passes: it is kept like a full one, not rerun on every dbt call.
       void done.then(result => {
         if (result === 'failed' && redactionLoaded.get(key) === entry) redactionLoaded.delete(key)
       })

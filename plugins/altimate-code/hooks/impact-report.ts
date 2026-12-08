@@ -4,7 +4,7 @@
 import type { PlanImpactView, Reach, TaskSummaryView } from '../types'
 import { GRAPH_CSS, GRAPH_VIEW_JS, graphLayout, graphView, pressIsClick } from './report-graph'
 import { selectItems, touchedColumns } from './lineage-graph'
-import { BRACKET_NAME } from './sql-graph-view'
+import { BRACKET_NAME, jinjaEnd } from './sql-graph-view'
 import { MIN_ALTIMATE_CODE } from './altimate-cli'
 
 export type { PlanImpactView, Reach, TaskSummaryView }
@@ -108,32 +108,6 @@ const NOT_COLUMNS = new Set(
     'type_int type_float type_timestamp type_boolean quote_column int integer numeric decimal varchar text float double boolean').split(' '),
 )
 
-/**
- * Where the Jinja block opening at `at` (`{{` or `{%`) ends: past its closer, read through quoted strings and nested blocks,
- * so a hook such as `post_hook="insert into {{ this }} select ..."` is one block. The text's end when it never closes.
- */
-export function jinjaEnd(sql: string, at: number): number {
-  let depth = 0
-  let quote: string | null = null
-  for (let j = at; j < sql.length; j++) {
-    const ch = sql[j]!
-    if (quote) {
-      if (ch === '\\') j++
-      else if (ch === quote) quote = null
-      continue
-    }
-    const two = sql.slice(j, j + 2)
-    if (two === '{{' || two === '{%') {
-      depth++
-      j++
-    } else if (two === '}}' || two === '%}') {
-      j++
-      if (--depth === 0) return j + 1
-    } else if (depth > 0 && (ch === "'" || ch === '"')) quote = ch
-  }
-  return sql.length
-}
-
 /** The SQL with each Jinja block and comment replaced by a space: a hook's or a macro's text is not the model's. */
 export function withoutJinja(sql: string): string {
   let out = ''
@@ -158,8 +132,8 @@ export function withoutJinja(sql: string): string {
  */
 export function valueCandidates(original: string, current: string, max = MAX_TASK_COLUMNS * 2): string[] {
   const lines = (text: string) =>
-    text
-      .replace(/\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|'(?:[^']|'')*'|--[^\n]*/g, ' ')
+    withoutJinja(text)
+      .replace(/\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|--[^\n]*/g, ' ')
       .split('\n')
       .map(line => line.replace(/\s+/g, ' ').trim())
       .filter(Boolean)

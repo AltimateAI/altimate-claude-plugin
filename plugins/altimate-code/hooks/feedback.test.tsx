@@ -326,9 +326,9 @@ test('the settings line says what is in effect, read as each feature reads it: a
     plugin: { root: '/nowhere' },
   } as any
   const read = async (settings: Record<string, unknown>) => (await collectFacts(engine, { withProblem: false }, { doctor: null, settings: settings as any })).settings
-  expect(await read({})).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false], ['Altimate workspace Mods (integrations, team comments)', false]])
-  expect(await read({ dbt_mods: false, healthBlocksPush: 'true', commentsInContext: false, show_edit_impact: true })).toEqual([['dbt helpers', false], ['project health blocks git push', true], ['team comments in context', false], ['edit impact notes', true], ['Altimate workspace Mods (integrations, team comments)', false]])
-  expect(await read({ healthBlocksPush: 'yes', show_edit_impact: 'false' })).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false], ['Altimate workspace Mods (integrations, team comments)', false]])
+  expect(await read({})).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false], ['offers of found integrations', true], ['Altimate workspace Mods (integrations, team comments)', false]])
+  expect(await read({ dbt_mods: false, healthBlocksPush: 'true', commentsInContext: false, show_edit_impact: true })).toEqual([['dbt helpers', false], ['project health blocks git push', true], ['team comments in context', false], ['edit impact notes', true], ['offers of found integrations', true], ['Altimate workspace Mods (integrations, team comments)', false]])
+  expect(await read({ healthBlocksPush: 'yes', show_edit_impact: 'false', integrationsBand: 'false' })).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false], ['offers of found integrations', false], ['Altimate workspace Mods (integrations, team comments)', false]])
 })
 
 test('a description gives the exact draft and sends nothing: no gh call, no browser, no issue', async ($, on) => {

@@ -809,3 +809,8 @@ test('a config hook holding its own {{ }} is skipped whole when counting the mod
   expect(outputColumnCount(`${hook}select order_id, amount from {{ ref('raw_orders') }}`)).toBe(2)
   expect(outputColumnCount(`{{ config(pre_hook='select 1 as x') }}\nselect a, b, c from t`)).toBe(3)
 })
+
+test('a config hook holding its own {{ }} is not a changed value', () => {
+  const hook = (cols: string) => `{{ config(post_hook="insert into {{ this }} select ${cols} from x") }}\nselect id from t`
+  expect(valueCandidates(hook('audit_col'), hook('audit_col, other_col'))).toEqual([])
+})

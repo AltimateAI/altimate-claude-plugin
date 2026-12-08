@@ -648,7 +648,7 @@ export interface DocsCandidate {
 /** A description to copy, and the columns that can take it: one Claude wrote or /propagate was asked about, or a copy between a column and the one it comes from. */
 export interface DocsGroup {
   model: string
-  /** The model's unique_id, set on every offer whose model was found in the manifest. */
+  /** The model's unique_id, set only when the manifest lists the model: without a node there is no id to give. */
   id?: string
   column: string
   description: string

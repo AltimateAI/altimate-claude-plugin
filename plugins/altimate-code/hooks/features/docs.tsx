@@ -785,21 +785,29 @@ type ManifestModel = { resource_type?: string; package_name?: string; name?: str
  * With a version, the model is that version's node, and '' when the manifest has none.
  */
 async function modelRef($: EngineInterface, project: Project, model: string, byFile = false, manifest = project.manifest, version: string | null = null): Promise<string> {
-  if (!project.package) return model
-  const built = `model.${project.package}.${model}`
+  return (await modelLookup($, project, model, byFile, manifest, version)).ref
+}
+
+/** What modelRef answers, and whether it is a node the manifest lists (rather than the id dbt would give a model it does not). */
+async function modelLookup($: EngineInterface, project: Project, model: string, byFile: boolean, manifest: string, version: string | null): Promise<{ ref: string; listed: boolean }> {
+  if (!project.package) return { ref: model, listed: false }
+  const built = { ref: `model.${project.package}.${model}`, listed: false }
   try {
     const nodes = (JSON.parse((await $.fs.read(manifest)) ?? '') as { nodes?: Record<string, ManifestModel> }).nodes ?? {}
     const own = Object.entries(nodes).filter(([, node]) => node?.resource_type === 'model' && node.package_name === project.package)
     const stem = (node: ManifestModel) => (node.original_file_path ?? '').replace(/\.sql$/i, '').split('/').pop()
     if (byFile) {
       const files = own.filter(([, node]) => stem(node) === model)
-      if (files.length === 1) return files[0]![0]
+      if (files.length === 1) return { ref: files[0]![0], listed: true }
     }
     const named = own.filter(([, node]) => node.name === model)
     // A description read from one version is traced from that version's node; a manifest without it gives '' (no model).
-    if (version !== null) return named.find(([, node]) => node.version != null && String(node.version) === version)?.[0] ?? ''
-    if (named.length <= 1) return named[0]?.[0] ?? built
-    return newestOf(named.map(([id, node]) => ({ ...node, unique_id: id })))!.unique_id!
+    if (version !== null) {
+      const id = named.find(([, node]) => node.version != null && String(node.version) === version)?.[0]
+      return { ref: id ?? '', listed: !!id }
+    }
+    if (named.length <= 1) return named[0] ? { ref: named[0][0], listed: true } : built
+    return { ref: newestOf(named.map(([id, node]) => ({ ...node, unique_id: id })))!.unique_id!, listed: true }
   } catch {
     return built
   }
@@ -907,10 +915,10 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   const trace = (list: typeof changed, until: number) =>
     Promise.all(
       list.map(async one => {
-        const model = await modelRef($, project, one.model, false, project.manifest, one.version)
+        const { ref: model, listed } = await modelLookup($, project, one.model, false, project.manifest, one.version)
         if (!model) return { one, result: null, missing: true, id: undefined }
         const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model, column: one.column, change_type: 'modify' }, { until, cliOnly: true }).catch(() => null)
-        return { one, result, missing: false, id: /^(?:model|seed|snapshot|source)\./.test(model) ? model : undefined }
+        return { one, result, missing: false, id: listed ? model : undefined }
       }),
     )
   const traced = await trace(changed, (await $.clock.now()) + ROUND_MS)

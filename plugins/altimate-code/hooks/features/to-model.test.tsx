@@ -1141,6 +1141,22 @@ for (const selector of ['external.order_totals', 'fqn:external.order_totals', 'p
   })
 }
 
+test('a run selected by a graph operator completes the model on its own OK line', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s source:raw+' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+})
+
+test('a compile of another package\'s model without a graph operator does not complete this one on an OK line', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s external.order_totals' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(false)
+})
+
 test('a config hook holding its own {{ }} is one Jinja block, not the model\'s select', async ($, on) => {
   const text = "{{ config(post_hook=\"insert into {{ target.schema }}.audit select count(*) as n from {{ this }}\") }}\nselect order_id, amount from {{ ref('raw_orders') }}\n"
   const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })

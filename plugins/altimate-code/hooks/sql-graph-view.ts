@@ -243,16 +243,51 @@ export function bracketNames(adapter: string | null | undefined): boolean {
   return ['sqlserver', 'synapse', 'fabric', 'sqlite'].includes((adapter ?? '').toLowerCase())
 }
 
+/**
+ * Where the Jinja block opening at `at` (`{{` or `{%`) ends: past its closer, read through quoted strings and nested blocks,
+ * so a hook such as `post_hook="insert into {{ this }} select ..."` is one block. The text's end when it never closes.
+ */
+export function jinjaEnd(sql: string, at: number): number {
+  let depth = 0
+  let quote: string | null = null
+  for (let j = at; j < sql.length; j++) {
+    const ch = sql[j]!
+    if (quote) {
+      if (ch === '\\') j++
+      else if (ch === quote) quote = null
+      continue
+    }
+    const two = sql.slice(j, j + 2)
+    if (two === '{{' || two === '{%') {
+      depth++
+      j++
+    } else if (two === '}}' || two === '%}') {
+      j++
+      if (--depth === 0) return j + 1
+    } else if (depth > 0 && (ch === "'" || ch === '"')) quote = ch
+  }
+  return sql.length
+}
+
 const blankTokens = (brackets: boolean) => new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`${brackets ? `|${BRACKET_NAME}` : ''}|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|\$(\w*)\$[\s\S]*?\$\1\$`, 'g')
 const BLANK_TOKENS = { names: blankTokens(true), plain: blankTokens(false) }
 
 /** The source with comments, string contents and jinja capture blocks blanked, line breaks and length kept, so positions match the original. A quoted name (double quotes, backticks, and brackets when `brackets` is set) keeps its letters, only its parentheses are hidden. */
 export function blanked(sql: string, brackets = false): string {
   const blank = (m: string) => m.replace(/[^\n]/g, ' ')
-  return sql
+  const noBlocks = sql
     .replace(/\{%-?\s*(set\s+\w+(?:\s*\|[^%=]*)?|macro\s[^%]*|call\b[^%]*?)\s*-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
     // The rest of the jinja tags (if, for, set with a value) and its expressions hold no SQL of their own: their strings and parentheses stay out of the way.
-    .replace(/\{%[\s\S]*?%\}|\{\{[\s\S]*?\}\}/g, blank)
+  let text = ''
+  for (let i = 0; i < noBlocks.length; ) {
+    const two = noBlocks.slice(i, i + 2)
+    if (two === '{{' || two === '{%') {
+      const end = jinjaEnd(noBlocks, i)
+      text += blank(noBlocks.slice(i, end))
+      i = end
+    } else text += noBlocks[i++]
+  }
+  return text
     .replace((brackets ? BLANK_TOKENS.names : BLANK_TOKENS.plain), m => (m[0] === '"' || m[0] === '`' || m[0] === '[' ? m.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')) : blank(m)))
 }
 
