@@ -796,6 +796,9 @@ function writtenAfterDbt(command: string, name: string, modelsDir: string | unde
   return shellWrite(command.slice(parts[last]!.from + parts[last]!.text.length), name, modelsDir, cwd) !== null
 }
 
+/** The quote state of a `$'...'` string, where a backslash escapes the next character. */
+const ANSI = '$'
+
 /** The parts of a command between `&&`, `||`, `;`, `|` and newlines that are not inside quotes, each with where it starts. */
 function splitAt(command: string): { text: string; from: number }[] {
   const parts: { text: string; from: number }[] = []
@@ -804,8 +807,10 @@ function splitAt(command: string): { text: string; from: number }[] {
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!
     if (quote) {
-      if (ch === quote) quote = ''
-    } else if (ch === "'" || ch === '"') quote = ch
+      if (ch === '\\' && (quote === '"' || quote === ANSI)) i++
+      else if (ch === (quote === ANSI ? "'" : quote)) quote = ''
+    } else if (ch === '\\') i++
+    else if (ch === "'" || ch === '"') quote = ch === "'" && command[i - 1] === '$' ? ANSI : ch
     else if (/[;|\n]/.test(ch) || (ch === '&' && command[i + 1] === '&')) {
       parts.push({ text: command.slice(from, i), from })
       if (ch === '&' || (ch === '|' && command[i + 1] === '|')) i++
@@ -847,9 +852,10 @@ function withoutComment(segment: string): string {
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i]!
     if (quote) {
-      if (ch === '\\' && quote === '"') i++
-      else if (ch === quote) quote = ''
-    } else if (ch === "'" || ch === '"') quote = ch
+      if (ch === '\\' && (quote === '"' || quote === ANSI)) i++
+      else if (ch === (quote === ANSI ? "'" : quote)) quote = ''
+    } else if (ch === '\\') i++
+    else if (ch === "'" || ch === '"') quote = ch === "'" && segment[i - 1] === '$' ? ANSI : ch
     else if (ch === '#' && (i === 0 || /\s/.test(segment[i - 1]!))) return segment.slice(0, i)
   }
   return segment

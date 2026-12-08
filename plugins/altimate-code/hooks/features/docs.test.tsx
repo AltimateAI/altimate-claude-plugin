@@ -845,6 +845,28 @@ test('the columns a schema file lists, described or not, are read from the layou
   ])
 })
 
+test('a versioned model lists its columns under each version, on the same model', () => {
+  const yaml = `models:
+  - name: dim_customers
+    versions:
+      - v: 1
+        columns:
+          - name: email
+      - v: 2
+        columns:
+          - name: loyalty_tier
+            description: Tier
+  - name: payments
+    columns:
+      - name: amount
+`
+  expect(listedColumns(yaml)).toEqual([
+    { model: 'dim_customers', column: 'email' },
+    { model: 'dim_customers', column: 'loyalty_tier' },
+    { model: 'payments', column: 'amount' },
+  ])
+})
+
 test('a schema file the call creates offers every description it writes', async ($, on) => {
   const { clock, calls } = await start($, on, { newFile: true })
   const result: any = await $.tool.call({ tool: 'Write', file_path: SCHEMA, content: AFTER })

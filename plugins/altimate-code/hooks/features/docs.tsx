@@ -190,6 +190,7 @@ function scanColumns(yaml: string): { described: { model: string; column: string
   let modelKey = -1
   let modelFrom = 0
   let inColumns = false
+  let inVersions = false
   let columnDash = -1
   let columnOpen = false
   let column: string | null = null
@@ -228,6 +229,7 @@ function scanColumns(yaml: string): { described: { model: string; column: string
       modelFrom = out.length
       listedFrom = listed.length
       inColumns = false
+      inVersions = false
       columnOpen = false
       column = null
       described = null
@@ -252,8 +254,16 @@ function scanColumns(yaml: string): { described: { model: string; column: string
         column = null
         described = null
         inColumns = key[1] === 'columns'
+        inVersions = key[1] === 'versions'
         if (inColumns) columnDash = -1
       }
+    } else if (inVersions && at > modelKey && key[1] === 'columns') {
+      // A versioned model lists its columns under each version, still on the same model.
+      columnOpen = false
+      column = null
+      described = null
+      inColumns = true
+      columnDash = -1
     } else if (inColumns && columnOpen && at === columnKey) {
       if (key[1] === 'name') {
         column = nameOf(key[2]!)

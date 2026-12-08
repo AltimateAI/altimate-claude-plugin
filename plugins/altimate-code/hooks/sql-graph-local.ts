@@ -66,6 +66,8 @@ function clauseEnd(bare: string, depth: Int32Array, from: number, level: number)
   return close
 }
 
+const MASKED_NAME = new RegExp(String.raw`"[^"]*"|\`[^\`]*\`|${BRACKET_NAME}`, 'g')
+
 const UNCOMMENT = new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`|${BRACKET_NAME}|--[^\n]*|\/\*[\s\S]*?\*\/`, 'g')
 
 /** The SQL with its comments blanked and everything else as written, so a select item never carries a comment. */
@@ -165,7 +167,7 @@ export function analyse(source: string): Analysis {
   const sql = uncommented(source)
   const names = blanked(sql)
   // What the keywords are looked for in: a quoted name keeps its length but none of its words.
-  const bare = names.replace(/"[^"]*"|`[^`]*`|(?<![\w\]])\[[^\]\[\n"]*\]/g, m => `${m[0]}${'_'.repeat(m.length - 2)}${m[m.length - 1]}`)
+  const bare = names.replace(MASKED_NAME, m => `${m[0]}${'_'.repeat(m.length - 2)}${m[m.length - 1]}`)
   const depth = depths(bare)
   const reads: Read[] = []
   // The names a WITH inside the block defines, each with the span of the parenthesis it is in.

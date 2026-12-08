@@ -953,6 +953,10 @@ test('shellWrite: what counts as writing models/**/<name>.sql from the shell, an
   same('mv /tmp/order_totals.sql models/marts', 'models/marts/order_totals.sql')
   same('cp /tmp/draft.sql models/marts/order_totals.sql # save the model', 'models/marts/order_totals.sql')
   same('cd models && cat > marts/order_totals.sql', 'models/marts/order_totals.sql')
+  // `$'...'` and a backslash-escaped quote do not close the way a plain quote does, so a comment after them is still a comment.
+  same("printf $'it\\'s' > /tmp/note.txt # old: printf x > models/marts/order_totals.sql", null)
+  same("echo it\\'s > /tmp/note.txt # old: cp x models/marts/order_totals.sql", null)
+  same("printf $'it\\'s # not a comment' > models/marts/order_totals.sql", 'models/marts/order_totals.sql')
   // A `#` inside quotes is text, not a comment: the write after it is still a write.
   same('printf \'select 1 -- #1\' > models/marts/order_totals.sql', 'models/marts/order_totals.sql')
   same('echo "# note" > models/marts/order_totals.sql', 'models/marts/order_totals.sql')

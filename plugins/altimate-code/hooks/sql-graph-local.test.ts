@@ -354,3 +354,10 @@ test('a name clash inside an upstream model\'s SQL does not make this graph inco
   const graph = (await buildGraph('select * from up', 'm', undefined, clashing))!
   expect(graph.incomplete).toBeUndefined()
 })
+
+test('a bracket name with an escaped or inner bracket stays one name in the select list', () => {
+  expect(analyse('select coalesce([a]]b], 1) as v from t').items!.map(item => item.name)).toEqual(['v'])
+  const odd = analyse('select [a[b] as c, d as e from t')
+  expect(odd.items!.map(item => item.name)).toEqual(['c', 'e'])
+  expect(odd.reads.map(read => read.parts)).toEqual([['t']])
+})
