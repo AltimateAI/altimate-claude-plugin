@@ -550,9 +550,9 @@ async function check($: EngineInterface): Promise<HealthRun> {
   }
   if (/unknown tool/i.test(result.text)) return { problem: NEEDS_CLI }
   const said = `${result.text ?? ''} ${typeof result.metadata?.error === 'string' ? result.metadata.error : ''}`
-  // The tool says which package is missing; a CLI that does not is told apart by the one sentence it has always used. An old
-  // DataPilot (its upgrade advice) or a failing import of its own keeps its own words.
-  if (result.metadata?.missing === 'altimate-datapilot-cli' || /^\s*DataPilot isn't installed in\b|\bno module named ['"]?datapilot\b/i.test(said)) return { problem: NEEDS_DATAPILOT }
+  // The tool says which package is missing; a CLI that does not is told apart by the one sentence it has always used, or by the
+  // top-level module itself missing. An old DataPilot, a missing submodule (`datapilot.config`) or a failing import of its own keeps its own first line.
+  if (result.metadata?.missing === 'altimate-datapilot-cli' || /^\s*DataPilot isn't installed in\b|\bno module named ['"]?datapilot(?![\w.])/i.test(said)) return { problem: NEEDS_DATAPILOT }
   return { problem: `Project health: ${(result.text || 'no answer').split('\n')[0]}` }
 }
 

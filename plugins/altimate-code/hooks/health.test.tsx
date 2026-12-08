@@ -541,14 +541,16 @@ test('a relative spelling of the model file still matches the model the tool nam
   await band.unmount()
 })
 
-const DATAPILOT_ANSWERS: [string, string, { fail: string; package?: string }, string][] = [
-  ['the tool names the missing package', 'install', { fail: 'datapilot missing', package: 'altimate-datapilot-cli' }, "◆ The project health check needs the altimate-datapilot-cli package in this project's Python. Install it with pip, then run /health again."],
-  ['an outdated DataPilot keeps its upgrade advice', 'keep', { fail: 'DataPilot failed (altimate-datapilot-cli 0.1): validation error\nThe installed DataPilot may be too old: upgrade it with `python3 -m pip install -U altimate-datapilot-cli`.' }, '◆ Project health: DataPilot failed (altimate-datapilot-cli 0.1): validation error'],
-  ['an import failure of its own keeps its words', 'keep', { fail: "DataPilot failed: No module named 'pandas'" }, "◆ Project health: DataPilot failed: No module named 'pandas'"],
-  ['a manifest that is not found keeps its words', 'keep', { fail: 'DataPilot: manifest.json not found' }, '◆ Project health: DataPilot: manifest.json not found'],
+const DATAPILOT_ANSWERS: [string, { fail: string; package?: string }, string][] = [
+  ['the tool names the missing package', { fail: 'datapilot missing', package: 'altimate-datapilot-cli' }, "◆ The project health check needs the altimate-datapilot-cli package in this project's Python. Install it with pip, then run /health again."],
+  ['an outdated DataPilot shows the first line of its failure', { fail: 'DataPilot failed (altimate-datapilot-cli 0.1): validation error\nThe installed DataPilot may be too old: upgrade it with `python3 -m pip install -U altimate-datapilot-cli`.' }, '◆ Project health: DataPilot failed (altimate-datapilot-cli 0.1): validation error'],
+  ['an import failure of its own keeps its words', { fail: "DataPilot failed: No module named 'pandas'" }, "◆ Project health: DataPilot failed: No module named 'pandas'"],
+  ['a manifest that is not found keeps its words', { fail: 'DataPilot: manifest.json not found' }, '◆ Project health: DataPilot: manifest.json not found'],
+  ['a missing DataPilot submodule is not the package missing', { fail: "DataPilot failed: No module named 'datapilot.config'" }, "◆ Project health: DataPilot failed: No module named 'datapilot.config'"],
+  ['the top-level module missing is the package missing', { fail: "DataPilot failed: No module named 'datapilot'" }, "◆ The project health check needs the altimate-datapilot-cli package in this project's Python. Install it with pip, then run /health again."],
 ]
 
-for (const [what, , answer, toast] of DATAPILOT_ANSWERS) {
+for (const [what, answer, toast] of DATAPILOT_ANSWERS) {
   test(`the missing-package advice follows the tool's own word: ${what}`, async ($, on) => {
     const { clock, toasts } = await start($, on, { runs: [answer] })
     await $.tool.call(edit(STG))
