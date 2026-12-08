@@ -5,6 +5,12 @@
 import type { SqlGraphView } from '../types'
 import { clusterCells, clusters } from './query-wide'
 
+/** How a warehouse folds the case of an unquoted name: Snowflake to upper, Postgres to lower; null for any other, which is read case-insensitively. */
+export type Fold = 'upper' | 'lower' | null
+
+/** A name part as the warehouse reads it: a quoted part is exact where the warehouse folds, an unquoted one is folded; with no fold every part is lowercased. */
+export const nameKey = (part: string, quoted: boolean, fold: Fold) => (quoted && fold ? part : fold === 'upper' ? part.toUpperCase() : part.toLowerCase())
+
 // The most of a node's SQL the panes draw; a larger statement is cut, and says so.
 const SQL_LIMIT = 20_000
 

@@ -231,7 +231,6 @@ export function summary(rows: RelationRow[], name = ''): string {
   return parts.join(' · ')
 }
 
-/** Adds this feature's own hooks. */
 /** Counts conversations: a /clear while the engine runs a command keeps that command's instruction out of the new one. */
 let conversation = 0
 /**
@@ -244,6 +243,7 @@ const shellStart = new Map<string, { cwd: string | null; epoch: number }[]>()
 /** A call is told apart by its id; one without an id by its command, the oldest start of it first. */
 const startKey = (e: BashCall) => e.tool_use_id ?? e.command
 
+/** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
     let submit: string | null = null

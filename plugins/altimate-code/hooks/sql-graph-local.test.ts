@@ -320,11 +320,38 @@ test('recursion is read from the WITH header, not from a comment or a string', a
   expect(into(real, 'cte:t')).toEqual([])
 })
 
-test('a quoted name differing only in case from a CTE is not that CTE, and the graph says it may be incomplete', async () => {
-  const graph = (await buildGraph('with "Orders" as (select 1 as id) select * from orders', 'm', undefined, catalog))!
-  expect(into(graph, 'final')).not.toContain('cte:Orders')
-  expect(graph.incomplete).toBe(true)
-  expect(graph.nodes.find(node => node.id === 'final')!.columns).toEqual([])
+test('a CTE is bound as the warehouse reads names: Postgres keeps a quoted name exact, any other adapter reads every name in any case', async () => {
+  const bound = async (sql: string, fold: 'lower' | 'upper' | null) => into((await buildGraph(sql, 'm', undefined, catalog, false, fold))!, 'final')
+  expect(await bound('with "Foo" as (select 1 as x) select * from Foo', 'lower')).toEqual(['rel:foo'])
+  expect(await bound('with Foo as (select 1 as x) select * from "Foo"', 'lower')).toEqual(['rel:Foo'])
+  expect(await bound('with "Foo" as (select 1 as x) select * from "Foo"', 'lower')).toEqual(['cte:Foo'])
+  expect(await bound('with Foo as (select 1 as x) select * from foo', 'lower')).toEqual(['cte:Foo'])
+  expect(await bound('with "Foo" as (select 1 as x) select * from Foo', null)).toEqual(['cte:Foo'])
+  expect(await bound('with Foo as (select 1 as x) select * from "Foo"', null)).toEqual(['cte:Foo'])
+  // Snowflake raises an unquoted name to upper case: a quoted upper-case CTE is the unquoted one, a quoted lower-case one is not.
+  expect(await bound('with "FOO" as (select 1 as x) select * from foo', 'upper')).toEqual(['cte:FOO'])
+  expect(await bound('with "foo" as (select 1 as x) select * from foo', 'upper')).toEqual(['rel:FOO'])
+})
+
+test('two relations that differ only in a quoted name\'s case are two nodes on Postgres, one elsewhere', async () => {
+  const sql = 'select a.x, b.x from foo a join "Foo" b on a.id = b.id'
+  const relations = async (fold: 'lower' | null) => names((await buildGraph(sql, 'm', undefined, catalog, false, fold))!).filter(id => id.startsWith('rel:'))
+  expect(await relations('lower')).toEqual(['rel:foo', 'rel:Foo'])
+  expect(await relations(null)).toEqual(['rel:foo'])
+})
+
+test('a star takes only the table its qualifier names, as the warehouse reads names', async () => {
+  const tables: Catalog = {
+    find: parts => table(parts.join('_'), { unique_id: parts.join('.') }),
+    compiled: async node => `select ${node.unique_id!.replace(/\W/g, '_')}_id from t`,
+  }
+  const columns = async (sql: string, fold: 'lower' | null) => (await buildGraph(sql, 'm', undefined, tables, false, fold))!.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)
+  expect(await columns('select "a".* from foo "a" join bar "A" on true', 'lower')).toEqual(['foo_id'])
+  expect(await columns('select "A".* from foo "a" join bar "A" on true', 'lower')).toEqual(['bar_id'])
+  expect(await columns('select "a.b".* from foo "a.b" join bar b on true', 'lower')).toEqual(['foo_id'])
+  expect(await columns('select s1.foo.* from s1.foo join s2.foo on true', 'lower')).toEqual(['s1_foo_id'])
+  expect(await columns('select a.* from foo "A" join bar b on true', 'lower')).toEqual([])
+  expect(await columns('select a.* from foo "A" join bar b on true', null)).toEqual(['foo_id'])
 })
 
 test('a table named "a.b" and the table a.b are two relations', async () => {
@@ -344,15 +371,6 @@ test('a BigQuery path in one pair of backticks is the table the manifest names p
   const graph = (await buildGraph('select * from `db.main.stg_orders`', 'm', undefined, catalog))!
   expect(names(graph)).toContain('rel:model.shop.stg_orders')
   expect(graph.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)).toEqual(['order_id', 'customer_id', 'order_date', 'status'])
-})
-
-test('a name clash inside an upstream model\'s SQL does not make this graph incomplete', async () => {
-  const clashing: Catalog = {
-    find: parts => (parts.join('.') === 'up' ? table('up') : null),
-    compiled: async () => 'with "Orders" as (select 1 as id) select * from orders',
-  }
-  const graph = (await buildGraph('select * from up', 'm', undefined, clashing))!
-  expect(graph.incomplete).toBeUndefined()
 })
 
 test('a bracket name with an escaped or inner bracket stays one name in the select list', () => {

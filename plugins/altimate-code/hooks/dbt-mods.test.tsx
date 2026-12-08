@@ -1961,6 +1961,7 @@ test('Re-run of Claude\'s dbt show keeps its own --no-defer and --target, and ne
   const own = showRuns(runs).at(-1)!
   expect(own).toContain('--no-defer')
   expect(own.filter(word => word === '--target')).toEqual(['--target'])
+  expect(own[own.indexOf('--target') + 1]).toBe('prod')
   expect(own).not.toContain('--state')
   await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select customers` })
   await clock.settle()
@@ -1985,7 +1986,7 @@ test('Re-run of Claude\'s dbt show with its own --defer-state does not turn defe
     const own = showRuns(runs).at(-1)!
     expect(own).not.toContain('--defer')
     expect(own).not.toContain('/work/prod-state')
-    expect(own.some(word => word.startsWith('--defer-state'))).toBe(true)
+    expect(own.join(' ')).toMatch(/--defer-state[ =]\/custom\/state(?: |$)/)
   }
   await ui.unmount()
 })
@@ -6273,7 +6274,7 @@ test('desktop: a manifest that could not be fully checked is Unchecked, not Stal
   await ui.unmount()
 })
 
-test('a /clear puts the results pane back to its first rows and its table view', async ($, on) => {
+test('a /clear puts the results pane back to its first 20 rows', async ($, on) => {
   const rows = Array.from({ length: 50 }, (_, i) => ({ id: i + 1, name: `order ${i + 1}` }))
   const { clock } = await start($, on, { show: { rows } })
   await $.command.run({ command: 'dbt-show', args: 'orders' })
@@ -6285,5 +6286,22 @@ test('a /clear puts the results pane back to its first rows and its table view',
   await $.session.end({ reason: 'clear' } as any)
   await clock.settle()
   expect(label(await ui.find({ key: 'results-all' }))).toBe('Show all 50 rows')
+  await ui.unmount()
+})
+
+test('a /clear puts a result open on a later row\'s record back to its table view at the first row', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog(wideRows(50), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50" --limit 10 --log-format json` })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...RESULTS, plugin: 'altimate-code', surface: 'desktop' })
+  await ui.press({ key: 'results-open-1' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /row 2 of 2/ })).toBeDefined()
+  await $.session.end({ reason: 'clear' } as any)
+  await clock.settle()
+  expect(await ui.find({ key: 'results-record-back' })).toBeUndefined()
+  expect(await ui.find({ key: 'results-pinned' })).toBeDefined()
+  expect(await ui.find({ key: 'results-open-0' })).toBeDefined()
   await ui.unmount()
 })

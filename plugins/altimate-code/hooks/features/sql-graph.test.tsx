@@ -130,7 +130,7 @@ const GRAPH = {
 const nodeKeys = (buttons: readonly any[]) => buttons.map(row => row.key).filter(key => String(key).startsWith('node-'))
 const composer = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } }
 
-test('orderNodes puts each node after what feeds it, whatever order the backend listed them in', () => {
+test('orderNodes puts each node after what feeds it, whatever order the graph listed them in', () => {
   expect(orderNodes(GRAPH as any).map(node => node.id)).toEqual(['orders', 'paid', 'fct_orders'])
   expect(inputsOf(GRAPH as any, 'fct_orders')).toEqual(['paid'])
   expect(inputsOf(GRAPH as any, 'orders')).toEqual([])
@@ -336,7 +336,7 @@ test('without a name /sql-graph shows the model Claude last read; with none read
   expect((await $.command.run({ command: 'sql-graph', args: '', ...composer } as any)).text).toBe('The SQL graph for fct_orders is open.')
 })
 
-test('a tool failure is the pane\'s message and the command\'s reply', async ($, on) => {
+test('a project that cannot be found is the pane\'s message and the command\'s reply', async ($, on) => {
   const { clock } = await start($, on, { noProject: true })
   const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()

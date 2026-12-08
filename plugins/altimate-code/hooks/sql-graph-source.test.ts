@@ -327,3 +327,30 @@ test('a name matches the manifest table as the warehouse reads names: quoted nam
   // Elsewhere, and with no adapter named, any case is the same table.
   for (const adapter of ['duckdb', 'sqlserver', 'databricks', null]) expect(await bound('"db"."main"."ORDERS"', adapter)).toBe(true)
 })
+
+test('a manifest holding two tables that differ only in case binds each exact quoted name on Postgres', async () => {
+  const lookup = async (read: string, adapter: string | null) => {
+    const nodes = {
+      'model.shop.lower': model('lower', { relation_name: '"db"."main"."foo"' }),
+      'model.shop.upper': model('upper', { relation_name: '"db"."main"."Foo"' }),
+      'model.shop.child': model('child', { depends_on: { nodes: [] } }),
+    }
+    const { $ } = project({
+      '/p/dbt_project.yml': YML,
+      '/p/target/manifest.json': { content: JSON.stringify({ ...(adapter ? { metadata: { adapter_type: adapter } } : {}), nodes, sources: {} }), mtimeMs: ++written },
+      '/p/target/compiled/shop/models/child.sql': { content: `select * from ${read}`, mtimeMs: 2000 },
+      '/p/models/child.sql': { content: 'select 1', mtimeMs: 1000 },
+      '/p/models/lower.sql': { content: 'select 1', mtimeMs: 1000 },
+      '/p/models/upper.sql': { content: 'select 1', mtimeMs: 1000 },
+    })
+    const result = await localGraph($, 'child', '/p/models/child.sql')
+    return ('graph' in result ? result.graph.nodes : []).map(node => node.nodeId).filter(Boolean)
+  }
+  expect(await lookup('"db"."main"."foo"', 'postgres')).toEqual(['model.shop.child', 'model.shop.lower'])
+  expect(await lookup('"db"."main"."Foo"', 'postgres')).toEqual(['model.shop.child', 'model.shop.upper'])
+  expect(await lookup('db.main.FOO', 'postgres')).toEqual(['model.shop.child', 'model.shop.lower'])
+  // Where case does not tell names apart, two tables of one name are ambiguous and neither is bound.
+  expect(await lookup('"db"."main"."foo"', 'duckdb')).toEqual(['model.shop.child'])
+  // Snowflake: the quoted upper-case name is the unquoted one; a quoted lower-case one matches only a table written so.
+  expect(await lookup('"db"."main"."FOO"', 'snowflake')).toEqual(['model.shop.child'])
+})

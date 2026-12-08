@@ -8,7 +8,7 @@ import { normalize, projectRoot, projectsBelow } from './bash-edits'
 import { runDbtSubcommand } from './dbt-mods'
 import { manifestFile, projectName } from './package-runner'
 import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
-import { bracketNames } from './sql-graph-view'
+import { bracketNames, type Fold, nameKey } from './sql-graph-view'
 
 // $.fs.read refuses files over 4 MiB: a larger manifest cannot be read here, and /sql-graph says so.
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
@@ -17,7 +17,6 @@ type RawNode = ManifestNode & { version?: string | number | null; latest_version
 type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byRelation: Map<string, RawNode[]>; brackets: boolean; fold: Fold }
 /** How a warehouse reads a name: Snowflake raises an unquoted name to upper case and Postgres lowers it, and on both a quoted name is
  *  exactly as written. Every other adapter compares names in any case, quoted or not. */
-type Fold = 'upper' | 'lower' | null
 const foldOf = (adapter: string | undefined): Fold => (/^snowflake$/i.test(adapter ?? '') ? 'upper' : /^postgres$/i.test(adapter ?? '') ? 'lower' : null)
 
 const cache = new Map<string, Loaded>()
@@ -196,14 +195,13 @@ function inputsOnce($: EngineInterface, root: string): () => Promise<number> {
 function catalogOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, inputs: () => Promise<number>): Catalog {
   return {
     find(parts, quoted) {
-      const hits = loaded.byRelation.get(key(parts)) ?? []
-      if (hits.length !== 1) return null
-      const hit = hits[0]!
-      if (!loaded.fold) return hit
       // Where case can tell two tables apart, each side is read as the warehouse reads it: a name matching only in another case is another table, left external.
-      const read = (part: string, isQuoted: boolean | undefined) => (isQuoted ? part : loaded.fold === 'upper' ? part.toUpperCase() : part.toLowerCase())
-      const written = quotedRelationParts(hit.relation_name ?? '').slice(-parts.length)
-      return parts.every((part, at) => read(part, quoted?.[at]) === read(written[at]!.part, written[at]!.quoted)) ? hit : null
+      const hits = (loaded.byRelation.get(key(parts)) ?? []).filter(hit => {
+        if (!loaded.fold) return true
+        const written = quotedRelationParts(hit.relation_name ?? '').slice(-parts.length)
+        return parts.every((part, at) => nameKey(part, quoted?.[at] ?? false, loaded.fold) === nameKey(written[at]!.part, written[at]!.quoted, loaded.fold))
+      })
+      return hits.length === 1 ? hits[0]! : null
     },
     compiled: node => compiledOf($, loaded, root, own, node as RawNode, inputs),
   }
@@ -250,7 +248,7 @@ export async function localGraph($: EngineInterface, model: string, file: string
       const inputs = inputsOnce($, root)
       const sql = loaded && node ? await compiledOf($, loaded, root, pkg, node, inputs) : null
       if (loaded && node && sql) {
-        const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root, pkg, inputs), loaded.brackets)
+        const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root, pkg, inputs), loaded.brackets, loaded.fold)
         return graph ? { graph, root, brackets: loaded.brackets } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
       }
       if (node) sawModel = true
