@@ -1399,6 +1399,37 @@ test('Explain does not send a profile value that sits in the command line', () =
   }
 })
 
+test('a value that starts another held value leaves no tail of the longer one in the run or in Explain, cut with or without the CLI mark', () => {
+  const prefix = 'synthetic-prefix-abcdef'
+  const longer = `${prefix}-${'x1y2z3'.repeat(400)}`
+  setRedactions('/profile', [prefix, longer])
+  try {
+    for (const mark of ['', '…']) {
+      const sent = `${`Database Error: token ${longer}`.slice(0, 2000)}${mark}`
+      const run = toRecord(view('inv-overlap', [['model.shop.orders', 'error', sent]]) as any, { commandLine: 'dbt build', retryLine: null }, true)!
+      expect(run.rows[0]!.message).not.toContain('x1y2z3')
+      expect(run.rows[0]!.message).toContain('Database Error')
+      const legacy = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: `${`Database Error: token ${longer}`.slice(0, 300)}${mark}` }]
+      expect(explainPrompt('dbt build', legacy)).not.toContain('x1y2z3')
+    }
+  } finally {
+    clearRedactions()
+  }
+})
+
+test('a secret in an environment assignment before dbt is not sent by Explain after a restart, whatever the variable is named', () => {
+  const value = 'synthetic-env-value-1234'
+  const rows = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
+  setRedactions('/profile', [value])
+  const run = toRecord(view('inv-env', [['model.shop.orders', 'error', 'boom']]) as any, { commandLine: `cd '/shop' && VALUE=${value} OTHER="a b ${value}" dbt build`, retryLine: null }, true)!
+  // A fresh process: nothing is held to cut the value out with.
+  clearRedactions()
+  const prompt = explainPrompt(run.commandLine, rows)
+  expect(prompt).not.toContain(value)
+  expect(prompt).toContain("cd '/shop' && VALUE=*** OTHER=*** dbt build")
+  expect(run.commandLine).toContain(`VALUE=${value}`)
+})
+
 test('a run longer than the rows the CLI sends does not read as a clean pass when warnings could be among the rest', () => {
   const rows: Row[] = Array.from({ length: MAX_ROWS }, (_, i) => [`model.shop.ok${i}`, 'success', null])
   const full = view('inv-cut', rows) as any

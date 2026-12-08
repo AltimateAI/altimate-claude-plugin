@@ -392,6 +392,21 @@ test('an operand keyword suffix is no output alias', () => {
   expect(names('select name collate nocase as n, name nick from t')).toEqual(['n', 'nick'])
 })
 
+test('a qualified column named like an operand keyword keeps its alias', () => {
+  const names = (sql: string) => analyse(sql).items!.map(item => item.name)
+  for (const word of ['zone', 'collate', 'to', 'escape']) expect(names(`select t.${word} x from t`)).toEqual(['x'])
+})
+
+test('a bracket after a keyword is a name in any letter case, and its contents stay hidden', () => {
+  for (const kw of ['select', 'SELECT', 'Select']) {
+    const parsed = analyse(`${kw} [from phantom] x, [a, b(] y FROM t`)
+    expect(parsed.items!.map(item => item.name)).toEqual(['x', 'y'])
+    expect(parsed.reads.map(read => read.parts.join('.'))).toEqual(['t'])
+  }
+  const parsed = analyse('select a from t where [name] like [pattern(] and [x] between [from phantom] and [upper]')
+  expect(parsed.reads.map(read => read.parts.join('.'))).toEqual(['t'])
+})
+
 test('a collation does not become a column that stars carry downstream', async () => {
   const graph = (await buildGraph('with x as (select name collate nocase from people) select * from x', 'm', undefined, catalog))!
   const cols = graph.nodes.flatMap(node => node.columns.map(column => column.name))

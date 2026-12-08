@@ -732,6 +732,23 @@ for (const [label, text] of [['quoted', 'select a collate "C", b from t'], ['unq
   })
 }
 
+for (const [label, text, name] of [
+  ['zone', 'select t.zone tz, b from t', 'tz'],
+  ['collate', 'select t.collate c, b from t', 'c'],
+  ['to', 'select t.to x, b from t', 'x'],
+  ['escape', 'select t.escape e, b from t', 'e'],
+] as const) {
+  test(`an alias after a qualified column named like an operand keyword is kept (${label})`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: new RegExp(`^\\s+${name}(?:,|$)`) })).toBeDefined()
+    await ui.unmount()
+  })
+}
+
 for (const [label, command] of [
   ['an environment project folder', 'DBT_PROJECT_DIR=/other dbt compile -s order_totals'],
   ['an environment project folder through a launcher', 'env DBT_PROJECT_DIR=/other uv run dbt compile -s order_totals'],

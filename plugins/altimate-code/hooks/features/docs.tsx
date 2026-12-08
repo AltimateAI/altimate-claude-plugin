@@ -182,7 +182,7 @@ export function listedColumns(yaml: string): { model: string; column: string }[]
   return scanColumns(yaml).listed
 }
 
-function scanColumns(yaml: string, pick?: VersionPick): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[] } {
+function scanColumns(yaml: string, pick?: VersionPick): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[]; chosen: Map<string, string | null> } {
   // Every column a model lists, with the version whose list it is in (null for the model's own list) and its description ('' for none).
   const out: { model: string; column: string; description: string; v: string | null }[] = []
   const models: { model: string; latest: string | null; versions: Set<string> }[] = []
@@ -323,7 +323,7 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
   }
   const own = new Set(out.filter(one => one.v !== null && one.v === chosen.get(one.model)).map(one => `${one.model}\0${one.column}`))
   const current = out.filter(one => one.model !== '' && (one.v === null ? !own.has(`${one.model}\0${one.column}`) : one.v === chosen.get(one.model)) && one.description)
-  return { described: current.map(({ v: _v, ...rest }) => rest), listed: out.filter(one => one.model !== '').map(one => ({ model: one.model, column: one.column })) }
+  return { described: current.map(({ v: _v, ...rest }) => rest), listed: out.filter(one => one.model !== '').map(one => ({ model: one.model, column: one.column })), chosen }
 }
 
 /** The descriptions `after` writes that `before` did not (new or changed), `before` being null for a file that did not exist. */
@@ -722,8 +722,9 @@ type ManifestModel = { resource_type?: string; package_name?: string; name?: str
  * traced. A SQL file is the model whose file it is; a name in a YAML file is the model of that name, and for
  * versioned models its latest version stands for them. A model the manifest does not list, or a manifest
  * that cannot be read, gets the id dbt would give it, which finds nothing rather than another package's model.
+ * With a version, the model is that version's node, and '' when the manifest has none.
  */
-async function modelRef($: EngineInterface, project: Project, model: string, byFile = false, manifest = project.manifest): Promise<string> {
+async function modelRef($: EngineInterface, project: Project, model: string, byFile = false, manifest = project.manifest, version: string | null = null): Promise<string> {
   if (!project.package) return model
   const built = `model.${project.package}.${model}`
   try {
@@ -735,6 +736,8 @@ async function modelRef($: EngineInterface, project: Project, model: string, byF
       if (files.length === 1) return files[0]![0]
     }
     const named = own.filter(([, node]) => node.name === model)
+    // A description read from one version is traced from that version's node; a manifest without it gives '' (no model).
+    if (version !== null) return named.find(([, node]) => node.version != null && String(node.version) === version)?.[0] ?? ''
     if (named.length <= 1) return named[0]?.[0] ?? built
     return newestOf(named.map(([id, node]) => ({ ...node, unique_id: id })))!.unique_id!
   } catch {
@@ -806,7 +809,8 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     applied.delete(key)
     return asked !== one.description
   })
-  const changed = all.slice(0, MAX_COLUMNS)
+  const versionIn = scanColumns(after ?? '').chosen
+  const changed = all.slice(0, MAX_COLUMNS).map(one => ({ ...one, version: versionIn.get(one.model) ?? null }))
   // This edit replaces any background trace of an earlier edit of the same columns (written, changed or removed here);
   // an older call that resumes late never takes ownership back. Only the columns this edit traces keep an entry (the newest few
   // are kept): the others have no trace to own, so their entry is dropped, and it never pushes another edit's trace out.
@@ -843,8 +847,10 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   const trace = (list: typeof changed, until: number) =>
     Promise.all(
       list.map(async one => {
-        const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: await modelRef($, project, one.model), column: one.column, change_type: 'modify' }, { until, cliOnly: true }).catch(() => null)
-        return { one, result }
+        const model = await modelRef($, project, one.model, false, project.manifest, one.version)
+        if (!model) return { one, result: null, missing: true, id: undefined }
+        const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model, column: one.column, change_type: 'modify' }, { until, cliOnly: true }).catch(() => null)
+        return { one, result, missing: false, id: model }
       }),
     )
   const traced = await trace(changed, (await $.clock.now()) + ROUND_MS)
@@ -855,8 +861,12 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     const now = columnDescriptions((await $.fs.read(file.path).catch(() => null)) ?? '')
     const groups: DocsGroup[] = []
     const lines: string[] = []
-    for (const { one, result } of answers) {
+    for (const { one, result, missing, id } of answers) {
       if (now.get(`${one.model}.${one.column}`) !== one.description) continue
+      if (missing) {
+        lines.push(`◆ docs · ${one.model}.${one.column}: the manifest has no version ${one.version} of ${one.model}: run \`dbt compile\` so the downstream columns of its description can be found`)
+        continue
+      }
       if (result && (!result.ok || !result.metadata)) {
         const credits = await creditsRefusal($, [result?.text, result?.metadata?.error], "the downstream columns can't be traced")
         lines.push(credits ? `◆ docs · ${credits.message}` : `◆ docs · could not find the downstream columns of ${JSON.stringify(`${one.model}.${one.column}`)}: altimate-code did not give an answer to copy from`)
@@ -891,7 +901,7 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       }
       if (fresh(one)) note = null
       shownText.set(`${project.manifest}|${one.description}`, clip(plainText(wanted.text, MAX_SHOWN) + docNote(wanted.docs), MAX_SHOWN))
-      groups.push({ model: one.model, column: one.column, description: one.description, manifest: project.manifest, root: project.root, file: tidy(file.path), candidates })
+      groups.push({ model: one.model, column: one.column, ...(id && { id }), description: one.description, manifest: project.manifest, root: project.root, file: tidy(file.path), candidates })
       if (said.length) lines.push(`◆ docs · ${one.model}.${one.column}: ${said.join('; ')}`)
     }
     return { groups, lines }
@@ -928,7 +938,7 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   for (const group of groups) lines.push(propagationLine(group))
   // A trace that did not answer inside the edit's round (a cold start takes a few seconds) goes on in the background:
   // the offer appears in the band and the pane when it lands.
-  const late = traced.filter(one => one.result === null).map(one => one.one)
+  const late = traced.filter(one => one.result === null && !one.missing).map(one => one.one)
   if (late.length) {
     later($, async () => {
       const answers = await trace(late, (await $.clock.now()) + LATE_MS)
@@ -1516,7 +1526,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   const known = columnOf(node, column)
   const code = node.raw_code ?? node.raw_sql ?? ''
-  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\s*\.\s*)?\*\s*(?:,|\bfrom\b|$)/im.test(code)) {
+  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\s*\.\s*)?\*\s*(?:,|\bfrom\b|$)/im.test(blanked(code))) {
     const names = [...Object.values(node.columns ?? {}).map(one => one.name ?? ''), ...(yamlText ? describedColumns(yamlText).filter(one => sameName(one.model, ownName)).map(one => one.column) : [])].filter(Boolean)
     const near = closest(column, names)
     return `No column ${ownName}.${column}${near ? `; did you mean ${ownName}.${near}?` : ''}`
@@ -1629,7 +1639,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   if (current()) note = null
   shownText.set(`${project.manifest}|${raw}`, clip(plainText(wanted.text, MAX_SHOWN) + docNote(wanted.docs), MAX_SHOWN))
-  const group: DocsGroup = { model: ownName, column: column2, description: raw, manifest: project.manifest, root: project.root, file: tidy(patch ?? project.manifest), candidates: todo }
+  const group: DocsGroup = { model: ownName, ...(node.unique_id && { id: node.unique_id }), column: column2, description: raw, manifest: project.manifest, root: project.root, file: tidy(patch ?? project.manifest), candidates: todo }
   if (!current()) return `${head}\n${stale}`
   await update($, docsAtom, prev => {
     if (!current()) return prev

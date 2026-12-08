@@ -523,3 +523,16 @@ test('the downstream walk visits siblings in the order the graph draws them, not
 test('a collation or time zone operand is no implicit alias of a select item', () => {
   expect([...selectItems('select name collate nocase, ts at time zone tz, nick n from t').keys()]).toEqual(['n'])
 })
+
+test('a qualified column named like an operand keyword keeps its alias', () => {
+  for (const word of ['zone', 'collate', 'to', 'escape']) {
+    expect([...selectItems(`select t.${word} x from t`).keys()]).toEqual(['x'])
+  }
+})
+
+test('a bracket after a keyword is a name in any letter case, and its contents stay hidden', () => {
+  for (const kw of ['select', 'SELECT', 'Select']) {
+    expect([...selectItems(`${kw} [from phantom] x, [a, b(] y FROM t`).keys()]).toEqual(['x', 'y'])
+  }
+  expect([...selectItems('select a from t where [name] like [pattern(] and [x] between [from phantom] and [upper]').keys()]).toEqual(['a'])
+})

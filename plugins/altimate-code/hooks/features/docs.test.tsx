@@ -509,6 +509,7 @@ test('a written description is traced, only Original and Alias columns are offer
   await pane.press({ key: 'docs-apply' })
   await clock.settle()
   expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('Take the description of "stg_orders.customer_id" ("model.shop.stg_orders")')
   expect(submitted[0]).toContain('- "dim_customers.id" ("model.shop.dim_customers"), renamed from it')
   expect(submitted[0]).not.toContain("The customer's key")
   expect(submitted[0]).not.toContain('fct_orders.customer_id')
@@ -1317,6 +1318,7 @@ test('/propagate model.column takes any column\'s description and lists what the
   await clock.settle()
   await pane.unmount()
   expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('Take the description of "stg_orders.customer_id" ("model.shop.stg_orders")')
   expect(submitted[0]).toContain('"fct_orders.customer_id"')
   expect(submitted[0]).not.toContain('dim_customers')
 })
@@ -1406,6 +1408,33 @@ test('/propagate at the end of a chain says where the column comes from, with a 
   expect(out.text).not.toContain('|')
   expect(out.text).toContain('orders.status is the end of its chain: it comes from stg_orders.status (same description). Nothing below it to copy to.')
   expect(out.text).not.toContain('carries')
+})
+
+for (const [label, code] of [['a block comment', "select t.* /* keep */ from {{ ref('stg_orders') }} t"], ['a line comment', "select t.* -- keep\nfrom {{ ref('stg_orders') }} t"]] as const) {
+  test(`/propagate does not call a column missing from a model that selects a star followed by ${label}`, async ($, on) => {
+    await start($, on, { reach: NO_REACH, manifest: { 'model.shop.orders': node('orders', { id: 'Key.' }, { original_file_path: 'models/orders.sql', raw_code: code }) } })
+    const out: any = await propagate($, 'orders.status')
+    expect(out.text).not.toContain('No column')
+  })
+}
+
+test('an edit of a versioned model is traced as the version whose description was written, not the manifest latest', async ($, on) => {
+  const yaml = "models:\n  - name: stg_orders\n    latest_version: 2\n    versions:\n      - v: 1\n        columns:\n          - name: customer_id\n            description: Old.\n      - v: 2\n        columns:\n          - name: customer_id\n            description: New.\n"
+  const at = (version: number) => ({ ...NODE('shop', 'stg_orders', `stg_orders_v${version}`), version, latest_version: 1 })
+  const both = await start($, on, { after: yaml, manifest: { 'model.shop.stg_orders.v1': at(1), 'model.shop.stg_orders.v2': at(2) } })
+  await $.tool.call(EDIT)
+  await both.clock.settle()
+  expect(both.toolArgs.map(text => JSON.parse(text)).filter(args => args.change_type === 'modify').map(args => args.model)).toEqual(['model.shop.stg_orders.v2'])
+})
+
+test('an edit of a version the manifest does not have offers nothing and says to compile', async ($, on) => {
+  const yaml = "models:\n  - name: stg_orders\n    latest_version: 2\n    versions:\n      - v: 1\n        columns:\n          - name: customer_id\n            description: Old.\n      - v: 2\n        columns:\n          - name: customer_id\n            description: New.\n"
+  const { clock, toolArgs } = await start($, on, { after: yaml, manifest: { 'model.shop.stg_orders.v1': { ...NODE('shop', 'stg_orders', 'stg_orders_v1'), version: 1, latest_version: 1 } } })
+  const result: any = await $.tool.call(EDIT)
+  await clock.settle()
+  expect(toolArgs.map(text => JSON.parse(text)).filter(args => args.change_type === 'modify')).toEqual([])
+  expect(result.context.join('\n')).toContain('the manifest has no version 2 of stg_orders')
+  expect(result.context.join('\n')).not.toContain('can take this description')
 })
 
 test('/propagate on a column nothing reads says no column below it uses it', async ($, on) => {

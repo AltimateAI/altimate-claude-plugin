@@ -516,7 +516,7 @@ function columnNames(sql: string): string[] | null {
     if (alias) return alias[1] ?? alias[2] ?? alias[3]!
     // An alias without `as`: a name after an expression or a column, when that is not an operator or a keyword that takes one more word.
     const bare = /^([\s\S]*[)\w"`\]])\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
-    if (bare && !/(?:^|[^\w$])(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval|collate|to|zone|escape)$/i.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
+    if (bare && !/(?:^|[^\w$.])(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval|collate|to|zone|escape)$/i.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
     // Without an alias only a plain column reference names its output; an expression's name is not in the SQL.
     const column = /^(?:(?:"[^"]+"|`[^`]+`|[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*)*(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
     const name = column?.[1] ?? column?.[2] ?? column?.[3] ?? ''

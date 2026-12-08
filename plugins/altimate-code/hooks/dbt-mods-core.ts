@@ -604,8 +604,8 @@ const versionedName = (id: string) => {
 
 /** A run_results message as it is kept: the profile's values out of it, cut to 2000 characters, and no start of a value left at a cut. */
 function cutMessage(raw: string): string {
-  const clean = scrubDbt(raw)
-  return (raw.length >= 2000 ? withoutValueFragment(clean) : clean).slice(0, 2000)
+  // The start of a value is cut off before whole values are replaced: replacing a shorter value inside it would hide it.
+  return scrubDbt(raw.length >= 2000 ? withoutValueFragment(raw) : raw).slice(0, 2000)
 }
 
 /** The failed nodes of a run_results.json: errors, failed tests and failed snapshots, first failed first. */

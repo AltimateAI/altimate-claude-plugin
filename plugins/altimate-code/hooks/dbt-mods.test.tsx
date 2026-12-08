@@ -6235,7 +6235,8 @@ kitTest('the redaction script run without PyYAML still returns the env_var value
   const fs = await import('node:fs').catch(() => null)
   const os = await import('node:os').catch(() => null)
   const path = await import('node:path').catch(() => null)
-  if (!cp || !fs || !os || !path) return
+  if (!cp || !fs || !os || !path) throw new Error('node built-in modules are unavailable')
+  if (cp.spawnSync('python3', ['-c', '']).error) return
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redact-'))
   try {
     const stub = path.join(dir, 'stub')
@@ -6248,7 +6249,7 @@ kitTest('the redaction script run without PyYAML still returns the env_var value
       env: { ...process.env, PYTHONPATH: stub },
       encoding: 'utf8',
     })
-    if (run.error || run.status !== 0) return
+    expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: expect.any(String) })
     const answer = JSON.parse(run.stdout)
     expect(answer.ready).toBe(false)
     expect(answer.redact).toContain(SECRET)

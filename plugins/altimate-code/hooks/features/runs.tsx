@@ -304,7 +304,7 @@ export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLin
       // A message may quote the profile: cleaned before it is cut, so no cut can leave part of a value. With the profile's
       // values not loaded there is nothing to clean it with, so it is not kept.
       // The CLI cuts a message at 2000 characters before it arrives: a value it cut no longer matches whole, so the start of one left at the end goes too.
-      const message = row.message === null || !scrubbed ? null : row.message.length >= 2000 ? withoutValueFragment(scrubDbt(row.message)) : scrubDbt(row.message)
+      const message = row.message === null || !scrubbed ? null : row.message.length >= 2000 ? scrubDbt(withoutValueFragment(row.message)) : scrubDbt(row.message)
       return { ...row, message: message === null ? null : message.length > MAX_MESSAGE ? `${message.slice(0, MAX_MESSAGE)}…` : message }
     }),
   }
@@ -435,9 +435,23 @@ export function nodeLabel(row: RunRow, models: readonly string[], max: number): 
   return middleCut(parts?.test && parts.model ? `${parts.test} · ${parts.model}` : name, max)
 }
 
+/** A command with the value of each environment assignment before dbt masked: a stored line may hold a secret under a name no one can tell. */
+export function maskedEnvironment(line: string): string {
+  let rest = line.trim()
+  let out = ''
+  for (;;) {
+    const lead = rest.match(/^(?:cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*(?:&&|;)\s*|env\s+|export\s+)/)
+    const set = lead ? null : rest.match(/^([A-Za-z_][A-Za-z0-9_]*)=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\;&])*(\s*(?:&&|;)\s*|\s+|$)/)
+    const hit = lead ?? set
+    if (!hit) return out + rest
+    out += set ? `${set[1]}=***${set[2]}` : hit[0]
+    rest = rest.slice(hit[0].length)
+  }
+}
+
 /** What Explain sends: the failed nodes of a run with their messages, cleaned of profile values first. */
 export function explainPrompt(commandLine: string, failedRows: readonly RunRow[]): string {
-  return `The dbt command \`${redactValues(commandLine)}\` had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(withoutValueFragment(scrubDbt(row.message ?? '')), 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.`
+  return `The dbt command \`${redactValues(maskedEnvironment(commandLine))}\` had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(scrubDbt(withoutValueFragment(row.message ?? '')), 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.`
 }
 
 /** The prompt a Re-run fills: the command in a fence. */

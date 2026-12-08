@@ -673,7 +673,7 @@ export function selectItems(sql: string): Map<string, string> {
         .trim()
       const name =
         /\bas\s+["`]?([A-Za-z_]\w*)["`]?$/i.exec(bare)?.[1] ??
-        (/\b(?:collate|zone|to|escape)\s+["`]?\w+["`]?$/i.test(bare) ? undefined : /[\s)]["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]) ??
+        (/\b(?<!\.\s*)(?:collate|zone|to|escape)\s+["`]?\w+["`]?$/i.test(bare) ? undefined : /[\s)]["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]) ??
         /^(?:[A-Za-z_]\w*\.)*["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]
       if (!name) continue
       const key = name.toLowerCase()

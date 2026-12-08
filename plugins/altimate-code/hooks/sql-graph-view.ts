@@ -235,8 +235,11 @@ export function tableLines(rows: readonly FlowRow[], selected: string | null, co
   }
 }
 
-/** A bracket-quoted name as regex source: `[` opens one unless it follows a name, `)`, `]` or a quote (with or without whitespace between), where it is an array subscript and its contents stay SQL. A keyword before the whitespace (`select [a b]`) leaves it a name. A `[` directly after another `[` is part of a nested array literal, not a name. */
-export const BRACKET_NAME = String.raw`(?<![\w)\]"\`\[])(?<![)\]"\`]\s+)(?<!\b(?!(?:select|distinct|all|from|join|as|on|using|by|and|or|not|in|is|then|else|when|case|where|having|union|intersect|except|with|recursive|limit|offset|set|values|returning|over|partition|lateral)\b)\w+\s+)\[(?!\[)(?:[^\]\n]|\]\])*\]`
+/** Keywords after which a `[` opens a bracket name, spelled to match in any case. */
+const BRACKET_KEYWORDS = 'select|distinct|all|from|join|as|on|using|by|and|or|not|in|is|then|else|when|case|where|having|union|intersect|except|with|recursive|limit|offset|set|values|returning|over|partition|lateral|between|like|ilike|rlike|regexp|similar|escape|exists|any|some|top|into|asc|desc|nulls|filter|within|qualify|window|fetch|for'.split('|').map(word => word.replace(/[a-z]/g, c => `[${c}${c.toUpperCase()}]`)).join('|')
+
+/** A bracket-quoted name as regex source: `[` opens one unless it follows a name, `)`, `]` or a quote (with or without whitespace between), where it is an array subscript and its contents stay SQL. A keyword before the whitespace (`select [a b]`, `where x between [a b]`) leaves it a name; the keywords match in any case without the `i` flag, so a consumer's other patterns (a dollar-quote tag) keep their case. A `[` directly after another `[` is part of a nested array literal, not a name. */
+export const BRACKET_NAME = String.raw`(?<![\w)\]"\`\[])(?<![)\]"\`]\s+)(?<!\b(?!(?:${BRACKET_KEYWORDS})\b)\w+\s+)\[(?!\[)(?:[^\]\n]|\]\])*\]`
 
 const BLANK_TOKENS = new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`|${BRACKET_NAME}|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|\$(\w*)\$[\s\S]*?\$\1\$`, 'g')
 
