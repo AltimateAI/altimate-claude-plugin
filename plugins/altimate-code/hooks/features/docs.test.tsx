@@ -5,7 +5,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
-import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, modelPaths, plainText, sentGroups } from './docs'
+import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, modelPaths, plainText, scanColumns, sentGroups } from './docs'
 import { nothingToReport } from '../inert-features'
 import { playsClear } from '../clear-state.testkit'
 import { statusRowShows } from '../status-row.testkit'
@@ -944,6 +944,29 @@ test("a block exclude list ends where the version's next column begins, and take
 test("a version's own description of an excluded column still applies", () => {
   expect(columnDescriptions(INHERITED + '        columns:\n          - include: all\n            exclude: [b]\n          - name: b\n            description: Own.\n').get('orders.b')).toBe('Own.')
 })
+
+test('a schema file is parsed once for every column and version asked of it in one operation', () => {
+  const files = ['a', 'b', 'c'].map(m => `models:\n  - name: ${m}\n    versions:\n      - v: 1\n        columns:\n          - name: x\n            description: One.\n      - v: 2\n        columns:\n          - name: x\n            description: Two.\n`)
+  const cache: Map<string, any> = new Map()
+  let parses = 0
+  const counted = { get: (k: string) => cache.get(k), set: (k: string, v: any) => (parses++, cache.set(k, v)) } as unknown as Map<string, any>
+  for (let column = 0; column < 5; column++) for (const [i, text] of files.entries()) for (const version of [1, 2]) scanColumns(text, { model: 'abc'[i]!, version }, counted)
+  expect(parses).toBe(3)
+  expect(scanColumns(files[0]!, { model: 'a', version: 1 }, counted).described[0]!.description).toBe('One.')
+  expect(scanColumns(files[0]!, { model: 'a', version: 2 }, counted).described[0]!.description).toBe('Two.')
+})
+
+for (const [label, between, expected] of [
+  ['config with a meta description', '        config:\n          meta:\n            description: Meta.\n', ['status']],
+  ['a data_tests entry', '        data_tests:\n          - name: unique_check\n', ['status']],
+  ['a constraints entry', '        constraints:\n          - name: pk\n', ['status']],
+] as const) {
+  test(`a key of the version item other than columns, here ${label}, does not touch the column before it`, () => {
+    const yaml = `models:\n  - name: orders\n    versions:\n      - v: 1\n        columns:\n          - name: status\n            description: Real.\n${between}`
+    expect(columnDescriptions(yaml).get('orders.status')).toBe('Real.')
+    expect(listedColumns(yaml).map(one => one.column)).toEqual(expected)
+  })
+}
 
 const BY_NAME = (first: string, second: string, latest = '') =>
   `models:\n  - name: orders\n${latest}    versions:\n      - v: ${first}\n        columns:\n          - name: status\n            description: ${first}\n      - v: ${second}\n        columns:\n          - name: status\n            description: ${second}\n`

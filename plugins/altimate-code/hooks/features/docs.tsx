@@ -169,8 +169,8 @@ export function columnDescriptions(yaml: string): Map<string, string> {
 }
 
 /** The same descriptions with the model and the column kept apart, as a name may itself hold a dot. */
-function describedColumns(yaml: string, pick?: VersionPick): { model: string; column: string; description: string }[] {
-  return scanColumns(yaml, pick).described
+function describedColumns(yaml: string, pick?: VersionPick, cache?: ParseCache): { model: string; column: string; description: string }[] {
+  return scanColumns(yaml, pick, cache).described
 }
 
 /** The version of a model a caller resolved (from its manifest node): the description read is that version's, not the file's newest. */
@@ -182,7 +182,25 @@ export function listedColumns(yaml: string): { model: string; column: string }[]
   return scanColumns(yaml).listed
 }
 
-function scanColumns(yaml: string, pick?: VersionPick): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[]; chosen: Map<string, string | null> } {
+/** What one reading of a schema file finds, whatever version is asked for later: every column listed and each model's version rules. */
+type ColumnScan = {
+  out: { model: string; column: string; description: string; v: string | null }[]
+  models: { model: string; latest: string | null; versions: Set<string>; rules: { v: string | null; include: 'all' | string[] | null; exclude: string[] }[] }[]
+}
+
+/** The parse of schema file texts kept for one operation, so a file read for many columns is parsed once. */
+export type ParseCache = Map<string, ColumnScan>
+
+export function scanColumns(yaml: string, pick?: VersionPick, cache?: ParseCache): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[]; chosen: Map<string, string | null> } {
+  let read = cache?.get(yaml)
+  if (!read) {
+    read = readColumns(yaml)
+    cache?.set(yaml, read)
+  }
+  return pickColumns(read, pick)
+}
+
+function readColumns(yaml: string): ColumnScan {
   // Every column a model lists, with the version whose list it is in (null for the model's own list) and its description ('' for none).
   const out: { model: string; column: string; description: string; v: string | null }[] = []
   // `rules` holds each version's `columns` include/exclude entry: which of the model's own columns it takes in.
@@ -295,6 +313,12 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
       described = null
       inColumns = true
       columnDash = -1
+    } else if (inVersions && at === versionKey && key[1] !== 'v') {
+      // Any other key of the version item (`config`, `data_tests`, `constraints`, ...) ends the column in hand.
+      inColumns = false
+      columnOpen = false
+      column = null
+      described = null
     } else if (inVersions && at === versionKey && key[1] === 'v') {
       const n = inlineValue(key[2]!)
       if (n) {
@@ -325,7 +349,7 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
             const row = lines[j]!.trim()
             if (row === '' || row.startsWith('#')) continue
             // An item of this list is indented under the key, or at the key's own column (YAML's compact form); a shallower dash is the next column.
-            if (!row.startsWith('-') || lines[j]!.length - lines[j]!.trimStart().length < at) break
+            if (!row.startsWith('-') || indentOf(lines[j]!) < at) break
             names.push(inlineValue(row.replace(/^-\s*/, '').replace(/\s+#.*$/, '')))
             i = j
           }
@@ -336,6 +360,10 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
       }
     }
   }
+  return { out, models }
+}
+
+function pickColumns({ out, models }: ColumnScan, pick?: VersionPick): ReturnType<typeof scanColumns> {
   // A versioned model is described by one version: the one the caller resolved, else the model's declared latest, else its highest.
   // That version's own list of a column replaces the model's (its description may be none); a column it does not list keeps the model's.
   const chosen = new Map<string, string | null>()
@@ -454,8 +482,8 @@ async function loadManifest($: EngineInterface, path: string): Promise<LoadedMan
 }
 
 /** What one walk of the model folders has found, kept across the lookups of one operation: the yml files listed, and each file read once. */
-type SchemaScan = { paths: string[] | null; read: Map<string, { text: string } | null> }
-const newScan = (): SchemaScan => ({ paths: null, read: new Map() })
+type SchemaScan = { paths: string[] | null; read: Map<string, { text: string } | null>; parsed: ParseCache }
+const newScan = (): SchemaScan => ({ paths: null, read: new Map(), parsed: new Map() })
 
 /** The schema file in the model folders that describes the column, for a model whose manifest has no patch_path or an out-of-date one. */
 async function schemaFileWith($: EngineInterface, project: Project, model: string, column: string, scan: SchemaScan = newScan(), version?: string | number | null): Promise<{ path: string; text: string } | null> {
@@ -485,15 +513,15 @@ async function schemaFileWith($: EngineInterface, project: Project, model: strin
     }
     const file = scan.read.get(path)
     if (!file) continue
-    if (describedColumns(file.text, { model, version }).some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: file.text }
-    if (!listed && listsColumn(file.text, model, column)) listed = { path, text: file.text }
+    if (describedColumns(file.text, { model, version }, scan.parsed).some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: file.text }
+    if (!listed && listsColumn(file.text, model, column, scan.parsed)) listed = { path, text: file.text }
   }
   return listed
 }
 
 /** Whether the model's own entry in a schema file lists the column, described or not. */
-function listsColumn(yamlText: string, model: string, column: string): boolean {
-  return listedColumns(yamlText).some(one => sameName(one.model, model) && sameName(one.column, column))
+function listsColumn(yamlText: string, model: string, column: string, cache?: ParseCache): boolean {
+  return scanColumns(yamlText, undefined, cache).listed.some(one => sameName(one.model, model) && sameName(one.column, column))
 }
 
 /** The text of the doc blocks the project's .md files define, by name (read only when the manifest does not have the block). */
@@ -613,7 +641,7 @@ async function sortByDescription($: EngineInterface, project: { root: string; mo
   const scan = newScan()
   const fromFile = async (node: RawNode | undefined, model: string, column: string): Promise<string | null> => {
     const path = patchFileOf(project, node)
-    const find = (text: string) => describedColumns(text, { model, version: node?.version }).find(one => sameName(one.model, model) && sameName(one.column, column))
+    const find = (text: string) => describedColumns(text, { model, version: node?.version }, scan.parsed).find(one => sameName(one.model, model) && sameName(one.column, column))
     let readFine = false
     if (path) {
       if (!files.has(path)) {
@@ -882,7 +910,7 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
         const model = await modelRef($, project, one.model, false, project.manifest, one.version)
         if (!model) return { one, result: null, missing: true, id: undefined }
         const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model, column: one.column, change_type: 'modify' }, { until, cliOnly: true }).catch(() => null)
-        return { one, result, missing: false, id: model }
+        return { one, result, missing: false, id: /^(?:model|seed|snapshot|source)\./.test(model) ? model : undefined }
       }),
     )
   const traced = await trace(changed, (await $.clock.now()) + ROUND_MS)
