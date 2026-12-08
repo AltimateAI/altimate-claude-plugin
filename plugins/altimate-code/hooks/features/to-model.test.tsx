@@ -1129,6 +1129,16 @@ for (const selector of ['tag:converted', 'config.materialized:table']) {
   })
 }
 
+for (const selector of ['external.order_totals', 'fqn:external.order_totals', 'package:external']) {
+  test(`a compile of another package's model (${selector}) does not complete this one, though its output names the same model name`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt compile -s ${selector}` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
+
 test('a SQL-valued config hook is not the model\'s select', async ($, on) => {
   const text = "{{ config(pre_hook=\"select 1 as hook_status from audit_log\") }}\nselect order_id, amount from {{ ref('raw_orders') }}\n"
   const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
