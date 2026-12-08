@@ -109,6 +109,49 @@ const NOT_COLUMNS = new Set(
 )
 
 /**
+ * Where the Jinja block opening at `at` (`{{` or `{%`) ends: past its closer, read through quoted strings and nested blocks,
+ * so a hook such as `post_hook="insert into {{ this }} select ..."` is one block. The text's end when it never closes.
+ */
+export function jinjaEnd(sql: string, at: number): number {
+  let depth = 0
+  let quote: string | null = null
+  for (let j = at; j < sql.length; j++) {
+    const ch = sql[j]!
+    if (quote) {
+      if (ch === '\\') j++
+      else if (ch === quote) quote = null
+      continue
+    }
+    const two = sql.slice(j, j + 2)
+    if (two === '{{' || two === '{%') {
+      depth++
+      j++
+    } else if (two === '}}' || two === '%}') {
+      j++
+      if (--depth === 0) return j + 1
+    } else if (depth > 0 && (ch === "'" || ch === '"')) quote = ch
+  }
+  return sql.length
+}
+
+/** The SQL with each Jinja block and comment replaced by a space: a hook's or a macro's text is not the model's. */
+export function withoutJinja(sql: string): string {
+  let out = ''
+  for (let i = 0; i < sql.length; ) {
+    const two = sql.slice(i, i + 2)
+    if (two === '{#') {
+      const end = sql.indexOf('#}', i + 2)
+      i = end < 0 ? sql.length : end + 2
+      out += ' '
+    } else if (two === '{{' || two === '{%') {
+      i = jinjaEnd(sql, i)
+      out += ' '
+    } else out += sql[i++]
+  }
+  return out
+}
+
+/**
  * When no output column changed: the words on the lines the change added (comments, strings and Jinja left out) that
  * may name the model's columns, the most named first. Nothing here reads SQL structure: the manifest (impact_analysis)
  * says which are the model's columns, and the band says their values *may* change.
@@ -365,8 +408,7 @@ function selectListLength(sql: string, brackets: boolean): number | null {
     }
     if (two === '{{' || two === '{%') {
       if (inList) return null
-      const end = sql.indexOf(two === '{{' ? '}}' : '%}', i + 2)
-      i = end < 0 ? n : end + 2
+      i = jinjaEnd(sql, i)
       continue
     }
     bracketName.lastIndex = i

@@ -1111,11 +1111,11 @@ const OK_LINE = '09:00:00  Running with dbt=1.8.0\n09:00:01  1 of 3 OK created s
 const OTHER_OK = '09:00:00  Running with dbt=1.8.0\n09:00:01  1 of 2 OK created sql view model main.raw_orders ... [OK in 0.1s]\n09:00:02  Done. PASS=2 WARN=0 ERROR=0 SKIP=0 TOTAL=2\n'
 
 for (const selector of ['tag:converted', 'config.materialized:table']) {
-  for (const [label, stdout] of [['its compiled node', COMPILED], ['its own OK line', OK_LINE]] as const) {
-    test(`a compile selected by ${selector} completes the model when the output shows ${label}`, async ($, on) => {
+  for (const [label, stdout, sub] of [['its compiled node', COMPILED, 'compile'], ['its own OK line', OK_LINE, 'build']] as const) {
+    test(`a ${sub} selected by ${selector} completes the model when the output shows ${label}`, async ($, on) => {
       const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout } })
       await written($, clock)
-      await $.tool.call({ tool: 'Bash', command: `dbt compile -s ${selector}` })
+      await $.tool.call({ tool: 'Bash', command: `dbt ${sub} -s ${selector}` })
       await clock.settle()
       expect((await paneText($)).created).toBe(true)
     })
@@ -1138,6 +1138,18 @@ for (const selector of ['external.order_totals', 'fqn:external.order_totals', 'p
     expect((await paneText($)).created).toBe(false)
   })
 }
+
+test('a config hook holding its own {{ }} is one Jinja block, not the model\'s select', async ($, on) => {
+  const text = "{{ config(post_hook=\"insert into {{ target.schema }}.audit select count(*) as n from {{ this }}\") }}\nselect order_id, amount from {{ ref('raw_orders') }}\n"
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^\s+order_id, amount$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\s+n$/ })).toBeUndefined()
+  await ui.unmount()
+})
 
 test('a SQL-valued config hook is not the model\'s select', async ($, on) => {
   const text = "{{ config(pre_hook=\"select 1 as hook_status from audit_log\") }}\nselect order_id, amount from {{ ref('raw_orders') }}\n"

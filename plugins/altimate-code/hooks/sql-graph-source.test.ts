@@ -170,9 +170,11 @@ test('the manifest\'s adapter decides how [ is read: a quoted name on SQL Server
   expect('graph' in sqlserver && sqlserver.brackets).toBe(true)
   expect('graph' in sqlserver && sqlserver.graph.nodes.filter(node => node.type !== 'cte').map(node => node.name)).toEqual(expect.arrayContaining(['actual']))
   expect('graph' in sqlserver && sqlserver.graph.nodes.some(node => node.name === 'phantom')).toBe(false)
-  const duckdb = await run('duckdb')
-  expect('graph' in duckdb && duckdb.brackets).toBe(false)
-  expect('graph' in (await run(null)) && (await run(null) as { brackets: boolean }).brackets).toBe(false)
+  for (const adapter of ['duckdb', null]) {
+    const other = await run(adapter)
+    expect('graph' in other).toBe(true)
+    expect('graph' in other && other.brackets).toBe(false)
+  }
 })
 
 test('a versioned model is found by the path of its own file, though the node is named without the version', async () => {
@@ -300,19 +302,28 @@ test('a table a.b is not the table named "a.b": names are matched part by part',
   expect(nodes.filter(node => node.id.startsWith('rel:'))).toHaveLength(2)
 })
 
-test('a name written quoted in another case is not the manifest table; unquoted, or quoted exactly, it is', async () => {
-  const bound = async (read: string) => {
+test('a name matches the manifest table as the warehouse reads names: quoted names keep their case on Postgres and Snowflake, any case matches elsewhere', async () => {
+  const bound = async (read: string, adapter: string | null, relation = '"db"."main"."orders"') => {
+    const nodes = { 'model.shop.orders': model('orders', { relation_name: relation }), 'model.shop.child': model('child', { depends_on: { nodes: [] } }) }
     const { $ } = project({
       '/p/dbt_project.yml': YML,
-      '/p/target/manifest.json': manifest({ 'model.shop.orders': model('orders'), 'model.shop.child': model('child', { depends_on: { nodes: [] } }) }),
+      '/p/target/manifest.json': { content: JSON.stringify({ ...(adapter ? { metadata: { adapter_type: adapter } } : {}), nodes, sources: {} }), mtimeMs: ++written },
       '/p/target/compiled/shop/models/child.sql': { content: `select * from ${read}`, mtimeMs: 2000 },
       '/p/models/child.sql': { content: 'select 1', mtimeMs: 1000 },
       '/p/models/orders.sql': { content: 'select 1', mtimeMs: 1000 },
     })
     const result = await localGraph($, 'child', '/p/models/child.sql')
+    expect('graph' in result).toBe(true)
     return ('graph' in result ? result.graph.nodes : []).some(node => node.nodeId === 'model.shop.orders')
   }
-  expect(await bound('"db"."main"."ORDERS"')).toBe(false)
-  expect(await bound('db.main.ORDERS')).toBe(true)
-  expect(await bound('"db"."main"."orders"')).toBe(true)
+  // Postgres: a quoted name is exact, an unquoted one is lowered.
+  expect(await bound('"db"."main"."ORDERS"', 'postgres')).toBe(false)
+  expect(await bound('db.main.ORDERS', 'postgres')).toBe(true)
+  expect(await bound('"db"."main"."orders"', 'postgres')).toBe(true)
+  // Snowflake writes unquoted names, which it raises to upper case: the quoted upper-case name is the same table, a quoted lower-case one is not.
+  expect(await bound('"ANALYTICS"."PUBLIC"."ORDERS"', 'snowflake', 'analytics.public.orders')).toBe(true)
+  expect(await bound('analytics.public.Orders', 'snowflake', 'analytics.public.orders')).toBe(true)
+  expect(await bound('"analytics"."public"."orders"', 'snowflake', 'analytics.public.orders')).toBe(false)
+  // Elsewhere, and with no adapter named, any case is the same table.
+  for (const adapter of ['duckdb', 'sqlserver', 'databricks', null]) expect(await bound('"db"."main"."ORDERS"', adapter)).toBe(true)
 })

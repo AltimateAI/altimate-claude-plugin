@@ -803,3 +803,9 @@ test('more than three columns whose values change: the band shows three and coun
   expect(lines).toContain('⚠ Partly traced: 1 model not read')
   expect(lines).not.toContain('✓ Every downstream model was read')
 })
+
+test('a config hook holding its own {{ }} is skipped whole when counting the model\'s columns', () => {
+  const hook = '{{ config(post_hook="insert into {{ target.schema }}.audit select count(*) as n from {{ this }}") }}\n'
+  expect(outputColumnCount(`${hook}select order_id, amount from {{ ref('raw_orders') }}`)).toBe(2)
+  expect(outputColumnCount(`{{ config(pre_hook='select 1 as x') }}\nselect a, b, c from t`)).toBe(3)
+})

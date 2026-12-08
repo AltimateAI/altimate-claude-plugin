@@ -14,14 +14,22 @@ import { bracketNames } from './sql-graph-view'
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 type RawNode = ManifestNode & { version?: string | number | null; latest_version?: string | number | null; alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
-type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byRelation: Map<string, RawNode[]>; brackets: boolean }
+type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byRelation: Map<string, RawNode[]>; brackets: boolean; fold: Fold }
+/** How a warehouse reads a name: Snowflake raises an unquoted name to upper case and Postgres lowers it, and on both a quoted name is
+ *  exactly as written. Every other adapter compares names in any case, quoted or not. */
+type Fold = 'upper' | 'lower' | null
+const foldOf = (adapter: string | undefined): Fold => (/^snowflake$/i.test(adapter ?? '') ? 'upper' : /^postgres$/i.test(adapter ?? '') ? 'lower' : null)
 
 const cache = new Map<string, Loaded>()
 const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path
 // A table's name part by part: a dot inside a quoted part ("a.b") is not a dot between parts (a.b).
 const key = (parts: readonly string[]) => parts.map(part => part.toLowerCase()).join('\u0001')
-export const relationParts = (name: string) =>
-  [...name.matchAll(/"((?:[^"]|"")+)"|`((?:[^`]|``)+)`|\[((?:[^\]]|\]\])+)\]|([^."`[\]\s]+)/g)].flatMap(one => (one[2] !== undefined ? one[2].replace(/``/g, '`').split('.') : [one[1]?.replace(/""/g, '"') ?? one[3]?.replace(/\]\]/g, ']') ?? one[4]!]))
+/** A table's name part by part, each with whether it was quoted. */
+export const quotedRelationParts = (name: string) =>
+  [...name.matchAll(/"((?:[^"]|"")+)"|`((?:[^`]|``)+)`|\[((?:[^\]]|\]\])+)\]|([^."`[\]\s]+)/g)].flatMap(one =>
+    one[2] !== undefined ? one[2].replace(/``/g, '`').split('.').map(part => ({ part, quoted: true })) : [{ part: one[1]?.replace(/""/g, '"') ?? one[3]?.replace(/\]\]/g, ']') ?? one[4]!, quoted: one[4] === undefined }],
+  )
+export const relationParts = (name: string) => quotedRelationParts(name).map(one => one.part)
 const TABLES = new Set(['model', 'seed', 'snapshot', 'source'])
 
 async function load($: EngineInterface, manifest: string): Promise<Loaded | 'large' | null> {
@@ -47,7 +55,7 @@ async function load($: EngineInterface, manifest: string): Promise<Loaded | 'lar
       byRelation.set(name, [...(byRelation.get(name) ?? []), node])
     }
   }
-  const loaded = { manifest, mtimeMs: stat.mtimeMs, nodes, byRelation, brackets: bracketNames(raw.metadata?.adapter_type) }
+  const loaded = { manifest, mtimeMs: stat.mtimeMs, nodes, byRelation, brackets: bracketNames(raw.metadata?.adapter_type), fold: foldOf(raw.metadata?.adapter_type) }
   cache.set(manifest, loaded)
   return loaded
 }
@@ -191,10 +199,11 @@ function catalogOf($: EngineInterface, loaded: Loaded, root: string, own: string
       const hits = loaded.byRelation.get(key(parts)) ?? []
       if (hits.length !== 1) return null
       const hit = hits[0]!
-      if (!quoted?.some(Boolean)) return hit
-      // A quoted part is its exact spelling: matching only in another case is a different table, left to read as external.
-      const written = relationParts(hit.relation_name ?? '').slice(-parts.length)
-      return parts.every((part, at) => !quoted[at] || part === written[at]) ? hit : null
+      if (!loaded.fold) return hit
+      // Where case can tell two tables apart, each side is read as the warehouse reads it: a name matching only in another case is another table, left external.
+      const read = (part: string, isQuoted: boolean | undefined) => (isQuoted ? part : loaded.fold === 'upper' ? part.toUpperCase() : part.toLowerCase())
+      const written = quotedRelationParts(hit.relation_name ?? '').slice(-parts.length)
+      return parts.every((part, at) => read(part, quoted?.[at]) === read(written[at]!.part, written[at]!.quoted)) ? hit : null
     },
     compiled: node => compiledOf($, loaded, root, own, node as RawNode, inputs),
   }

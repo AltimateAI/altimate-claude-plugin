@@ -17,7 +17,7 @@ import { openTracked } from '../usage'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { ToModelState } from '../../types'
 import { projectLayout } from '../lineage-graph'
-import { outputColumnCount } from '../impact-report'
+import { outputColumnCount, withoutJinja } from '../impact-report'
 import type { BandUi, FeatureContext } from './index'
 
 const COMMAND = 'to-model'
@@ -489,7 +489,7 @@ function stripComments(sql: string): string {
 /** The output column names of a model's one select; null when they cannot be told (a CTE, a star, a set operation). */
 function columnNames(sql: string, brackets = false): string[] | null {
   // Jinja is not SQL: a hook's or a macro's select is not the model's.
-  const text = stripComments(sql).replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g, ' ')
+  const text = withoutJinja(stripComments(sql))
   // One plain select: a CTE, a subquery, a set operation or a star leaves the names unknown.
   const bare = text.replace(/'[^']*'/g, "''")
   if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(bare) || /(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\s*\*/i.test(bare)) return null
