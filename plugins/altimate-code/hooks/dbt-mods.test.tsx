@@ -565,6 +565,10 @@ kitTest('/dbt-show takes a selector with commas (dbt\'s intersection) as a model
   expect(showArgument('orders,customers')).toBe('model')
   expect(showArgument('tag:daily,+orders')).toBe('model')
   expect(showArgument('customers opens a 50-row table pane')).toBe('neither')
+  // A word that starts with a dash would reach dbt as a flag.
+  expect(showArgument('--target')).toBe('neither')
+  expect(showArgument('-s')).toBe('neither')
+  expect(showArgument('--vars')).toBe('neither')
 })
 
 kitTest('a failed dbt command is read from run_results.json by node name, and from its text when there is none', () => {
@@ -6057,6 +6061,66 @@ test('Re-run of Claude\'s dbt show after /target changed is its own history entr
   expect(history.map(one => one.bookmarked).sort()).toEqual([false, true])
   expect(new Set(history.map(one => one.id)).size).toBe(2)
   await ui.unmount()
+})
+
+test('Re-run of a result that ran under /target, after /target reset, keeps that result and its bookmark and lands on Claude\'s own entry', async ($, on) => {
+  const { runs, clock, setBash, store } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select orders` })
+  await clock.settle()
+  await $.command.run({ command: 'target', args: 'prod' })
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  await ui.press({ key: 'results-bookmark' })
+  await clock.settle()
+  await $.command.run({ command: 'target', args: 'reset' })
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  expect(showRuns(runs).at(-1)).not.toContain('prod')
+  const history = store.get('dbt-results-history') as any[]
+  expect(history.length).toBe(2)
+  expect(new Set(history.map(one => one.id)).size).toBe(2)
+  expect(history.filter(one => one.bookmarked).length).toBe(1)
+  expect(history.find(one => one.bookmarked).flags).toContain('prod')
+  await ui.unmount()
+})
+
+test('Re-run of Claude\'s dbt show with a global flag before show gives each target its own history entry', async ($, on) => {
+  const { clock, setBash, store } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod', 'qa'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} --debug show --select orders` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  for (const target of ['prod', 'qa']) {
+    await $.command.run({ command: 'target', args: target })
+    await ui.press({ key: 'results-rerun' })
+    await clock.settle()
+  }
+  const history = store.get('dbt-results-history') as any[]
+  expect(new Set(history.map(one => one.id)).size).toBe(3)
+  expect(history.length).toBe(3)
+  await ui.unmount()
+})
+
+for (const command of ['dbt compile -s orders', 'dbt clone --state prod-state']) {
+  test(`the profile values are loaded for \`${command}\`, which /runs records, before its output is read`, async ($, on) => {
+    const { clock, setBash, redactSent } = await start($, on, { redact: ['hunter2-secret'], runResultsAt: 1, now: 900_000 })
+    setBash({ stdout: 'Database Error\n  password hunter2-secret rejected', isError: true })
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    expect(redactSent.length).toBeGreaterThan(0)
+  })
+}
+
+kitTest('the profile values are loaded for Claude\'s dbt commands with the dbt helpers turned off, as /runs still records them', { options: { dbt_mods: false } }, async ($: any, on: any) => {
+  const { clock, setBash, redactSent } = await start($, on, { redact: ['hunter2-secret'], runResultsAt: 1, now: 900_000 })
+  setBash({ stdout: 'Database Error\n  password hunter2-secret rejected', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(redactSent.length).toBeGreaterThan(0)
 })
 
 test('desktop: a manifest that could not be fully checked is Unchecked, not Stale', async ($, on) => {

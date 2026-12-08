@@ -45,13 +45,13 @@ import {
   projectLayout,
   reachFromMetadata,
   type Segment,
+  sourceName,
   subgraph,
   svgColumns,
   toSvg,
   touchedColumns,
   upstreamArt,
   warehouseEdges,
-  sourceName,
 } from './lineage-graph'
 import { answerOf, carriersOf, type ColumnAnswer, mayCarryGroups, reachOf, unknownReach } from './impact-report'
 import { taskBeforeTool, taskTurnComplete, taskTurnStart } from './task-impact'
@@ -538,6 +538,35 @@ type FollowInput = {
   walk?: boolean
   /** The manifest a tool call named (Claude's own dbt_lineage call): its project is the one to follow. */
   manifest?: string
+}
+
+/**
+ * The person's own ask for a model. When it fails by itself (not overtaken by a newer follow, nor ended with its
+ * conversation), it is kept for Try again and r to repeat, however late the failure comes.
+ */
+function askFollow($: EngineInterface, model: string): Promise<boolean> {
+  const session = followSession
+  // The next follow to start is this one: a later start overtakes it.
+  const mine = startedSeq + 1
+  const landed = follow($, { model, dottedColumn: true, open: true })
+  void landed.then(
+    ok => {
+      if (!ok && startedSeq === mine && session === followSession) failedAsk = model
+    },
+    () => undefined,
+  )
+  return landed
+}
+
+/** Try again and r: the ask that failed, else a fresh read of the model shown. */
+async function retryPane($: EngineInterface, shown: string): Promise<void> {
+  const asked = failedAsk
+  if (!asked) {
+    await follow($, { model: shown, refresh: true, walk: true })
+    return
+  }
+  failedAsk = null
+  await askFollow($, asked)
 }
 
 /** A follow; one Claude or the person started counts for the turn it started in, once it lands. */
@@ -1330,7 +1359,8 @@ type Ui = { Box: any; Button: any; Text: any }
 export function desktopNote(text: string): { text: string; run: 'compile' | 'parse' | null; retry: boolean } {
   const then = /^(.*?): run `dbt (compile|parse)`, then press r$/.exec(text)
   if (then) return { text: `${then[1]}.`, run: then[2] as 'compile' | 'parse', retry: false }
-  if (/, the first \d+ files only\. Run `dbt parse` for columns and dashboards\.$/.test(text)) return { text: `No target/manifest.json: lineage from the first ${/the first (\d+) files only/.exec(text)![1]} SQL files only, so some models may be missing.`, run: 'parse', retry: false }
+  const partial = /, the first (\d+) files only\. Run `dbt parse` for columns and dashboards\.$/.exec(text)
+  if (partial) return { text: `No target/manifest.json: lineage from the first ${partial[1]} SQL files only, so some models may be missing.`, run: 'parse', retry: false }
   if (/ Run `dbt parse` for columns and dashboards\.$/.test(text)) return { text: 'No target/manifest.json: lineage from the SQL files only.', run: 'parse', retry: false }
   if (/ Press r to retry\.$/.test(text)) return { text: `${text.replace(/ Press r to retry\.$/, '').replace(/: is dbt still writing it\?$/, '')}.`, run: null, retry: true }
   const failed = /^(dbt_lineage|impact_analysis) failed: (.*)$/.exec(text)
@@ -1481,8 +1511,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         // altimate-code) goes on, and the pane shows its answer. A message left from before is not this one's.
         await update($, messageAtom, () => null)
         failedAsk = null
-        const landed = await within($, COMMAND_WAIT_MS, follow($, { model, dottedColumn: true, open: true }))
-        if (landed === false) failedAsk = model
+        const landed = await within($, COMMAND_WAIT_MS, askFollow($, model))
         // It did not land: the pane's message says why (no such model), else a newer lookup took the pane.
         if (landed === false) return { text: (await read($, messageAtom)) ?? `Altimate lineage did not open ${model}: a newer lookup took the pane.` }
         return { text: landed === null ? `Altimate lineage is looking up ${model}; the pane is ${where}.` : `Altimate lineage for ${model} is open ${where}.` }
@@ -1940,13 +1969,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         if (session !== followSession || now?.model !== focus.model || now.manifest !== focus.manifest) return
         await follow($, { model: focus.model, refresh: true, walk: true })
       })
-    const reload = () =>
-      later($, async () => {
-        const asked = failedAsk
-        if (!asked) return void (await follow($, { model: focus.model, refresh: true, walk: true }))
-        failedAsk = null
-        if (!(await follow($, { model: asked, dottedColumn: true, open: true }))) failedAsk = asked
-      })
+    const reload = () => later($, () => retryPane($, focus.model))
     const dbtBusy = await dbtBusyNow($)
     // The desktop's note: a short line, and the command it asks for as a button.
     const noteLine = (text: string, key: string, mark = '', built?: ReturnType<typeof desktopNote>) => {
@@ -2482,9 +2505,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             plain
             hotkey="r"
             label="refresh"
-            onPress={() =>
-              later($, async () => void (await follow($, { model: focus.model, refresh: true, walk: true })))
-            }
+            onPress={() => later($, () => retryPane($, focus.model))}
           />
           <Button
             key="lineage-ask"

@@ -306,7 +306,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const { Box, Button, Text, Code } = ui
   const graph = shown.graph!
   const flow = foldGraph(graph, orderNodes)
-  const rows = flowRows(graph, flow, plain)
+  const rows = flowRows(flow, plain)
   const chosen = flow.nodes.find(node => node.id === shown.selected) ?? flow.nodes.find(node => node.type.toLowerCase() === 'cte') ?? flow.nodes[0]
   const table = tableLines(rows, chosen?.id ?? null, columns)
   const nameOf = new Map(flow.nodes.map(node => [node.id, plain(node.name)]))

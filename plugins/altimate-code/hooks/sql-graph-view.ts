@@ -27,7 +27,7 @@ export const sourceText = (sql: string) => cutNote(sql, plainLines(sql))
 type Node = SqlGraphView['nodes'][number]
 
 const KNOWN = ['cte', 'model', 'source', 'seed', 'snapshot']
-export const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer)\s+)*(?:join|group\s+by|order\s+by|where|having|qualify|union|limit|window)\b/i
+export const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer|natural|semi|anti|asof)\s+)*(?:join|group\s+by|order\s+by|where|having|qualify|union|limit|window)\b/i
 
 /** Control characters out, as one line. */
 const flat = (text: string) => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()
@@ -185,7 +185,7 @@ export const clip = (text: string, max: number) => (text.length > max ? `${text.
 export type FlowRow = { id: string; lane: string; name: string; kind: string; columns: string; reads: string }
 
 /** The nodes as table rows: name, kind, column count, and what each reads with its folded joins and group-bys. */
-export function flowRows(graph: SqlGraphView, flow: Flow, plain: (text: string) => string): FlowRow[] {
+export function flowRows(flow: Flow, plain: (text: string) => string): FlowRow[] {
   const lanes = laneRows(flow.nodes, flow.edges)
   const nameOf = new Map(flow.nodes.map(node => [node.id, plain(node.name)]))
   const feeds = new Set(flow.edges.map(([from]) => from))
@@ -252,14 +252,18 @@ export type Span = { start: number; end: number; text: string }
 /** A CTE's own lines in the model file: its first and last line numbers and the text as written, outdented. */
 export function cteSpan(source: string, name: string, line?: number): Span | null {
   const bare = blanked(source)
-  const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(["\`]?)(${escape(name.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')))})\\2\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
+  // The name as the SQL may write it: bare, or in double quotes, backticks or brackets, each with its own escape for the quote.
+  const norm = name.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001'))
+  const written = `"(${escape(norm.replace(/"/g, '""'))})"|\`(${escape(norm.replace(/`/g, '``'))})\`|\\[(${escape(norm.replace(/\]/g, ']]'))})\\]|(${escape(norm)})`
+  const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(?:${written})\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
   // A name defined more than once (nested, or in both branches of a jinja if) cannot be told apart without its line:
   // the lines are then not shown, and the caller shows the whole SQL unhighlighted.
   const lineAt = (at: number) => bare.slice(0, at).split('\n').length
   const found: RegExpExecArray[] = []
   for (let m = pattern.exec(bare); m; m = pattern.exec(bare)) {
     // A quoted name is case-sensitive; a bare one is not.
-    if (m[2] && m[3] !== name.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001'))) continue
+    const exact = m[2] !== undefined ? norm.replace(/"/g, '""') : m[3] !== undefined ? norm.replace(/`/g, '``') : m[4] !== undefined ? norm.replace(/\]/g, ']]') : null
+    if (exact !== null && (m[2] ?? m[3] ?? m[4]) !== exact) continue
     found.push(m)
   }
   const head = line !== undefined ? found.find(m => lineAt(m.index + m[1]!.length) === line) ?? (found.length === 1 ? found[0] : undefined) : found.length === 1 ? found[0] : undefined
@@ -469,7 +473,7 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
           }
         }
         const tokenWidth = widthOf(rest.slice(lead, token)) - (rest[token - 1] === ' ' ? 1 : 0)
-        if (!quote && lead > 0 && token - lead <= width && tokenWidth <= width && lead + tokenWidth > width) {
+        if (!quote && lead > 0 && tokenWidth <= width && lead + tokenWidth > width) {
           rest = rest.slice(lead + tokenWidth - width)
           offset += lead + tokenWidth - width
           continue

@@ -6,6 +6,7 @@ import type { EngineInterface } from 'claude-code'
 import type { DbtFailure, DoctorCheck, ModelContext, QueryResult } from '../types'
 import { isDbtSubcommand, parseDbtCommand, type DbtInvocation } from './dbt-command'
 import { withoutComment } from './lineage-graph'
+import { normalize } from './package-runner'
 
 const ANSI = /\u001b\[[0-9;]*m/g
 
@@ -515,6 +516,12 @@ export function targetPath(yml: string): string {
   const line = yml.replace(/\r\n?/g, '\n').split('\n').map(one => withoutComment(one).trimEnd()).find(one => one.startsWith('target-path:'))
   const value = line?.slice('target-path:'.length).trim().replace(/^['"]|['"]$/g, '')
   return value && !value.includes('{{') ? value : 'target'
+}
+
+/** The artifact folder of the project at `root` as a path: absolute as written, else under the project, with `.` and `..` resolved. */
+export function targetFolder(root: string, yml: string): string {
+  const path = targetPath(yml)
+  return normalize(path.startsWith('/') ? path : `${root}/${path}`)
 }
 
 /**

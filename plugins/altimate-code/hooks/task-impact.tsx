@@ -193,7 +193,8 @@ async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[
       if (atStart === undefined && state.git.dirty.size >= MAX_DIRTY) continue
       const shown = atStart !== undefined ? atStart : await git($, ['-C', state.git.top, 'show', `HEAD:${relative(state.git.top, abs)}`])
       // No text in HEAD is a new file only when HEAD answers that the path is not there; a failed lookup says nothing.
-      if (shown === null && atStart === undefined && (await git($, ['-C', state.git.top, 'ls-tree', 'HEAD', '--', relative(state.git.top, abs)]))?.trim() !== '') continue
+      // A repository with no commit yet has no HEAD to look in: every file there is new.
+      if (shown === null && atStart === undefined && (await git($, ['-C', state.git.top, 'rev-parse', '--verify', 'HEAD'])) !== null && (await git($, ['-C', state.git.top, 'ls-tree', 'HEAD', '--', relative(state.git.top, abs)]))?.trim() !== '') continue
       const original = shown ?? ''
       // Not in HEAD and not dirty at the start: the file is new. One that was there empty is not.
       files.set(abs, { root, original, absent: atStart === null || (atStart === undefined && shown === null) })

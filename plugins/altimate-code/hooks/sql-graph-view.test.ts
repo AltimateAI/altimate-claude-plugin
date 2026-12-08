@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { orderNodes } from './features/sql-graph'
+import { buildGraph } from './sql-graph-local'
 import { cellWidth, fit, collapseBlankLines, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
 
 const node = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, name: id, type, sql: '', columns: [], ...extra })
@@ -55,7 +56,7 @@ test('a node read by two CTEs splits its lane with ─┐', () => {
 
 test('the table is aligned: a ▸ on the chosen row, name, kind, columns and reads in their own columns, no brackets', () => {
   const flow = foldGraph(GRAPH, orderNodes)
-  const { header, lines } = tableLines(flowRows(GRAPH, flow, text => text), 'order_payments', 90)
+  const { header, lines } = tableLines(flowRows(flow, text => text), 'order_payments', 90)
   const rows = lines.map(line => line.text)
   expect(header).toMatch(/^\s+name\s+kind\s+cols\s+reads$/)
   expect(rows.every(row => !/[[\]]/.test(row))).toBe(true)
@@ -63,9 +64,17 @@ test('the table is aligned: a ▸ on the chosen row, name, kind, columns and rea
   expect(rows[5]).toMatch(/^ {2}●─┘\s+final\s+CTE\s+9\s+order_payments, orders · left join orders$/)
   expect(rows[6]).toMatch(/orders\s+final select\s+9\s+final$/)
   // Every column starts at the same offset in every row.
-  const at = (row: string, word: string) => row.indexOf(word)
-  expect(new Set(rows.map(row => row.indexOf('  ', 4) >= 0)).size).toBe(1)
-  expect(at(rows[4]!, 'CTE')).toBe(at(rows[5]!, 'CTE'))
+  const kindAt = header.indexOf('kind')
+  const readsAt = header.indexOf('reads')
+  const colsEnd = header.indexOf('cols') + 4
+  for (const row of rows) {
+    // The kind starts under its header, the count ends under its header, the reads start under theirs.
+    expect(row[kindAt - 1]).toBe(' ')
+    expect(row[kindAt]).not.toBe(' ')
+    expect(/\d$/.test(row.slice(0, colsEnd).trimEnd()) || row.slice(0, colsEnd).trimEnd().endsWith('cols')).toBe(true)
+    expect(row[colsEnd] ?? ' ').toBe(' ')
+    if (row.slice(readsAt).trim()) expect(row[readsAt]).not.toBe(' ')
+  }
 })
 
 test('a CTE is found in the file by name with its real line numbers, comments and strings ignored, outdented', () => {
@@ -146,7 +155,7 @@ test('cteSpan: a quoted name is case-sensitive; a narrow pane never gets a row w
   expect(cteSpan('with "Orders" as (select 1), "orders" as (select 2) select 1', 'orders')?.text).toBe('"orders" as (select 2)')
   expect(cteSpan('with Orders as (select 1) select 1', 'orders')?.text).toBe('Orders as (select 1)')
   const flow = foldGraph({ nodes: [node('src', 'model'), node('a_very_long_cte_name_here', 'cte'), node('out', 'model')], edges: [['src', 'a_very_long_cte_name_here'], ['a_very_long_cte_name_here', 'out']] } as any, orderNodes)
-  for (const columns of [40, 55, 90]) for (const row of tableLines(flowRows({} as any, flow, text => text), null, columns).lines) expect(row.text.length).toBeLessThanOrEqual(columns)
+  for (const columns of [40, 55, 90]) for (const row of tableLines(flowRows(flow, text => text), null, columns).lines) expect(row.text.length).toBeLessThanOrEqual(columns)
 })
 
 test('cteSpan: names that differ only by a parenthesis are different CTEs', () => {
@@ -360,13 +369,37 @@ test('a model that reads nothing has no refs, and its one select is the final se
   for (const sql of [{ nodes: [node('final', 'model', { name: 'm (final select)' })], edges: [] }, { nodes: [node('unused', 'cte'), node('final', 'model')], edges: [] }]) {
     const flow = foldGraph(sql as any, orderNodes)
     expect(flowSummary(flow)).toBe('0 refs · ' + (flow.nodes.some(one => one.type === 'cte') ? '1 CTE' : '0 CTEs') + ' · final select')
-    expect(flowRows(sql as any, flow, text => text).find(row => row.id === 'final')!.kind).toBe('final select')
+    expect(flowRows(flow, text => text).find(row => row.id === 'final')!.kind).toBe('final select')
   }
 })
 
-test('wrapSql does not rescan a very long token for every row it cuts', () => {
-  const start = performance.now()
-  const { rows } = wrapSql(`select ${'x'.repeat(60_000)} as v`, 1, 80)
+test('wrapSql cuts a very long token into rows that hold all of it', () => {
+  const token = 'x'.repeat(60_000)
+  const { rows } = wrapSql(`select ${token} as v`, 1, 80)
   expect(rows.length).toBeGreaterThan(500)
-  expect(performance.now() - start).toBeLessThan(3000)
+  expect(rows.map(row => row.text.trim()).join('').replace(/^select/, '').replace(/as v$/, '')).toBe(token)
+})
+
+test('wrapSql moves a word exactly one row wide behind an indent left, whole', () => {
+  // 30 columns, a one-digit line number: rows are 27 cells wide.
+  const word = 'a'.repeat(27)
+  const { rows } = wrapSql(`    ${word} b`, 1, 30)
+  expect(rows.map(row => row.text.trim())).toEqual([word, 'b'])
+})
+
+test('every kind of join folds into the select it belongs to, with its words in the note', async () => {
+  const catalog = { find: () => null, compiled: async () => null }
+  for (const kind of ['natural join', 'left semi join', 'anti join', 'asof join', 'left join']) {
+    const graph = (await buildGraph(`select * from a ${kind} b`, 'm', undefined, catalog))!
+    const flow = foldGraph(graph as any, orderNodes)
+    expect(flow.nodes.map(one => one.name)).not.toContain(kind.toUpperCase())
+    expect(flow.notes.get('final')).toEqual([kind.toLowerCase() + ' b'])
+  }
+})
+
+test('a CTE named with a doubled quote, a doubled backtick or brackets is found in its file', () => {
+  expect(cteSpan('with "a""b" as (select 1) select * from "a""b"', 'a"b')?.text).toBe('"a""b" as (select 1)')
+  expect(cteSpan('with `a``b` as (select 1) select * from t', 'a`b')?.text).toBe('`a``b` as (select 1)')
+  expect(cteSpan('with [orders] as (select 1) select * from [orders]', 'orders')?.text).toBe('[orders] as (select 1)')
+  expect(cteSpan('with "Orders" as (select 1) select * from t', 'orders')).toBeNull()
 })

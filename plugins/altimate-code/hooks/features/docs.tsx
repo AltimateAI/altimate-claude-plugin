@@ -11,7 +11,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import type { DocsCandidate, DocsCoverageView, DocsGroup, DocsState, SqlGraphView } from '../../types'
 import { creditsRefusal, later, runTool, within } from '../altimate-cli'
-import { appOnly, targetPath } from '../dbt-mods-core'
+import { appOnly, targetFolder } from '../dbt-mods-core'
 import { projectRoot } from '../bash-edits'
 import { analyse } from '../sql-graph-local'
 import { localGraph } from '../sql-graph-source'
@@ -354,24 +354,36 @@ async function loadManifest($: EngineInterface, path: string): Promise<LoadedMan
   }
 }
 
+/** What one walk of the model folders has found, kept across the lookups of one operation: the yml files listed, and each file read once. */
+type SchemaScan = { paths: string[] | null; read: Map<string, { text: string; columns: ReturnType<typeof describedColumns> } | null> }
+const newScan = (): SchemaScan => ({ paths: null, read: new Map() })
+
 /** The schema file in the model folders that describes the column, for a model whose manifest has no patch_path or an out-of-date one. */
-async function schemaFileWith($: EngineInterface, project: Project, model: string, column: string): Promise<{ path: string; text: string } | null> {
-  const queue = project.models.map(folder => `${project.root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
-  // Only folders and yml files count against the budget: a folder of many SQL files does not hide the schema file beside it.
-  let budget = 400
-  while (queue.length > 0 && budget > 0) {
-    const dir = queue.shift()!
-    for (const entry of await $.fs.list(dir).catch(() => [])) {
-      if (entry.kind !== 'dir' && !/\.ya?ml$/i.test(entry.name)) continue
-      if (--budget < 0) break
-      const path = `${dir}/${entry.name}`
-      if (entry.kind === 'dir') {
-        if (!/^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(entry.name)) queue.push(path)
-      } else if (/\.ya?ml$/i.test(entry.name)) {
-        const text = await $.fs.read(path).catch(() => null)
-        if (text && describedColumns(String(text)).some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: String(text) }
+async function schemaFileWith($: EngineInterface, project: Project, model: string, column: string, scan: SchemaScan = newScan()): Promise<{ path: string; text: string } | null> {
+  if (!scan.paths) {
+    scan.paths = []
+    const queue = project.models.map(folder => `${project.root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
+    // Only folders and yml files count against the budget: a folder of many SQL files does not hide the schema file beside it.
+    let budget = 400
+    while (queue.length > 0 && budget > 0) {
+      const dir = queue.shift()!
+      for (const entry of await $.fs.list(dir).catch(() => [])) {
+        if (entry.kind !== 'dir' && !/\.ya?ml$/i.test(entry.name)) continue
+        if (--budget < 0) break
+        const path = `${dir}/${entry.name}`
+        if (entry.kind === 'dir') {
+          if (!/^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(entry.name)) queue.push(path)
+        } else scan.paths.push(path)
       }
     }
+  }
+  for (const path of scan.paths) {
+    if (!scan.read.has(path)) {
+      const text = await $.fs.read(path).catch(() => null)
+      scan.read.set(path, text ? { text: String(text), columns: describedColumns(String(text)) } : null)
+    }
+    const file = scan.read.get(path)
+    if (file?.columns.some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: file.text }
   }
   return null
 }
@@ -490,11 +502,14 @@ async function sortByDescription($: EngineInterface, project: { root: string; mo
   const out: Sorted = { todo: [], same: [], different: [] }
   // The schema file as it is now beats the manifest, which is as old as the last dbt compile.
   const files = new Map<string, ReturnType<typeof describedColumns> | null>()
+  const scan = newScan()
   const fromFile = async (node: RawNode | undefined, model: string, column: string): Promise<string | null> => {
     let path = patchFileOf(project, node)
-    // A schema file written since the last compile is not named by the manifest: found in the model folders.
+    // A schema file written since the last compile is not named by the manifest: found in the model folders. A model of
+    // another package is not looked for there: a model of the same name in this project is another model.
     if (!path) {
-      const found = await schemaFileWith($, project, model, column)
+      if (!inProject(project, node)) return null
+      const found = await schemaFileWith($, project, model, column, scan)
       if (!found) return null
       path = found.path
       files.set(path, describedColumns(found.text))
@@ -595,7 +610,7 @@ export function applyPrompt(groups: DocsGroup[], skipped: string[]): string | nu
     const picked = group.candidates.filter(one => !skipped.includes(candidateKey(group, one)))
     blocks.push(
       [
-        `Take the description of ${name(group.model, group.column)}${group.id ? ` (${JSON.stringify(group.id)})` : ''} as it is written in ${JSON.stringify(group.file)} (dbt project at ${JSON.stringify(group.manifest.replace(/\/[^/]+\/manifest\.json$/, ''))}), and put it on:`,
+        `Take the description of ${name(group.model, group.column)}${group.id ? ` (${JSON.stringify(group.id)})` : ''} as it is written in ${JSON.stringify(group.file)} (dbt project at ${JSON.stringify(group.root ?? group.manifest.replace(/\/[^/]+\/manifest\.json$/, ''))}), and put it on:`,
         ...picked.map(one => `- ${name(one.model, one.column)}${one.id ? ` (${JSON.stringify(one.id)})` : ''}, ${chosen.has(candidateKey(group, one)) ? 'the person chose this copy: put the description on it even if it has another now' : one.lens === 'Alias' ? 'renamed from it' : one.lens === UNSURE ? 'ticked by the person, though the lineage could not confirm it: read its SQL first and copy only if the column carries the value unchanged' : 'carried as is'}`),
       ].join('\n'),
     )
@@ -647,10 +662,7 @@ async function modelRef($: EngineInterface, project: Project, model: string, byF
 }
 
 /** Where a project's manifest is: under its `target-path`, `target` when the project gives none. */
-const manifestIn = (root: string, yml: string) => {
-  const target = targetPath(yml)
-  return `${target.startsWith('/') ? target.replace(/\/+$/, '') : `${root}/${target.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`}/manifest.json`
-}
+const manifestIn = (root: string, yml: string) => `${targetFolder(root, yml)}/manifest.json`
 
 /** The dbt project the file is a model file of: its closest dbt_project.yml above it, and the file under one of that project's model folders. */
 async function projectOf($: EngineInterface, file: string): Promise<Project | null> {
@@ -742,7 +754,9 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   await showStatus($)
   if (!changed.length) return []
   if (!(await $.fs.exists(project.manifest).catch(() => false))) {
-    return ['◆ docs · no target/manifest.json: run `dbt compile` so the downstream columns of a description can be found']
+    // Named where the project keeps it (its target-path), relative to the project when it is inside it.
+    const shown = project.manifest.startsWith(`${project.root}/`) ? project.manifest.slice(project.root.length + 1) : project.manifest
+    return [`◆ docs · no ${shown}: run \`dbt compile\` so the downstream columns of a description can be found`]
   }
 
   const trace = (list: typeof changed, until: number) =>
@@ -796,7 +810,7 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       }
       if (fresh(one)) note = null
       shownText.set(`${project.manifest}|${one.description}`, clip(plainText(wanted.text, MAX_SHOWN) + docNote(wanted.docs), MAX_SHOWN))
-      groups.push({ model: one.model, column: one.column, description: one.description, manifest: project.manifest, file: tidy(file.path), candidates })
+      groups.push({ model: one.model, column: one.column, description: one.description, manifest: project.manifest, root: project.root, file: tidy(file.path), candidates })
       if (said.length) lines.push(`◆ docs · ${one.model}.${one.column}: ${said.join('; ')}`)
     }
     return { groups, lines }
@@ -1391,7 +1405,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       shownText.set(`${project.manifest}|${source.raw}`, clip(plainText(said.text, MAX_SHOWN) + docNote(said.docs), MAX_SHOWN))
       const one: DocsCandidate = { model: target.model, ...(target.id && { id: target.id }), column: target.column, lens: UNSURE }
       // Copies from one column to several are one offer: a group is told by its source.
-      const group: DocsGroup = made.find(g => g.model === source.model && g.column === source.column && (g.id ?? '') === (source.id ?? '')) ?? { model: source.model, column: source.column, ...(source.id && { id: source.id }), description: source.raw, manifest: project.manifest, file: source.file, candidates: [] as DocsCandidate[] }
+      const group: DocsGroup = made.find(g => g.model === source.model && g.column === source.column && (g.id ?? '') === (source.id ?? '')) ?? { model: source.model, column: source.column, ...(source.id && { id: source.id }), description: source.raw, manifest: project.manifest, root: project.root, file: source.file, candidates: [] as DocsCandidate[] }
       if (!made.includes(group)) made.push(group)
       group.candidates.push(one)
       labels.set(candidateKey(group, one), `Copy ${source.model}.${source.column}'s description to ${target.model}.${target.column}`)
@@ -1477,8 +1491,12 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   // The description may have been changed or removed in its file while the trace ran.
   if (yamlText != null && patch) {
     const now = await $.fs.read(patch).catch(() => null)
-    if (now != null && describedColumns(String(now)).find(one => sameName(one.model, ownName) && sameName(one.column, column2))?.description !== raw) {
-      return `${head}\n${label} was changed while it was traced: run /propagate again.`
+    // A file that is gone or cannot be read is a changed source too: what was traced is no longer there to copy.
+    if (now == null || describedColumns(String(now)).find(one => sameName(one.model, ownName) && sameName(one.column, column2))?.description !== raw) {
+      const changed = `${label} was changed while it was traced: run /propagate again.`
+      if (current()) note = changed
+      await dropGroup(ownName, column2, project.manifest)
+      return `${head}\n${changed}`
     }
   }
   const todo = sorted.todo.slice(0, MAX_CANDIDATES)
@@ -1491,9 +1509,9 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const tail = stuck.length ? [`${stuck.join(', ')} could not be traced: run \`dbt compile\` first.`] : []
   if (!rows.length && found.unrated) {
     // Without ratings the reach cannot say that no column below uses the description.
-    if (current()) note = `${label}: ${UNRATED}.`
+    if (current()) note = `${label}: ${UNRATED}`
     await dropGroup(ownName, column2, project.manifest)
-    return [head, UNRATED, ...tail].join('\n')
+    return [head, `${UNRATED[0]!.toUpperCase()}${UNRATED.slice(1)}`, ...tail].join('\n')
   }
   if (!rows.length) {
     const { found: above, unsure } = await upstreamOf($, project, manifest, node, column2)
@@ -1540,7 +1558,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   if (current()) note = null
   shownText.set(`${project.manifest}|${raw}`, clip(plainText(wanted.text, MAX_SHOWN) + docNote(wanted.docs), MAX_SHOWN))
-  const group: DocsGroup = { model: ownName, column: column2, description: raw, manifest: project.manifest, file: tidy(patch ?? project.manifest), candidates: todo }
+  const group: DocsGroup = { model: ownName, column: column2, description: raw, manifest: project.manifest, root: project.root, file: tidy(patch ?? project.manifest), candidates: todo }
   if (!current()) return `${head}\n${stale}`
   await update($, docsAtom, prev => {
     if (!current()) return prev

@@ -325,3 +325,18 @@ test('a semi or anti join adds none of its right side\'s columns, and keeps its 
     expect(graph.nodes.some(node => node.name === `${kind.toUpperCase()} JOIN`)).toBe(true)
   }
 })
+
+test('a BigQuery path in one pair of backticks is the table the manifest names part by part', async () => {
+  const graph = (await buildGraph('select * from `db.main.stg_orders`', 'm', undefined, catalog))!
+  expect(names(graph)).toContain('rel:model.shop.stg_orders')
+  expect(graph.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)).toEqual(['order_id', 'customer_id', 'order_date', 'status'])
+})
+
+test('a name clash inside an upstream model\'s SQL does not make this graph incomplete', async () => {
+  const clashing: Catalog = {
+    find: parts => (parts.join('.') === 'up' ? table('up') : null),
+    compiled: async () => 'with "Orders" as (select 1 as id) select * from orders',
+  }
+  const graph = (await buildGraph('select * from up', 'm', undefined, clashing))!
+  expect(graph.incomplete).toBeUndefined()
+})

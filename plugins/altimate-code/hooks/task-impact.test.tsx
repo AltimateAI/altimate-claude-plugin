@@ -36,6 +36,8 @@ type Options = {
   /** Files git sees as changed against HEAD, project-relative. */
   gitChanged?: () => string[]
   lsTreeFails?: boolean
+  /** The repository has no commit yet. */
+  noHead?: boolean
   /** Files whose read fails while this returns true. */
   readFails?: () => string[]
   /** HEAD's text per project-relative path. */
@@ -191,11 +193,11 @@ async function start($: any, on: any, options: Options = {}) {
     }
     if (bin === 'git') {
       const sub = argv[3]
-      if (sub === 'rev-parse') return ok(`${ROOT}\n`)
+      if (sub === 'rev-parse') return options.noHead && argv[4] === '--verify' ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: Needed a single revision' } } : ok(`${ROOT}\n`)
       if (sub === 'diff') return ok((options.gitChanged?.() ?? []).join('\n'))
       if (sub === 'ls-files') return ok('')
       if (sub === 'ls-tree') {
-        if (options.lsTreeFails) return { value: { exitCode: 128, stdout: '', stderr: 'fatal' } }
+        if (options.lsTreeFails || options.noHead) return { value: { exitCode: 128, stdout: '', stderr: 'fatal' } }
         const path = argv[argv.length - 1]!
         return ok(path in (options.head ?? {}) ? `100644 blob 0\t${path}\n` : '')
       }
@@ -548,6 +550,8 @@ test('a model already changed at the start whose text could not be read is not t
   })
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: /New model/ })).toBeUndefined()
+  // The model is left out of the summary altogether: nothing was edited that the band can compare.
+  expect(await band.find({ key: 'lineage-report-open' })).toBeUndefined()
   await band.unmount()
 })
 
@@ -560,6 +564,19 @@ test('a model whose HEAD lookup fails is not taken for a new one', async ($, on)
   })
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: /New model/ })).toBeUndefined()
+  expect(await band.find({ key: 'lineage-report-open' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('in a repository with no commit yet, a model the task created is a new model', async ($, on) => {
+  const changed: string[] = []
+  const { turn, files } = await start($, on, { gitChanged: () => changed, noHead: true })
+  await turn('t1', async () => {
+    files[STAGING] = PAYMENTS_SQL
+    changed.push('models/stg_payments.sql')
+  })
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /New model stg_payments/ })).toBeDefined()
   await band.unmount()
 })
 

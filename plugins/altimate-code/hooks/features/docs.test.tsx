@@ -318,6 +318,8 @@ async function start($: any, on: any, options: Options = {}) {
   let downstreamReads = 0
   const registered: any[] = []
   const compiles: string[] = []
+  const reads: string[] = []
+  const lists: string[] = []
   on('command.register', (_: unknown, e: any) => (registered.push(e), { value: { command: 'propagate' } }))
   if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
@@ -350,6 +352,7 @@ async function start($: any, on: any, options: Options = {}) {
   let heldLater = options.holdLaterManifest
   let manifestReads = 0
   on('fs.read', (_: unknown, e: { path: string }) => {
+    reads.push(e.path)
     const given = options.files?.[e.path]
     if (given !== undefined) return { value: given }
     if (e.path === `${ROOT}/dbt_project.yml`) return { value: "name: 'shop'\n" }
@@ -389,7 +392,7 @@ async function start($: any, on: any, options: Options = {}) {
     if (e.path === DOWNSTREAM) return { value: downstreamReads++ % 3 === 0 ? DOWNSTREAM_BEFORE : (options.downstream ?? DOWNSTREAM_AFTER) }
     return { value: 'select 1' }
   })
-  on('fs.list', (_: unknown, e: { path: string }) => ({ value: options.listing?.[e.path] ?? (options.listed && e.path === `${ROOT}/models` ? [{ name: 'staging', kind: 'dir' }] : options.listed && e.path === `${ROOT}/models/staging` ? [{ name: 'schema.yml', kind: 'file' }] : []) }))
+  on('fs.list', (_: unknown, e: { path: string }) => (lists.push(e.path), { value: options.listing?.[e.path] ?? (options.listed && e.path === `${ROOT}/models` ? [{ name: 'staging', kind: 'dir' }] : options.listed && e.path === `${ROOT}/models/staging` ? [{ name: 'schema.yml', kind: 'file' }] : []) }))
   on('tool.list', () => ({ value: [] }))
   on('mcp.connect', () => ({ value: { isConnected: true, server: 'plugin:altimate-code:altimate-code' } }))
   let held = options.holdReach
@@ -463,6 +466,8 @@ async function start($: any, on: any, options: Options = {}) {
   await clock.settle()
   return {
     clock,
+    reads,
+    lists,
     registered,
     compiles,
     toasts,
@@ -1279,7 +1284,6 @@ test('an older /propagate request still finding its project when a newer one fin
 const LINEAGE = (...rows: [string, string, string, string][]) => `Column Mappings:\n${rows.map(([t, c, , o]) => `  ${o} ← "${t}"."${c}"`).join('\n')}\n\nLineage Edges:\n${rows.map(([t, c, k, o]) => `  "${t}"."${c}" → ${o} (${k})`).join('\n')}`
 const Q = (table: string) => `db"."main"."${table}`
 const STATUS_FROM_STG = LINEAGE([Q('stg_orders'), 'status', 'Original', 'status'])
-const UNION_SQL = "select status from {{ ref('stg_orders') }} union all select status from {{ ref('stg_payments') }}"
 const TABLE_DOC = 'Orders can be one of the following statuses:\n\n| status | description |\n|--------|-------------|\n| placed | Order is placed |'
 const NO_REACH = { column_reach: { models: [], untraced: [], exposures: [] } }
 const CHAIN = (up: string, down: string) => ({
@@ -1287,7 +1291,6 @@ const CHAIN = (up: string, down: string) => ({
   'model.shop.orders': node('orders', { status: down }, { depends_on: { nodes: ['model.shop.stg_orders'] }, original_file_path: 'models/orders.sql', raw_code: "select status from {{ ref('stg_orders') }}" }),
 })
 const ORDERS_DOCS = { 'doc.shop.orders_status': { name: 'orders_status', package_name: 'shop', block_contents: TABLE_DOC } }
-const ASK = `description: '{{ doc("orders_status") }}'`
 
 test('a description is previewed as its first plain sentence, without table rows', () => {
   expect(plainText(TABLE_DOC.replace(/\n/g, ' '))).toBe('Orders can be one of the following statuses…')
@@ -1982,6 +1985,7 @@ test('/propagate does not offer a description that was removed from its file whi
   release()
   const out: any = await running
   expect(out.text).not.toContain('can take it')
+  expect(out.text).toContain('was changed while it was traced')
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await pane.find({ type: 'Button', text: /fct_orders\.customer_id/ })).toBeUndefined()
   await pane.unmount()
@@ -2005,6 +2009,82 @@ test('/propagate finds the manifest under a custom target-path', async ($, on) =
   await start($, on, { schemaText: ON_DEMAND, noManifest: true, files })
   const out: any = await propagate($, 'stg_orders.customer_id')
   expect(out.text).toContain('- fct_orders.customer_id: no description, can take it')
+})
+
+test('a downstream model of another package is not read from the project\'s schema files, even when one there describes a model of its name', async ($, on) => {
+  const down = `${ROOT}/models/down.yml`
+  const files = { [down]: 'models:\n  - name: shared\n    columns:\n      - name: customer_id\n        description: The key of a customer.\n' }
+  const listing = { [`${ROOT}/models`]: [{ name: 'down.yml', kind: 'file' }] }
+  const manifest = { ...NODES('', ''), 'model.vendor.shared': node('shared', { customer_id: '' }, { package_name: 'vendor' }) }
+  const reach = { column_reach: { models: [], untraced: [{ name: 'shared', unique_id: 'model.vendor.shared' }], exposures: [] } }
+  await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest, files, listing })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(out.text).toContain('- shared.customer_id: no description')
+  expect(out.text).not.toContain('already the same description')
+})
+
+test('the schema files are listed and read once for every downstream column of one trace', async ($, on) => {
+  const columns = Array.from({ length: 20 }, (_, i) => `c${i}`)
+  const down = `${ROOT}/models/down.yml`
+  const files = { [down]: `models:\n  - name: wide\n    columns:\n${columns.map(c => `      - name: ${c}\n        description: Taken.\n`).join('')}` }
+  const listing = { [`${ROOT}/models`]: [{ name: 'down.yml', kind: 'file' }] }
+  const manifest = { ...NODES('', ''), 'model.shop.wide': node('wide', Object.fromEntries(columns.map(c => [c, '']))) }
+  const reach = { column_reach: { models: [{ name: 'wide', unique_id: 'model.shop.wide', columns, lens_types: Object.fromEntries(columns.map(c => [c, 'Original'])) }], exposures: [] } }
+  const { reads, lists } = await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest, files, listing })
+  await propagate($, 'stg_orders.customer_id')
+  expect(reads.filter(path => path === down).length).toBeLessThanOrEqual(1)
+  expect(lists.filter(path => path === `${ROOT}/models`).length).toBeLessThanOrEqual(1)
+})
+
+for (const target of ['artifacts/dbt', '/tmp/dbt-output']) {
+  test(`Apply names the project folder, not the folder of its manifest, for the target-path ${target}`, async ($, on) => {
+    const files = {
+      [`${ROOT}/dbt_project.yml`]: `name: 'shop'\ntarget-path: ${target}\n`,
+      [`${target.startsWith('/') ? target : `${ROOT}/${target}`}/manifest.json`]: JSON.stringify({ nodes: NODES('', ''), docs: DOCS }),
+    }
+    const { clock, submitted } = await start($, on, { schemaText: ON_DEMAND, noManifest: true, files })
+    await propagate($, 'stg_orders.customer_id')
+    await clock.settle()
+    const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await pane.press({ key: 'docs-apply' })
+    await clock.settle()
+    await pane.unmount()
+    expect(submitted.at(-1)).toContain(`(dbt project at ${JSON.stringify(ROOT)})`)
+  })
+}
+
+for (const failure of ['ENOENT', 'EACCES']) {
+  test(`/propagate withdraws the offer when the source file cannot be read (${failure}) while the trace runs`, async ($, on) => {
+    let open = true
+    const files: Record<string, string> = {
+      get [SCHEMA]() {
+        if (!open) throw new Error(failure)
+        return ON_DEMAND
+      },
+    }
+    let release: () => void = () => undefined
+    const holdReach = new Promise<void>(resolve => { release = resolve })
+    const { clock } = await start($, on, { files, docs: DOCS, manifest: NODES('', ''), holdReach })
+    const running = propagate($, 'stg_orders.customer_id')
+    await clock.settle()
+    open = false
+    release()
+    const out: any = await running
+    expect(out.text).toContain('was changed while it was traced')
+    expect(out.text).not.toContain('can take it')
+    const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await pane.find({ type: 'Button', text: /fct_orders\.customer_id/ })).toBeUndefined()
+    await pane.unmount()
+  })
+}
+
+test('an edit with no manifest at the custom target-path names that path', async ($, on) => {
+  const files = { [`${ROOT}/dbt_project.yml`]: "name: 'shop'\ntarget-path: build/out\n" }
+  const { clock } = await start($, on, { noManifest: true, files, reach: NO_REACH })
+  const result: any = await $.tool.call(EDIT)
+  await clock.settle()
+  expect(result.context.join('\n')).toContain('no build/out/manifest.json')
+  expect(result.context.join('\n')).not.toContain('target/manifest.json')
 })
 
 test('/propagate says the lineage ratings are missing instead of that no column uses the description', async ($, on) => {

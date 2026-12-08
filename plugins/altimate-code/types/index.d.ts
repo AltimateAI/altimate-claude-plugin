@@ -651,6 +651,8 @@ export interface DocsGroup {
   column: string
   description: string
   manifest: string
+  /** The dbt project folder the model belongs to. */
+  root?: string
   /** The YAML file the description was written in. */
   file: string
   candidates: DocsCandidate[]

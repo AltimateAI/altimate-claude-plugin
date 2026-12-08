@@ -3328,6 +3328,78 @@ test('desktop: Try again after a failed ask retries that ask, not the model alre
   await ui.unmount()
 })
 
+const composerAsk = (model: string) => ({ command: 'lineage', args: model, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } }) as any
+
+test('desktop: a lookup that fails after the command stopped waiting is the one Try again repeats', async ($, on) => {
+  let manifestMtime = 1
+  let fail!: () => void
+  const slow = new Promise<void>((_, reject) => (fail = () => reject(new Error('EBUSY'))))
+  slow.catch(() => undefined)
+  let hold = false
+  const { clock } = await start($, on, { mtime: () => manifestMtime, holdRead: path => (hold && path === MANIFEST_PATH ? slow : undefined) })
+  await $.command.run(composerAsk('fct_orders'))
+  await clock.settle()
+  manifestMtime = 2
+  hold = true
+  const asked = $.command.run(composerAsk('stg_orders'))
+  await clock.advance(2_100)
+  await asked
+  hold = false
+  fail()
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'lineage-message-retry' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^stg_orders$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: a lookup overtaken by a newer one is not repeated by Refresh', async ($, on) => {
+  let manifestMtime = 1
+  let fail!: () => void
+  const slow = new Promise<void>((_, reject) => (fail = () => reject(new Error('EBUSY'))))
+  slow.catch(() => undefined)
+  let hold = false
+  const { clock } = await start($, on, { mtime: () => manifestMtime, holdRead: path => (hold && path === MANIFEST_PATH ? slow : undefined) })
+  await $.command.run(composerAsk('fct_orders'))
+  await clock.settle()
+  manifestMtime = 2
+  hold = true
+  const first = $.command.run(composerAsk('stg_orders'))
+  await clock.advance(2_100)
+  await first
+  hold = false
+  // A newer ask lands while the first still waits; the first then fails.
+  await $.command.run(composerAsk('int_orders'))
+  await clock.settle()
+  fail()
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'lineage-refresh' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^int_orders$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^stg_orders$/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('terminal: r repeats the ask that failed, not the model shown', async ($, on) => {
+  let broken = false
+  let manifestMtime = 1
+  const { clock } = await start($, on, { mtime: () => manifestMtime, holdRead: path => (broken && path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
+  await $.command.run(composerAsk('fct_orders'))
+  await clock.settle()
+  manifestMtime = 2
+  broken = true
+  await $.command.run(composerAsk('stg_orders'))
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  broken = false
+  await ui.press({ key: 'lineage-refresh' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /lineage · stg_orders/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('desktop: Try again in a new conversation does not look up the model the last one asked for', async ($, on) => {
   let broken = true
   const { clock } = await start($, on, { holdRead: path => (broken && path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })

@@ -24,6 +24,7 @@ import {
   dbtModsBashDropped,
   dbtModsCallStart,
   dbtModsEditAfter,
+  dbtModsLoadValues,
   dbtModsReadOrEditAfter,
   endDbtMods,
   newTurnDbtMods,
@@ -392,6 +393,8 @@ export async function featuresBashGate($: EngineInterface, e: BashCall): Promise
  */
 export async function featuresCallStart($: EngineInterface, e: ToolCallInput): Promise<void> {
   await attempt($, 'dbtMods', 'callStart', () => dbtModsCallStart($, e))
+  // After the conversation was noted: a /clear during the wait is seen by callStart first.
+  await attempt($, 'dbtMods', 'loadValues', () => dbtModsLoadValues($, e))
 }
 
 /** A Bash call that a gate refused, or whose result is a refusal, never reaches bashAfter: the features that kept it let go. */

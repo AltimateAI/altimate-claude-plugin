@@ -61,7 +61,7 @@ import {
   savedRows,
   dbtVerdict,
   RUN_VERBS,
-  targetPath,
+  targetFolder,
   SCRATCH_TARGET,
   showPreview,
   stripAnsi,
@@ -456,8 +456,7 @@ async function doctorSiteOf($: EngineInterface, root: string): Promise<{ place: 
 
 /** The project's artifact folder (`target-path` in dbt_project.yml): absolute, or under the project. */
 async function targetOf($: EngineInterface, root: string): Promise<string> {
-  const path = targetPath(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))
-  return normalize(path.startsWith('/') ? path : `${root}/${path}`)
+  return targetFolder(root, await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))
 }
 
 /**
@@ -1218,7 +1217,7 @@ async function runShow($: EngineInterface, root: string, select: string | null, 
   const args = ['show', ...(select ? ['--select', select, '--indirect-selection', 'empty'] : ['--inline', inline ?? '']), '--limit', String(limit), '--output', 'json', '--log-format', 'json']
   const shown = await deferShowArgs($, root, args)
   // The flags /defer and /target added are part of what the query is: the same model under another target is another result.
-  const added = shown.args.slice(1, shown.args.length - args.length + 1)
+  const added = shown.added
   return runShowWith($, { id: queryId(root, select, inline, added), title: titleOf(select, inline), root, select, inline, options: added, argv: null, cwd: null, limit, by: 'you' }, () => runDbt($, root, shown.args, DBT_TIMEOUT_MS, undefined, true), asked, shown.note)
 }
 
@@ -1240,15 +1239,17 @@ async function rerun($: EngineInterface, query: QueryResult, asked = generation)
   const shown = await deferShowArgs($, query.root, args)
   // The flags /defer and /target add make it another result than the one saved under this id: it is kept beside it, with the
   // added flags part of its id, so it never replaces the earlier result or takes its bookmark.
-  const added = shown.args.slice(1, shown.args.length - args.length + 1)
-  return runShowWith($, added.length ? { ...query, id: withAddedFlags(query.id, added) } : query, () => runQueued($, query.root, async () => [executable, ...shown.args], { cwd, scratch: true }), asked, shown.note)
+  return runShowWith($, { ...query, id: withAddedFlags(query.id, shown.added) }, () => runQueued($, query.root, async () => [executable, ...shown.args], { cwd, scratch: true }), asked, shown.note)
 }
 
-/** A replayed query's id with the flags the plugin added: its own id (root, folder, flags, environment) plus those flags, whichever run it came from. */
+/**
+ * A replayed query's id with the flags the plugin added: Claude's own id (root, folder, flags, environment) plus those flags,
+ * whichever run it came from. With none added it is Claude's own id again, never the id of an earlier replay.
+ */
 function withAddedFlags(id: string, added: string[]): string {
   try {
     const parts = JSON.parse(id)
-    if (Array.isArray(parts) && parts.length >= 4) return JSON.stringify([...parts.slice(0, 4), added])
+    if (Array.isArray(parts) && parts.length >= 4) return JSON.stringify(added.length ? [...parts.slice(0, 4), added] : parts.slice(0, 4))
   } catch {}
   return JSON.stringify([id, added])
 }
@@ -2161,6 +2162,19 @@ async function ensureForRuns($: EngineInterface, base: string, runs: DbtCommand[
 const BUILD_VERBS = new Set(['run', 'build', 'compile', 'show'])
 /** Whether a shell command may write model files. A subagent's is left out, as the lineage notes leave it out. */
 const writesModels = (e: { agentId?: string }, command: string) => !e.agentId && WRITES.test(command)
+
+/**
+ * Loads the profile values of every dbt command a call runs, whether or not dbt-mods is on: the run history and its Explain
+ * prompt scrub dbt's messages with them, and they record compile and clone runs as well as the verbs dbt-mods watches.
+ */
+export async function dbtModsLoadValues($: EngineInterface, e: { tool: string }): Promise<void> {
+  const bash = bashOf(e)
+  if (!bash) return
+  const invocations = dbtCommands(bash.command).filter(one => one.verb)
+  if (invocations.length === 0) return
+  const cwd = await $.session.cwd().catch(() => null)
+  await ensureForRuns($, cwd ?? ((await $.session.root().catch(() => '.')) as string), invocations)
+}
 
 /** Before a call runs: the conversation it is in; for a dbt command also the folder, the time and the run artifact as they are now. */
 export async function dbtModsCallStart($: EngineInterface, e: { tool: string; agentId?: string }): Promise<void> {

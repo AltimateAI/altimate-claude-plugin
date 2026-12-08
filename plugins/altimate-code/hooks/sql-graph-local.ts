@@ -45,7 +45,8 @@ const unquote = (part: string) => {
   return inner.replace(/\ue000/g, '(').replace(/\ue001/g, ')')
 }
 const isQuoted = (part: string) => /^["`[]/.test(part)
-const partsOf = (target: string) => [...target.matchAll(PART_ONLY)].map(one => unquote(one[1]!))
+// A path in one pair of backticks (BigQuery's `project.dataset.table`) is the parts it holds.
+const partsOf = (target: string) => [...target.matchAll(PART_ONLY)].flatMap(one => (one[1]![0] === '`' ? unquote(one[1]!).split('.') : [unquote(one[1]!)]))
 const anyQuoted = (target: string) => [...target.matchAll(PART_ONLY)].some(one => isQuoted(one[1]!))
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 
@@ -282,13 +283,14 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
   const memo = new Map<string, Promise<Column[] | null>>()
   // A name that matches a CTE's only in letter case, with a quote on either side, may or may not be it: it is not bound, and the graph says so.
   let clash = false
-  const bindCte = (read: Read, ctes: Parsed['ctes'], visible: (name: string) => boolean) => {
+  const bindCte = (read: Read, ctes: Parsed['ctes'], visible: (name: string) => boolean, depth: number) => {
     if (read.parts.length !== 1) return null
     const name = read.parts[0]!
     const cte = [...ctes].reverse().find(one => one.name.toLowerCase() === name.toLowerCase() && visible(one.name.toLowerCase()))
     if (!cte) return null
     if ((read.quoted || cte.quoted) && cte.name !== name) {
-      clash = true
+      // Only this statement's own names count: a clash inside an upstream model's SQL says nothing of this graph.
+      if (depth === 0) clash = true
       return null
     }
     return cte
@@ -321,13 +323,13 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
       if (!analysis.items) return null
       const order: { key: string; label: string; columns: Column[] | null }[] = []
       for (const read of analysis.reads.filter(one => one.depth === 0)) {
-        const bound = bindCte(read, statement.ctes, name => known.cte.has(name))
+        // A semi or anti join only filters: its right side adds no column to a star.
+        if (read.join && /\b(?:semi|anti)\b/i.test(read.join)) continue
+        const bound = bindCte(read, statement.ctes, name => known.cte.has(name), depth)
         const own = bound ? known.cte.get(bound.name.toLowerCase()) : undefined
         const node = own === undefined ? catalog.find(read.parts) : null
         const columns = own !== undefined ? own : await tableColumns(node, depth)
         const label = relationLabel(node, read.parts)
-        // A semi or anti join only filters: its right side adds no column to a star.
-        if (read.join && /\b(?:semi|anti)\b/i.test(read.join)) continue
         const entry = { key: (read.alias ?? read.parts[read.parts.length - 1]!).toLowerCase(), label, columns }
         order.push(entry)
       }
@@ -375,7 +377,7 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
   const wire = async (id: string, analysis: Analysis, defined: Set<string>) => {
     let joins = 0
     for (const read of analysis.reads) {
-      const bound = bindCte(read, parsed.ctes, name => defined.has(name))
+      const bound = bindCte(read, parsed.ctes, name => defined.has(name), 0)
       let source: string
       let label: string
       if (bound) {

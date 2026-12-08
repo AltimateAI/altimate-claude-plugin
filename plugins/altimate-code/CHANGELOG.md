@@ -9,6 +9,7 @@ All notable changes to this plugin will be documented in this file.
 - The lineage pane has a glance form for the desktop app's minimised pane (`placement: widget`): the model, its direct and transitive reach and the severity, with nothing to press.
 
 ### Changed
+- `/sql-graph` reads quoted names with a doubled quote, a BigQuery path in one pair of backticks, and the tables of semi, anti, natural and asof joins; a quoted name that differs from a CTE only in letter case is left unbound and the graph says it may be incomplete.
 - The task band and the report word a partial trace alike ("Partly traced"); a model the task created is one "New model" line with its column count, and its report says nothing was traced instead of listing failed columns.
 - A desktop note for lineage read from the SQL files says when only the first 5000 files were scanned; Try again repeats the ask that failed, not the model shown meanwhile.
 - New `workspaceMods` setting, off by default (a change for users who have `/integrations` and `/comments` today): the Mods that need a linked Altimate workspace, `/integrations` (band, pane, status-line part, review-decision toasts) and team comments (`/comments`), are shown only when it is on. Off, they register no command, draw nothing and call no workspace; existing users get `/integrations` and `/comments` back by turning it on.

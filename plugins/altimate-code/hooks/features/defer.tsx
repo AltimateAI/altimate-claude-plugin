@@ -415,15 +415,15 @@ async function announceOn($: EngineInterface, state: DeferState) {
 
 /**
  * The argv of the plugin's own `dbt show` with the flags Claude's dbt commands get from /defer and /target, and
- * what was added as a line ("defer to prod · target dev"). The argv as given when the project is not the one
+ * what was added as a line ("defer to prod · target dev") and as the flags themselves. The argv as given when the project is not the one
  * the settings were read for, the state could not be read, or defer and target are off (covered by fallback:
  * without a state folder it runs without defer).
  */
-export async function deferShowArgs($: EngineInterface, root: string, args: string[]): Promise<{ args: string[]; note: string | null }> {
+export async function deferShowArgs($: EngineInterface, root: string, args: string[]): Promise<{ args: string[]; note: string | null; added: string[] }> {
   const at = args.indexOf('show')
-  if (at < 0) return { args, note: null }
+  if (at < 0) return { args, note: null, added: [] }
   const state = await ensure($, false).catch(() => null)
-  if (!state?.projectDir || state.projectDir.replace(/[\\/]+$/, '') !== root.replace(/[\\/]+$/, '')) return { args, note: null }
+  if (!state?.projectDir || state.projectDir.replace(/[\\/]+$/, '') !== root.replace(/[\\/]+$/, '')) return { args, note: null, added: [] }
   const options = effective(state)
   // A word that is the value of an option (inline SQL starting with "--target=prod") is not a flag.
   const valued = new Set(['--inline', '--select', '-s', '-m', '--models', '--exclude', '--selector', '--vars', '--args', '--limit'])
@@ -432,13 +432,13 @@ export async function deferShowArgs($: EngineInterface, root: string, args: stri
   // A replay that keeps a target of its own runs somewhere the notice would not name.
   const ownTarget = has(['--target', '-t']) || flagWords.some(word => /^-t.+/.test(word))
   const flags = deferFlags('show', options, { hasDefer: has(['--defer', '--no-defer']), hasState: has(['--state']), hasTarget: ownTarget, hasFavor: has(['--favor-state', '--no-favor-state']) })
-  if (flags.length === 0 || has(['--project-dir'])) return { args, note: null }
+  if (flags.length === 0 || has(['--project-dir'])) return { args, note: null, added: [] }
   // Only a replay that really gets the defer flags is announced: one with its own --no-defer, --state or --project-dir reads elsewhere.
   if (!ownTarget && flags.includes('--defer')) await announceOn($, state)
   const parts: string[] = []
   if (flags.includes('--defer') && options.stateDir) parts.push(`defer to ${deferEnvName(options.stateDir)}`)
   if (flags.includes('--target') && options.target) parts.push(`target ${options.target}`)
-  return { args: [...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], note: parts.join(' · ') }
+  return { args: [...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], note: parts.join(' · '), added: flags }
 }
 
 /** The state in plain words, for both surfaces: "Defer: on, reading unbuilt models from prod (state in prod-state/). Target: dev (profile default). /defer off · /target <name>". */
@@ -454,7 +454,6 @@ function describe(state: DeferState | null): string {
   const others = state.targets.filter(one => one !== name)
   return [defer, target, others.length ? `Other targets: ${others.join(', ')}.` : null, `${on ? '/defer off' : state.stateDir ? '/defer on' : '/defer status'} · /target <name>`].filter(Boolean).join(' ')
 }
-
 
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {

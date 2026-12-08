@@ -336,31 +336,66 @@ export function outputColumnCount(sql: string): number | null {
 
 /** The items of the one select list, counted at the top level of its parentheses; null when Jinja sits in the list or no list is found. */
 function selectListLength(sql: string): number | null {
-  const bare = sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, ' ')
-  const open = /\bselect\b(\s+(distinct|all)\b)?/i.exec(bare.replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g, m => ' '.repeat(m.length)))
-  if (!open) return null
-  const from = open.index + open[0].length
+  const n = sql.length
   let depth = 0
+  let inList = false
   let items = 1
-  let end = bare.length
-  for (let i = from; i < bare.length; i++) {
-    const ch = bare[i]!
-    const quote = ch === "'" || ch === '"' || ch === '`' ? ch : null
-    if (quote) {
-      const close = bare.indexOf(quote, i + 1)
-      i = close < 0 ? bare.length : close
+  let filled = false
+  for (let i = 0; i < n; ) {
+    const ch = sql[i]!
+    const two = sql.slice(i, i + 2)
+    // Comments and Jinja are skipped, and quoted text is read to its closing quote, in one pass: neither hides the other.
+    if (two === '--') {
+      const end = sql.indexOf('\n', i)
+      i = end < 0 ? n : end
       continue
     }
-    if (ch === '{' && (bare[i + 1] === '{' || bare[i + 1] === '%')) return null
-    if (ch === '(') depth++
-    else if (ch === ')') depth--
-    else if (depth === 0 && ch === ',') items++
-    else if (depth === 0 && /^from\b/i.test(bare.slice(i, i + 5)) && !/\w/.test(bare[i - 1] ?? ' ')) {
-      end = i
-      break
+    if (two === '/*' || two === '{#') {
+      const end = sql.indexOf(two === '/*' ? '*/' : '#}', i + 2)
+      i = end < 0 ? n : end + 2
+      continue
     }
+    if (two === '{{' || two === '{%') {
+      if (inList) return null
+      const end = sql.indexOf(two === '{{' ? '}}' : '%}', i + 2)
+      i = end < 0 ? n : end + 2
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      let j = i + 1
+      for (; j < n; j++) {
+        if (sql[j] !== ch) continue
+        if (sql[j + 1] !== ch) break
+        j++
+      }
+      if (inList) filled = true
+      i = j + 1
+      continue
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      const word = /^[A-Za-z_]\w*/.exec(sql.slice(i, i + 64))![0]
+      const lower = word.toLowerCase()
+      const after = sql.slice(i + word.length, i + word.length + 24)
+      if (!inList) {
+        if (lower === 'select' && depth === 0) inList = true
+      } else if (depth === 0 && (/^(?:from|where|having|qualify|window|limit|union|intersect|except)$/.test(lower) || (/^(?:order|group)$/.test(lower) && /^\s+by\b/i.test(after)) || (lower === 'offset' && /^\s+[\d?$:(]/.test(after)) || (lower === 'fetch' && /^\s+(?:first|next)\b/i.test(after)))) {
+        return filled ? items : null
+      } else if (lower !== 'distinct' && lower !== 'all') filled = true
+      i += word.length
+      continue
+    }
+    if (ch === '(') depth++
+    else if (ch === ')') {
+      depth--
+      if (depth < 0) break
+    } else if (inList && depth === 0 && ch === ';') break
+    if (inList) {
+      if (depth === 0 && ch === ',') items++
+      else if (!/\s/.test(ch)) filled = true
+    }
+    i++
   }
-  return end > from && bare.slice(from, end).trim() ? items : null
+  return inList && filled ? items : null
 }
 
 /** The band's view of a finished task. */

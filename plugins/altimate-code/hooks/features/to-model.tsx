@@ -275,6 +275,8 @@ export function register(on: On, context: FeatureContext) {
         modelsDir = (await projectNear($, full, root)).modelsDir
       }
       const view: ToModelState = { name: parsed.name, source: got.source, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept: got.source !== 'selection' && atRoot(got.source, got.projectDir, await $.session.root().catch(() => null)) }
+      // A /clear while the tables were mapped ended the conversation this answer belongs to: nothing of it is shown in the next.
+      if (asked !== conversation) return { text: `/${COMMAND} was cleared before the tables were mapped: run it again.` }
       epoch++
       await update($, stateAtom, () => view)
       try {
@@ -512,6 +514,9 @@ function columnNames(sql: string): string[] | null {
   const names = items.map(item => {
     const alias = /\bas\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z0-9_$]+))\s*$/i.exec(item)
     if (alias) return alias[1] ?? alias[2] ?? alias[3]!
+    // An alias without `as`: a name after an expression or a column, when that is not an operator or a keyword that takes one more word.
+    const bare = /^([\s\S]*[)\w"`\]])\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
+    if (bare && !/(?:^|[^\w$])(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval)$/i.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
     // Without an alias only a plain column reference names its output; an expression's name is not in the SQL.
     const column = /^(?:(?:"[^"]+"|`[^`]+`|[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*)*(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
     const name = column?.[1] ?? column?.[2] ?? column?.[3] ?? ''
@@ -642,8 +647,10 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const began = started?.[0]
   if (started && started.length > 1) shellStart.set(startKey(e), started.slice(1))
   else shellStart.delete(startKey(e))
+  // A command that began before this conversion (or before a /clear) read files of something else: its output proves nothing here.
+  if (!began) return
   // What stood when the command began: an edit while it ran makes its output about the earlier file.
-  let mine = began?.epoch ?? epoch
+  let mine = began.epoch
   let view = await read($, stateAtom)
   if (!view) return
   // What is applied to the state is dropped when the model changed (or another conversion began) while this call read files.
@@ -653,7 +660,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // A model written from the shell (a redirect, tee, cp, mv, sed -i) is a written model like a Write or an Edit.
   const root = await $.session.root().catch(() => null)
   // Relative paths of a shell that an earlier call moved are read from where it stood, kept relative to the session root when under it.
-  const start = !began?.cwd || began.cwd === root ? '' : root && began.cwd.startsWith(`${root.replace(/[\\/]$/, '')}/`) ? began.cwd.slice(root.replace(/[\\/]$/, '').length + 1) : began.cwd
+  const start = !began.cwd || began.cwd === root ? '' : root && began.cwd.startsWith(`${root.replace(/[\\/]$/, '')}/`) ? began.cwd.slice(root.replace(/[\\/]$/, '').length + 1) : began.cwd
   const written = shellWrite(e.command, view.name, view.modelsDir, start)
   // A command that failed wrote the model only when the output shows dbt ran (a failed compile after a good write) and the file is there; a failed cp wrote nothing.
   const dbtRan = /Running with dbt=/.test(output) || dbtVerdict(output, parseDbtCommand(withoutHeredocs(e.command)).map(one => one.subcommand ?? '')).failed
@@ -673,16 +680,14 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const runs = parseDbtCommand(command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
   if (runs.length === 0) return
   // Only a command that asks for this model (or the whole project) says anything about it.
-  const parts = (one: (typeof runs)[number]) => one.select.flatMap(sel => sel.split(/[\s,]+/).filter(Boolean).map(selectedName))
-  const names = (one: (typeof runs)[number]) => parts(one).includes(view.name)
+  const where = await selectorTarget($, view)
+  const words = (one: (typeof runs)[number]) => one.select.flatMap(sel => sel.split(/[\s,]+/).filter(Boolean))
+  const names = (one: (typeof runs)[number]) => words(one).some(word => selectsModel(word, view!.name, where))
   // A selection of one model by its own name: a graph operator (`name+`, `+name`, `@name`) selects others with it.
-  const alone = (one: (typeof runs)[number]) => {
-    const words = one.select.flatMap(sel => sel.split(/[\s,]+/).filter(Boolean))
-    return words.length === 1 && !/^(?:\d*\+|@)|\+\d*$/.test(words[0]!) && names(one)
-  }
+  const alone = (one: (typeof runs)[number]) => words(one).length === 1 && !/^(?:\d*\+|@)|\+\d*$/.test(words(one)[0]!) && names(one)
   const asks = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one))
   // A run in another project, or where the shell was not known, says nothing about this model.
-  const base = began?.cwd ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'
+  const base = began.cwd ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'
   if (!(await Promise.all(runs.map(one => runsHere($, view!, one, base)))).every(Boolean)) return
   const invocations = parseDbtCommand(command)
   const verdict = dbtVerdict(output, invocations.map(one => one.subcommand ?? ''))
@@ -702,7 +707,9 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
         const failed = here.failed || (!ok && (DBT_ERROR.test(piece) || (!!result.isError && lastIsDbt && i === invocations.length - 1)))
         return [{ failed, mine: alone(one) || failsModel(piece, view!.name), text: piece }]
       })
-    : [{ failed: verdict.failed || (!settled && (!!result.isError || DBT_ERROR.test(clean))), mine: runs.some(alone) || failsModel(output, view.name), text: output }]
+    // The output cannot be told apart by run: with more than one dbt command in the line, a failure is this model's only when
+    // its own error line names it (a run that was skipped after an earlier one failed has no output to blame).
+    : [{ failed: verdict.failed || (!settled && (!!result.isError || DBT_ERROR.test(clean))), mine: (invocations.length === 1 && runs.some(alone)) || failsModel(output, view.name), text: output }]
   const failure = readings.find(one => one.failed && one.mine)
   if (failure) {
     await apply(prev => ({ ...prev, phase: 'failed', error: errorLine(scrubDbt(failure.text), view!.name) }))
@@ -725,30 +732,69 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   await apply(prev => ({ ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]] }, sourceKept: kept }))
 }
 
-/** The model a selector word names: a graph operator, a `fqn:`/`model:`/`path:` prefix, the package and a version suffix are not part of the name. */
-function selectedName(word: string): string {
+/** Where the converted file is, for the selectors that name more than its name: its path, and its fqn (package, folders under the models folder, name). */
+type SelectorTarget = { file: string; fqn: string[] | null }
+
+async function selectorTarget($: EngineInterface, view: ToModelState): Promise<SelectorTarget> {
+  const file = canonical(await fullPath($, view.file!))
+  const owner = await projectRoot($, file, true)
+  const yml = owner ? String((await $.fs.read(`${owner}/dbt_project.yml`).catch(() => '')) ?? '') : ''
+  const pkg = /^name:\s*['"]?([A-Za-z0-9_]+)['"]?\s*(?:#.*)?$/m.exec(yml)?.[1]
+  const root = await $.session.root().catch(() => null)
+  const models = (view.modelsDir ?? '').replace(/^\.\/?$/, '')
+  const base = canonical(isAbsolute(models) || !root ? models : `${root.replace(/[\\/]$/, '')}/${models}`)
+  const prefix = `${base === '/' ? '' : base}/`
+  if (!pkg || !file.startsWith(prefix)) return { file, fqn: null }
+  const folders = file.slice(prefix.length).replace(/\.sql$/, '').split('/')
+  return { file, fqn: [pkg, ...folders] }
+}
+
+const sameParts = (a: string[], b: string[]) => a.length === b.length && a.every((part, i) => part === b[i])
+
+/**
+ * Whether one selector word selects the converted model. A bare name does; a dotted selector must be its fqn (with or
+ * without the package) and a path its own file, so `other_pkg.name` or `other/dir/name.sql` is another model's.
+ * A graph operator, a `fqn:`, `model:`, `path:` or `file:` prefix and a version suffix are not part of what is named.
+ */
+function selectsModel(word: string, name: string, at: SelectorTarget): boolean {
   const bare = word.replace(/^(?:\d*\+|@)|\+\d*$/g, '')
   const method = /^([A-Za-z_]+):(.*)$/.exec(bare)
   // `source:shop.orders` or `tag:x` select something else, whatever their last word is.
-  if (method && !['fqn', 'model', 'path', 'file'].includes(method[1]!)) return bare
-  const named = method ? method[2]! : bare
-  if (/[\\/]/.test(named)) return named.replace(/^.*[\\/]/, '').replace(/\.sql$/, '')
-  const dotted = named.replace(/\.sql$/, '').split('.')
-  while (dotted.length > 1 && /^v\d+$/.test(dotted.at(-1)!)) dotted.pop()
-  return dotted.at(-1)!
+  if (method && !['fqn', 'model', 'path', 'file'].includes(method[1]!)) return false
+  const body = method ? method[2]! : bare
+  // Without a prefix dbt reads a path, a file name or a dotted fqn from how the word is written.
+  const kind = method ? method[1]! : /[\\/]/.test(body) ? 'path' : /\.(?:sql|py|csv)$/i.test(body) ? 'file' : 'fqn'
+  if (kind === 'path') {
+    const wanted = canonical(body.replace(/^(?:\.[\\/])+/, '')).replace(/\/+$/, '')
+    return at.file.endsWith(wanted)
+  }
+  if (kind === 'file') return body.replace(/^.*[\\/]/, '') === `${name}.sql`
+  const parts = body.replace(/\.sql$/, '').split('.')
+  while (parts.length > 1 && /^v\d+$/.test(parts.at(-1)!)) parts.pop()
+  if (parts.length === 1) return parts[0] === name
+  // The package and the name alone (`shop.order_totals`) is read as this model too: dbt's output must still name it for a proof.
+  return !!at.fqn && (sameParts(parts, at.fqn) || sameParts(parts, at.fqn.slice(1)) || (parts.length === 2 && parts[0] === at.fqn[0] && parts[1] === name))
 }
 
 /** Whether the command writes the model after its last dbt compile, build or run (a write before it is what that run read). */
 function writtenAfterDbt(command: string, name: string, modelsDir: string | undefined, start: string): boolean {
-  const segments = splitCommand(withoutHeredocs(command))
+  const parts = splitAt(maskHeredocs(command))
   let last = -1
-  segments.forEach((part, i) => void (parseDbtCommand(part).some(one => ['compile', 'build', 'run'].includes(one.subcommand ?? '')) && (last = i)))
-  return last >= 0 && shellWrite(segments.slice(0, last).join('\n'), name, modelsDir, start) === null
+  parts.forEach((part, i) => void (parseDbtCommand(part.text).some(one => ['compile', 'build', 'run'].includes(one.subcommand ?? '')) && (last = i)))
+  if (last < 0) return false
+  // The shell's folder after the `cd`s before that run: a relative path written after it is read from there.
+  let cwd = start
+  for (const part of parts.slice(0, last)) {
+    const to = /^\s*cd\s+(?:'([^']*)'|"([^"]*)"|(\S+))/.exec(part.text)
+    const dir = to?.[1] ?? to?.[2] ?? to?.[3]
+    if (dir) cwd = isAbsolute(dir) ? dir : cwd ? `${cwd.replace(/\/$/, '')}/${dir}` : dir
+  }
+  return shellWrite(command.slice(parts[last]!.from + parts[last]!.text.length), name, modelsDir, cwd) !== null
 }
 
-/** The parts of a command between `&&`, `||`, `;`, `|` and newlines that are not inside quotes. */
-function splitCommand(command: string): string[] {
-  const parts: string[] = []
+/** The parts of a command between `&&`, `||`, `;`, `|` and newlines that are not inside quotes, each with where it starts. */
+function splitAt(command: string): { text: string; from: number }[] {
+  const parts: { text: string; from: number }[] = []
   let quote = ''
   let from = 0
   for (let i = 0; i < command.length; i++) {
@@ -757,18 +803,31 @@ function splitCommand(command: string): string[] {
       if (ch === quote) quote = ''
     } else if (ch === "'" || ch === '"') quote = ch
     else if (/[;|\n]/.test(ch) || (ch === '&' && command[i + 1] === '&')) {
-      parts.push(command.slice(from, i))
+      parts.push({ text: command.slice(from, i), from })
       if (ch === '&' || (ch === '|' && command[i + 1] === '|')) i++
       from = i + 1
     }
   }
-  parts.push(command.slice(from))
+  parts.push({ text: command.slice(from), from })
   return parts
+}
+
+/** The parts of a command between `&&`, `||`, `;`, `|` and newlines that are not inside quotes. */
+function splitCommand(command: string): string[] {
+  return splitAt(command).map(part => part.text)
 }
 
 /** A command without the bodies of its heredocs (`cat > f <<'EOF' ... EOF`): the dbt command after one is still read. */
 function withoutHeredocs(command: string): string {
   return command.replace(/<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_][A-Za-z0-9_]*))([^\n]*)\n[\s\S]*?\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g, '$4')
+}
+
+/** A command with each heredoc's operator and body blanked out to the same length, so offsets in it are offsets in the command. */
+function maskHeredocs(command: string): string {
+  return command.replace(/<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_][A-Za-z0-9_]*))([^\n]*)\n[\s\S]*?\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g, (match, _a, _b, _c, rest: string) => {
+    const operator = /^<<-?[ \t]*(?:'[^'\n]*'|"[^"\n]*"|[A-Za-z_][A-Za-z0-9_]*)/.exec(match)![0].length
+    return `${' '.repeat(operator)}${rest}${' '.repeat(match.length - operator - rest.length)}`
+  })
 }
 
 /** A script that opens the model for writing: open(path, 'w'), open(path, mode='w'), write_text, writeFile. */

@@ -368,7 +368,7 @@ export function summaryLine(run: RunRecord): string {
   const names = run.rows.filter(row => isFailure(row.status)).slice(0, NAMED).map(row => safeName(row.name))
   const more = run.failed > names.length ? ` and ${run.failed - names.length} more` : ''
   return [
-    `${safeName(run.command)}: ${run.passed} ok`,
+    `${safeName(run.command)}: ${run.passed} ok${run.cut ? `, ${MAY_WARN}` : ''}`,
     run.failed > 0 ? `${run.failed} error${run.failed === 1 ? '' : 's'}: ${names.join(', ')}${more}` : null,
     run.skipped > 0 ? `${run.skipped} skipped` : null,
   ]
@@ -418,13 +418,16 @@ export function statusMark(status: string): { icon: string; tone: Tone } {
 
 const warnedOf = (run: RunRecord) => run.warned ?? run.rows.filter(row => row.status === 'warn').length
 
+/** Said wherever a run's passes are counted when the CLI sent only some of its nodes: the rest may have warned. */
+const MAY_WARN = 'some may warn'
+
 /** What a run came to, failures first: `✗ 1 failed`, `✓ 2 passed`, `! 1 warn`, `– 1 skipped`. */
 export function outcomeParts(run: RunRecord): { text: string; tone: Tone }[] {
   const warned = warnedOf(run)
   const passed = Math.max(0, run.passed - warned)
   const parts: { text: string; tone: Tone }[] = []
   if (run.failed > 0) parts.push({ text: `✗ ${run.failed} failed`, tone: 'error' })
-  if (passed > 0) parts.push({ text: `✓ ${passed} passed${run.cut ? ', some may warn' : ''}`, tone: 'success' })
+  if (passed > 0) parts.push({ text: `✓ ${passed} passed${run.cut ? `, ${MAY_WARN}` : ''}`, tone: run.cut ? undefined : 'success' })
   if (warned > 0) parts.push({ text: `! ${warned} warn`, tone: 'warning' })
   if (run.skipped > 0) parts.push({ text: `– ${run.skipped} skipped`, tone: undefined })
   return parts.length > 0 ? parts : [{ text: 'no results', tone: undefined }]
@@ -733,8 +736,8 @@ export function register(on: On, context: FeatureContext) {
       const target = open ?? runs[0]
       const failedRows = target ? target.rows.filter(row => isFailure(row.status)) : []
       const latest = !!target && runs.find(one => one.project === target.project)?.id === target.id
-      const outcome = (run: RunRecord) => `${run.passed - warnedOf(run)} passed${run.failed > 0 ? `, ${run.failed} failed` : ''}${warnedOf(run) > 0 ? `, ${warnedOf(run)} warn` : ''}${run.skipped > 0 ? `, ${run.skipped} skipped` : ''}`
-      const tone = (run: RunRecord) => (run.failed > 0 ? ('error' as const) : warnedOf(run) > 0 ? ('warning' as const) : ('success' as const))
+      const outcome = (run: RunRecord) => `${run.passed - warnedOf(run)} passed${run.cut ? `, ${MAY_WARN}` : ''}${run.failed > 0 ? `, ${run.failed} failed` : ''}${warnedOf(run) > 0 ? `, ${warnedOf(run)} warn` : ''}${run.skipped > 0 ? `, ${run.skipped} skipped` : ''}`
+      const tone = (run: RunRecord) => (run.failed > 0 ? ('error' as const) : warnedOf(run) > 0 ? ('warning' as const) : run.cut ? undefined : ('success' as const))
       const actions = target
         ? [
             latest && target.failed > 0 && target.retryLine ? <Button key="runs-retry" variant="primary" label="Re-run failed" onPress={() => fill(asked(target.retryLine))} /> : null,
@@ -852,7 +855,7 @@ export function register(on: On, context: FeatureContext) {
               <Text dimColor>Press a row to open it</Text>
               {(() => {
                 // Plain rows with their columns lined up, the failed ones marked; a press opens the row.
-                const cells = runs.map(run => [`${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} ${middleCut(shortCommand(run.commandLine), 44)}`, whenText(Date.parse(run.completedAt), now), `${run.failed > 0 ? `${run.failed} of ${run.total} failed` : warnedOf(run) > 0 ? `${warnedOf(run)} of ${run.total} warn` : `${run.passed} of ${run.total} passed`}`])
+                const cells = runs.map(run => [`${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} ${middleCut(shortCommand(run.commandLine), 44)}`, whenText(Date.parse(run.completedAt), now), `${run.failed > 0 ? `${run.failed} of ${run.total} failed` : warnedOf(run) > 0 ? `${warnedOf(run)} of ${run.total} warn` : `${run.passed} of ${run.total} passed${run.cut ? `, ${MAY_WARN}` : ''}`}`])
                 const widths = [0, 1].map(i => Math.max(...cells.map(row => row[i]!.length)))
                 return [
                   ...runs.map((run, i) => <Button key={`run-${run.id}`} plain label={`${cells[i]![0]!.padEnd(widths[0]!)}  ${cells[i]![1]!.padEnd(widths[1]!)}  ${cells[i]![2]}`} onPress={() => show(run.id)} />),

@@ -20,7 +20,7 @@ const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path
 // A table's name part by part: a dot inside a quoted part ("a.b") is not a dot between parts (a.b).
 const key = (parts: readonly string[]) => parts.map(part => part.toLowerCase()).join('\u0001')
 const relationParts = (name: string) =>
-  [...name.matchAll(/"((?:[^"]|"")+)"|`((?:[^`]|``)+)`|\[([^\]]+)\]|([^."`[\]\s]+)/g)].map(one => one[1]?.replace(/""/g, '"') ?? one[2]?.replace(/``/g, '`') ?? one[3] ?? one[4]!)
+  [...name.matchAll(/"((?:[^"]|"")+)"|`((?:[^`]|``)+)`|\[((?:[^\]]|\]\])+)\]|([^."`[\]\s]+)/g)].flatMap(one => (one[2] !== undefined ? one[2].replace(/``/g, '`').split('.') : [one[1]?.replace(/""/g, '"') ?? one[3]?.replace(/\]\]/g, ']') ?? one[4]!]))
 const TABLES = new Set(['model', 'seed', 'snapshot', 'source'])
 
 async function load($: EngineInterface, manifest: string): Promise<Loaded | 'large' | null> {

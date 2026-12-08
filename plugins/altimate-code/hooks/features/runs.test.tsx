@@ -1354,3 +1354,18 @@ test('a run longer than the rows the CLI sends does not read as a clean pass whe
   const whole = toRecord(full, { commandLine: 'dbt build', retryLine: null })!
   expect(outcomeParts(whole).map(part => part.text)).toEqual([`✓ ${MAX_ROWS} passed`])
 })
+
+test('a truncated run says some may warn in the header, the list rows and the line Claude gets, on both surfaces', async ($, on) => {
+  const rows: Row[] = Array.from({ length: MAX_ROWS }, (_, i) => [`model.shop.ok${i}`, 'success', null])
+  const sent = { ...(view('inv-cut', rows) as any), total: MAX_ROWS + 1, passed: MAX_ROWS + 1 }
+  expect(summaryLine(toRecord(sent, { commandLine: 'dbt build', retryLine: null })!)).toContain('some may warn')
+  await start($, on, () => sent)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await desktop.find({ type: 'Text', text: `Last: dbt build · ${MAX_ROWS + 1} passed, some may warn` })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: `${MAX_ROWS + 1} passed, some may warn` })).toBeDefined()
+  await desktop.unmount()
+  const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await terminal.find({ type: 'Button', text: new RegExp(`${MAX_ROWS + 1} of ${MAX_ROWS + 1} passed, some may warn`) })).toBeDefined()
+  await terminal.unmount()
+})
