@@ -15,6 +15,8 @@ The CLI mode is what keeps the plugin useful for an organisation that disallows 
 
 ## Install
 
+Browse the mods on [Data Mods](https://altimateai.github.io/datamods-ai/); the user guide is in the [Claude Plugin docs](https://help.altimate.ai/code/claude-plugin/).
+
 The plugin is not yet listed in Anthropic's plugin directory. Until it is, this GitHub repository ([AltimateAI/altimate-claude-plugin](https://github.com/AltimateAI/altimate-claude-plugin)) is where you install and update it. Install the [altimate-code CLI](#prerequisites) first, then add the repository as a marketplace and install the plugin from it:
 
 ```bash
