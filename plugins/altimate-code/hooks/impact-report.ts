@@ -4,6 +4,7 @@
 import type { PlanImpactView, Reach, TaskSummaryView } from '../types'
 import { GRAPH_CSS, GRAPH_VIEW_JS, graphLayout, graphView, pressIsClick } from './report-graph'
 import { selectItems, touchedColumns } from './lineage-graph'
+import { BRACKET_NAME } from './sql-graph-view'
 import { MIN_ALTIMATE_CODE } from './altimate-cli'
 
 export type { PlanImpactView, Reach, TaskSummaryView }
@@ -326,11 +327,15 @@ const PARTLY_READ = new Set(['unresolved', 'read_in_part', 'read_columns_unknown
 /** The band's words for a column the SQL from before the task did not name and its manifest lacks: new in the task, so what reads it was not checked. */
 const ADDED_NOTE = 'new column · its reach was not checked'
 
+// What no keyword or star is read from: comments, strings and quoted names.
+const UNREAD = new RegExp(String.raw`--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'|"[^"]*"|\`[^\`]*\`|${BRACKET_NAME}`, 'g')
+
 /** The output columns of a model's SQL, when they can be counted from its one select; null with a CTE or subquery, whose inner selects would be counted too. */
 export function outputColumnCount(sql: string): number | null {
-  if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
+  const plain = sql.replace(UNREAD, '')
+  if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(plain)) return null
   // A star is a run of columns the names do not count.
-  if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\*/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
+  if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\*/i.test(plain)) return null
   return selectListLength(sql)
 }
 
@@ -341,6 +346,7 @@ function selectListLength(sql: string): number | null {
   let inList = false
   let items = 1
   let filled = false
+  const brackets = new RegExp(BRACKET_NAME, 'y')
   for (let i = 0; i < n; ) {
     const ch = sql[i]!
     const two = sql.slice(i, i + 2)
@@ -359,6 +365,13 @@ function selectListLength(sql: string): number | null {
       if (inList) return null
       const end = sql.indexOf(two === '{{' ? '}}' : '%}', i + 2)
       i = end < 0 ? n : end + 2
+      continue
+    }
+    brackets.lastIndex = i
+    const bracket = ch === '[' ? brackets.exec(sql) : null
+    if (bracket) {
+      if (inList) filled = true
+      i += bracket[0].length
       continue
     }
     if (ch === "'" || ch === '"' || ch === '`') {

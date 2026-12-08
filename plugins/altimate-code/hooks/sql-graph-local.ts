@@ -3,7 +3,7 @@
 // names what a table is (a model, a seed, a source). A detail this cannot tell for certain is left out: a block's
 // column count is given only when every column of it is known.
 import type { SqlGraphView } from '../types'
-import { blanked } from './sql-graph-view'
+import { BRACKET_NAME, blanked } from './sql-graph-view'
 
 type GraphNode = SqlGraphView['nodes'][number]
 type Column = { name: string; expression?: string }
@@ -66,9 +66,11 @@ function clauseEnd(bare: string, depth: Int32Array, from: number, level: number)
   return close
 }
 
+const UNCOMMENT = new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`|${BRACKET_NAME}|--[^\n]*|\/\*[\s\S]*?\*\/`, 'g')
+
 /** The SQL with its comments blanked and everything else as written, so a select item never carries a comment. */
 function uncommented(sql: string): string {
-  return sql.replace(/'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\//g, m => (m[0] === '-' || m[0] === '/' ? m.replace(/[^\n]/g, ' ') : m))
+  return sql.replace(UNCOMMENT, m => (m[0] === '-' || m[0] === '/' ? m.replace(/[^\n]/g, ' ') : m))
 }
 
 /** The depth of nesting (parentheses) at each position of blanked SQL. */

@@ -610,6 +610,12 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   }
   const seq = ++startedSeq
   if (input.reload) reloadsStarted++
+  // A refresh forgets what was read before the project is chosen: the choice itself reads those caches.
+  if (input.refresh) {
+    clearSqlGraphs()
+    forgetProjects()
+    manifestCache = null
+  }
   const current = await read($, focusAtom)
   const sessionRoot = await $.session.root().catch(() => '.')
   const given = input.manifest ? normalize(/^([\\/]|[A-Za-z]:)/.test(input.manifest) ? input.manifest : `${sessionRoot}/${input.manifest}`) : null
@@ -659,9 +665,6 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   }
   const mtimeMs = stat?.mtimeMs ?? 0
   if (input.refresh) {
-    clearSqlGraphs()
-    forgetProjects()
-    manifestCache = null
     for (const key of toolsCache.keys()) if (key.startsWith(`${manifest}\u0000`)) toolsCache.delete(key)
   }
   let wanted = input.file ? relative(root, input.file) : argFile && argRoot ? `${relative(root, argFile)}${pathArg![2] ? `.${pathArg![2]}` : ''}` : input.model!

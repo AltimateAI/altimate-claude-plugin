@@ -3402,6 +3402,29 @@ for (const surface of ['desktop', 'terminal'] as const) {
   })
 }
 
+for (const surface of ['desktop', 'terminal'] as const) {
+  test(`${surface}: repeating a failed ask from a monorepo root finds a model made in another project on the first Refresh`, async ($, on) => {
+    const files: Record<string, string> = {
+      'a/dbt_project.yml': "name: 'a'\n",
+      'a/models/old.sql': 'select 1',
+      'b/dbt_project.yml': "name: 'b'\n",
+      'b/models/other.sql': 'select 2',
+    }
+    const { clock } = await start($, on, { noRootProject: true, sqlFiles: files })
+    await $.command.run(composerAsk('old'))
+    await clock.settle()
+    await $.command.run(composerAsk('fresh'))
+    await clock.settle()
+    files['b/models/fresh.sql'] = 'select 3'
+    const ui: any = await $.ui.mount({ ...PANE, surface })
+    const shows = async (model: string) => !!(await ui.find({ type: 'Text', text: surface === 'desktop' ? new RegExp(`^${model}$`) : new RegExp(`lineage · ${model}`) }))
+    await ui.press({ key: 'lineage-refresh' })
+    await clock.settle()
+    expect(await shows('fresh')).toBe(true)
+    await ui.unmount()
+  })
+}
+
 test('terminal: r repeats the ask that failed, not the model shown', async ($, on) => {
   let broken = false
   let manifestMtime = 1

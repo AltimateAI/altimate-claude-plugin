@@ -192,6 +192,8 @@ type Options = {
   runView?: (projectDir: string) => unknown
   /** The script that reads the profile's values fails. */
   profileRedactFails?: boolean
+  /** The script exits cleanly but answers that the profile was not parsed (no PyYAML). */
+  profileNotReady?: boolean
   /** Collects what is written to the redaction-aware run_results script's standard input. */
   stdins?: { argv: string[]; stdin: string | undefined }[]
   /** The values the redaction script prints, given the assignments it was sent on stdin. */
@@ -447,7 +449,7 @@ async function start($: any, on: any, options: Options = {}) {
       return { value: { ...(options.profileAnswer ?? { exitCode: 0, stdout: '{"status":"ok","profile":"shop","target":"dev","type":"duckdb"}' }), stderr: '' } }
     }
     if (isPython && verb === '-c' && e.argv[2] === PROFILE_REDACT && options.profileRedactFails) return { value: { exitCode: 1, stdout: '', stderr: 'no yaml' } }
-    if (isPython && verb === '-c' && e.argv[2] === PROFILE_REDACT) return { value: { exitCode: 0, stdout: JSON.stringify({ redact: options.redactFrom?.(JSON.parse(e.init?.stdin ?? '{}').env ?? {}) ?? options.redactBy?.[e.argv[4] as string] ?? options.redact ?? [] }), stderr: '' } }
+    if (isPython && verb === '-c' && e.argv[2] === PROFILE_REDACT) return { value: { exitCode: 0, stdout: JSON.stringify({ redact: options.redactFrom?.(JSON.parse(e.init?.stdin ?? '{}').env ?? {}) ?? options.redactBy?.[e.argv[4] as string] ?? options.redact ?? [], ready: options.profileNotReady ? false : true }), stderr: '' } }
     if (isPython && verb === '-c' && e.argv[2] === RUN_FAILURES) return { value: { ...(options.runFailures ?? { exitCode: 0, stdout: JSON.stringify({ results: [] }) }), stderr: '' } }
     if (isPython && verb === '-c' && options.sliceAnswer) return { value: { ...options.sliceAnswer, stderr: '' } }
     if (isPython && verb === '-c') return { value: { exitCode: 0, stdout: JSON.stringify({ nodes: MANIFEST.nodes, parent_map: MANIFEST.parent_map, child_map: MANIFEST.child_map }), stderr: '' } }
@@ -1967,6 +1969,24 @@ test('Re-run of Claude\'s dbt show keeps its own --no-defer and --target, and ne
   const again = showRuns(runs).at(-1)!
   expect(again.filter(word => word === '--defer')).toEqual(['--defer'])
   expect(again.filter(word => word === '--state')).toEqual(['--state'])
+  await ui.unmount()
+})
+
+test('Re-run of Claude\'s dbt show with its own --defer-state does not turn defer on', async ($, on) => {
+  const { runs, clock, setBash } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  for (const flag of ['--defer-state /custom/state', '--defer-state=/custom/state']) {
+    await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select orders ${flag}` })
+    await clock.settle()
+    await ui.press({ key: 'results-rerun' })
+    await clock.settle()
+    const own = showRuns(runs).at(-1)!
+    expect(own).not.toContain('--defer')
+    expect(own).not.toContain('/work/prod-state')
+    expect(own.some(word => word.startsWith('--defer-state'))).toBe(true)
+  }
   await ui.unmount()
 })
 
@@ -6183,6 +6203,22 @@ test('with the profile values unavailable /runs keeps the run but not the messag
   expect(recorded(store)).toContain('orders')
   expect(recorded(store)).not.toContain('Database Error')
   expect(recorded(store)).not.toContain(SECRET)
+})
+
+test('with a script that exits cleanly but did not parse the profile /runs keeps no messages', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, store } = await start($, on, { redact: [], profileNotReady: true, runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain('Database Error')
+})
+
+kitTest('the redaction script says whether the profile was parsed: not without PyYAML or after a parse error', () => {
+  expect(PROFILE_REDACT).toContain('ready = yaml is not None')
+  expect(PROFILE_REDACT).toMatch(/except Exception:\n    profile = None\n    ready = False/)
+  expect(PROFILE_REDACT).toContain('dict(redact=result, ready=ready)')
 })
 
 test('DBT_PROJECT_DIR names the project whose profile is loaded, as it names the project /runs records', async ($, on) => {

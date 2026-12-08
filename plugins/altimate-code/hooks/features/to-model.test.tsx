@@ -732,6 +732,45 @@ for (const [label, text] of [['quoted', 'select a collate "C", b from t'], ['unq
   })
 }
 
+for (const [label, command] of [
+  ['an environment project folder', 'DBT_PROJECT_DIR=/other dbt compile -s order_totals'],
+  ['an environment project folder through a launcher', 'env DBT_PROJECT_DIR=/other uv run dbt compile -s order_totals'],
+  ['a launcher that changes directory', 'uv run --directory /other dbt compile -s order_totals'],
+] as const) {
+  test(`a compile in another project does not complete this conversion: ${label}`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
+
+test('a later shell failure after truncated dbt output is not dbt\'s failure', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: "09:00:02  Compiled node 'order_totals' is:\nselect 1 as id", isError: true } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals | tail -2 && false' })
+  await clock.settle()
+  expect((await paneText($)).failed).toBe(false)
+})
+
+for (const [label, text, name] of [
+  ['similar to', 'select a similar to pattern, b from t', 'pattern'],
+  ['at time zone', 'select ts at time zone tz, b from t', 'tz'],
+  ['like escape', "select a like pattern escape esc, b from t", 'esc'],
+] as const) {
+  test(`an operand of an unaliased expression is not read as its alias (${label})`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /✓ Created/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: new RegExp(`^\\s+${name}(?:,|$)`) })).toBeUndefined()
+    await ui.unmount()
+  })
+}
+
 test('a folder selector completes the model beneath it, and a failure of another model in that run is not this one\'s', async ($, on) => {
   const state = { out: { stdout: COMPILED } as { stdout: string; isError?: boolean } }
   const { clock } = await start($, on, { rootProject: true, rootYml: "name: shop\n", mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out })

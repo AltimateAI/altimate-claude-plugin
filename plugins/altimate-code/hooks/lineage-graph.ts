@@ -2,6 +2,7 @@
 // column lineage dbt_lineage returns (as structured metadata, or parsed from its text for older
 // altimate-code builds), impact_analysis' severity thresholds, and the desktop SVG.
 
+import { BRACKET_NAME } from './sql-graph-view'
 import type {
   ColumnEdge,
   ColumnLineage,
@@ -606,6 +607,7 @@ export function touchedColumns(before: string[], after: string[], columns: strin
  */
 export function selectItems(sql: string): Map<string, string> {
   type Token = { text: string; depth: number; word: string | null }
+  const bracket = new RegExp(BRACKET_NAME, 'y')
   const tokens: Token[] = []
   let depth = 0
   for (let i = 0; i < sql.length; ) {
@@ -616,7 +618,8 @@ export function selectItems(sql: string): Map<string, string> {
       i += skip[0].length
       continue
     }
-    const whole = /^('(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\})/.exec(rest)
+    bracket.lastIndex = i
+    const whole = /^('(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\})/.exec(rest) ?? bracket.exec(sql)
     if (whole) {
       tokens.push({ text: whole[0], depth, word: null })
       i += whole[0].length

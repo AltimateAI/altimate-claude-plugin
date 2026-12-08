@@ -14,7 +14,7 @@ import { creditsRefusal, later, runTool, within } from '../altimate-cli'
 import { appOnly, targetFolder } from '../dbt-mods-core'
 import { projectRoot } from '../bash-edits'
 import { analyse } from '../sql-graph-local'
-import { localGraph } from '../sql-graph-source'
+import { localGraph, relationParts } from '../sql-graph-source'
 import { blanked, plain } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
@@ -377,15 +377,24 @@ async function schemaFileWith($: EngineInterface, project: Project, model: strin
       }
     }
   }
+  // A file that describes the column wins; else the first that lists it without a description, which says the column has none now.
+  let listed: { path: string; text: string } | null = null
   for (const path of scan.paths) {
     if (!scan.read.has(path)) {
       const text = await $.fs.read(path).catch(() => null)
       scan.read.set(path, text ? { text: String(text), columns: describedColumns(String(text)) } : null)
     }
     const file = scan.read.get(path)
-    if (file?.columns.some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: file.text }
+    if (!file) continue
+    if (file.columns.some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: file.text }
+    if (!listed && listsColumn(file.text, model, column)) listed = { path, text: file.text }
   }
-  return null
+  return listed
+}
+
+/** Whether the model's own entry in a schema file lists the column, described or not. */
+function listsColumn(yamlText: string, model: string, column: string): boolean {
+  return new RegExp(`^\\s*-\\s+name:\\s*['"]?${escapeRe(column)}['"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(yamlText, model))
 }
 
 /** The text of the doc blocks the project's .md files define, by name (read only when the manifest does not have the block). */
@@ -523,7 +532,7 @@ async function sortByDescription($: EngineInterface, project: { root: string; mo
     if (inProject(project, node)) {
       const found = await schemaFileWith($, project, model, column, scan)
       const own = found ? find(describedColumns(found.text)) : undefined
-      if (own) return own.description
+      if (found) return own?.description ?? ''
     }
     // The schema file read fine: a column it does not describe has no description, whatever the older manifest says.
     return readFine ? '' : null
@@ -1192,7 +1201,7 @@ function modelBlock(yamlText: string, model: string): string {
 /** Whether a model's own entry in its schema file lists the column, or its SQL names it, described or not. */
 function mentionsColumn(node: RawNode, yamlText: string | null, column: string): boolean {
   const name = escapeRe(column)
-  if (yamlText != null && node.name && new RegExp(`^\\s*-\\s+name:\\s*['"]?${name}['"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(yamlText, node.name))) return true
+  if (yamlText != null && node.name && listsColumn(yamlText, node.name, column)) return true
   return new RegExp(`(?<![\\w])${name}(?![\\w])`, 'i').test(node.raw_code ?? node.raw_sql ?? '')
 }
 
@@ -1289,10 +1298,9 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   // The base relation must equal one parent's relation exactly, part by part, as the manifest spells it.
   const relations = new Map<RawNode, string[]>()
   for (const parent of parents) {
-    const spelled = parent.relation_name ?? ''
     // A parent with no relation (an ephemeral model) is never what the SQL reads by name: the others are still compared.
-    if (!/^(?:(["`])?[A-Za-z0-9_$]+\1\.)+(["`])?[A-Za-z0-9_$]+\2$/.test(spelled)) continue
-    relations.set(parent, spelled.replace(/["`]/g, '').split('.'))
+    const parts = parent.relation_name ? relationParts(parent.relation_name) : []
+    if (parts.length > 0) relations.set(parent, parts)
   }
   const hit = parents.filter(one => JSON.stringify(relations.get(one)) === JSON.stringify(traced.parts))
   if (hit.length !== 1) return null
@@ -1315,19 +1323,21 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
   const build = async (parent: RawNode, wanted: string): Promise<Upstream | null> => {
     const patch = patchFileOf(project, parent)
     const text = patch ? await $.fs.read(patch).catch(() => null) : null
-    let written = text != null ? describedColumns(String(text)).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
+    let yaml = text != null ? String(text) : null
+    let written = yaml != null ? describedColumns(yaml).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
     let file = patch
     if (!written && inProject(project, parent)) {
       // A description added to a schema file after the last compile: the manifest does not know the file yet.
       const found = await schemaFileWith($, project, parent.name!, wanted)
       if (found) {
         file = found.path
+        yaml = found.text
         written = describedColumns(found.text).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted))
       }
     }
     const known = columnOf(parent, wanted)
-    if (!known && !written && !(text != null && parent.name && new RegExp(`^\\s*-\\s+name:\\s*['\"]?${escapeRe(wanted)}['\"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(String(text), parent.name))) ) return null
-    const raw = written ? written.description : text != null ? '' : collapse(known?.description ?? '')
+    if (!known && !written && !(yaml != null && parent.name && listsColumn(yaml, parent.name, wanted))) return null
+    const raw = written ? written.description : yaml != null ? '' : collapse(known?.description ?? '')
     const name = written?.column ?? known?.name ?? wanted
     return { model: parent.name!, column: name, raw, file: tidy(file ?? project.manifest), candidate: { model: parent.name!, id: parent.unique_id ?? '', column: name, lens: UNSURE } }
   }

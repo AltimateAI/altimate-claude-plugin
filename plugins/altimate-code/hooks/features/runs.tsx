@@ -12,7 +12,7 @@ import { mustBePlaced, openTracked } from '../usage'
 import { parseDbtCommand, type DbtInvocation } from '../dbt-command'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { desktopTable, type Cell } from '../desktop-table'
-import { appOnly, causeLine, projectDirOf, scrubDbt, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
+import { appOnly, causeLine, launcherMoves, projectDirOf, scrubDbt, testLabelFromId, testParts, whenText, withoutValueFragment } from '../dbt-mods-core'
 import { dbtModsScrubReady } from '../dbt-mods'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import type { BandUi, FeatureContext } from './index'
@@ -213,20 +213,6 @@ const withoutState = (head: string) =>
   head
     .replace(/(^|\s)DBT_STATE=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\])*\s*/g, '$1')
     .replace(new RegExp(`(^|\\s)--state(?:=(?:${VALUE})|\\s+(?:${VALUE}))\\s*`, 'g'), '$1')
-/** The options of each launcher that make it run its command in another folder (`dbt-command.ts` knows them as options that take a value). */
-const LAUNCHER_MOVES: Record<string, RegExp> = {
-  uv: /(?:^|\s)(?:--directory|--project)(?:=|\s)/,
-  uvx: /(?:^|\s)(?:--directory|--project)(?:=|\s)/,
-  poetry: /(?:^|\s)(?:-C|-P|--directory|--project)(?:=|\s)/,
-  pdm: /(?:^|\s)(?:-p|--project)(?:=|\s)/,
-}
-const launcherMoves = (head: string) => {
-  const launcher = /(?:^|[\s;&|(])(?:(uv|poetry|pdm)\s+run|(uvx))(?=\s)/.exec(head)
-  if (!launcher) return false
-  const rest = head.slice(launcher.index + launcher[0].length)
-  return LAUNCHER_MOVES[(launcher[1] ?? launcher[2])!]!.test(rest.slice(0, Math.max(0, rest.search(/(?:^|[\s/])dbt(?:\s|$)/))))
-}
-
 /** One dbt invocation that may have written the results. */
 export type Invocation = {
   subcommand: string
@@ -317,7 +303,8 @@ export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLin
     rows: rows.slice(0, MAX_ROWS).map(row => {
       // A message may quote the profile: cleaned before it is cut, so no cut can leave part of a value. With the profile's
       // values not loaded there is nothing to clean it with, so it is not kept.
-      const message = row.message === null || !scrubbed ? null : scrubDbt(row.message)
+      // The CLI cuts a message at 2000 characters before it arrives: a value it cut no longer matches whole, so the start of one left at the end goes too.
+      const message = row.message === null || !scrubbed ? null : row.message.length >= 2000 ? withoutValueFragment(scrubDbt(row.message)) : scrubDbt(row.message)
       return { ...row, message: message === null ? null : message.length > MAX_MESSAGE ? `${message.slice(0, MAX_MESSAGE)}…` : message }
     }),
   }

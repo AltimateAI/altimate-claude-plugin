@@ -1537,6 +1537,8 @@ def load(path):
         return ''
 text = load(sys.argv[2])
 profiles = None
+# Whether the files were read and parsed: without PyYAML or after a parse error nothing was found, which is not "no secrets".
+ready = yaml is not None
 try:
     profiles = yaml.safe_load(text) if yaml else None
     project = (yaml.safe_load(load(sys.argv[1])) if yaml else None) or {}
@@ -1548,6 +1550,7 @@ try:
     profile = profiles.get(name) if isinstance(profiles, dict) and isinstance(name, str) else None
 except Exception:
     profile = None
+    ready = False
 if isinstance(profiles, dict):
     # Every env_var the file calls, under any key but an identifier; then the strings of the profile's outputs as rendered.
     scan(profiles)
@@ -1564,7 +1567,7 @@ for value in found:
         for form in (repr(part)[1:-1], repr(part.encode('utf-8'))[2:-1]):
             if len(form) >= 6 and form not in result:
                 result.append(form)
-print(json.dumps(dict(redact=result)))
+print(json.dumps(dict(redact=result, ready=ready)))
 `
 
 /** Where an invocation reads its profiles.yml from, by its own words: the folder it ran in, and the folder it names. */
@@ -1633,8 +1636,8 @@ async function ensureRedactions($: EngineInterface, root: string, from?: Profile
       const done = (async () => {
         const run = await $.process.run([await pythonFor($, root), '-c', PROFILE_REDACT, `${root}/dbt_project.yml`, path, ...(from?.profile ? [from.profile] : [])], { cwd: root, timeoutMs: 30_000, stdin: JSON.stringify({ env }) })
         if (run.exitCode !== 0) return false
-        const answer = JSON.parse(run.stdout) as { redact?: unknown }
-        if (!Array.isArray(answer.redact)) return false
+        const answer = JSON.parse(run.stdout) as { redact?: unknown; ready?: unknown }
+        if (!Array.isArray(answer.redact) || answer.ready !== true) return false
         setRedactions(key, answer.redact.filter((one): one is string => typeof one === 'string'))
         return true
       })().catch(() => false)

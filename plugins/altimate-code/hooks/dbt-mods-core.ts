@@ -341,6 +341,20 @@ export function projectDirOf(words: string[], env: string[] = []): { dir: string
   return { dir: unknown ? null : found, unknown }
 }
 
+/** The options of each launcher that make it run its command in another folder (`dbt-command.ts` knows them as options that take a value). */
+const LAUNCHER_MOVES: Record<string, RegExp> = {
+  uv: /(?:^|\s)(?:--directory|--project)(?:=|\s)/,
+  uvx: /(?:^|\s)(?:--directory|--project)(?:=|\s)/,
+  poetry: /(?:^|\s)(?:-C|-P|--directory|--project)(?:=|\s)/,
+  pdm: /(?:^|\s)(?:-p|--project)(?:=|\s)/,
+}
+export const launcherMoves = (head: string) => {
+  const launcher = /(?:^|[\s;&|(])(?:(uv|poetry|pdm)\s+run|(uvx))(?=\s)/.exec(head)
+  if (!launcher) return false
+  const rest = head.slice(launcher.index + launcher[0].length)
+  return LAUNCHER_MOVES[(launcher[1] ?? launcher[2])!]!.test(rest.slice(0, Math.max(0, rest.search(/(?:^|[\s/])dbt(?:\s|$)/))))
+}
+
 /** A flag's values in a word list: `--flag a b` (until the next flag) or `--flag=a`, for every occurrence. */
 function flagValues(words: string[], index: number): { values: string[]; next: number } {
   const word = words[index]!

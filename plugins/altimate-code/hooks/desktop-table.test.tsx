@@ -11,6 +11,8 @@ test('an emoji cell cut to 3 cells keeps whole clusters and no lone ZWJ', () => 
   const cell = '👩‍💻👩‍💻👩‍💻'
   const out = desktopTable(ui, { key: 't', headers: ['name'], rows: [[cell]], max: 3 })
   const cut = cellFit(cell, 3)
+  expect(cut).toBe('👩‍💻…')
+  expect(strings(out)).toContain('👩‍💻…')
   expect(strings(out)).toContain(cut)
   expect(strings(out).some(s => s.endsWith('‍'))).toBe(false)
   expect(strings(out).some(s => s.includes('👩‍') && !s.includes('👩‍💻'))).toBe(false)

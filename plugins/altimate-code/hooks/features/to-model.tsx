@@ -7,7 +7,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 import { MISSING_BINARY, later, runTool } from '../altimate-cli'
 import { parseDbtCommand } from '../dbt-command'
 import { normalize, projectRoot } from '../bash-edits'
-import { dbtPieces, dbtVerdict, scrubDbt, stripAnsi } from '../dbt-mods-core'
+import { dbtPieces, dbtVerdict, launcherMoves, projectDirOf, scrubDbt, stripAnsi } from '../dbt-mods-core'
 import { desktopTable } from '../desktop-table'
 import { isApp, paneHeader } from '../desktop-kit'
 import { openReport } from '../task-impact'
@@ -516,7 +516,7 @@ function columnNames(sql: string): string[] | null {
     if (alias) return alias[1] ?? alias[2] ?? alias[3]!
     // An alias without `as`: a name after an expression or a column, when that is not an operator or a keyword that takes one more word.
     const bare = /^([\s\S]*[)\w"`\]])\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
-    if (bare && !/(?:^|[^\w$])(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval|collate)$/i.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
+    if (bare && !/(?:^|[^\w$])(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval|collate|to|zone|escape)$/i.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
     // Without an alias only a plain column reference names its output; an expression's name is not in the SQL.
     const column = /^(?:(?:"[^"]+"|`[^`]+`|[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*)*(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
     const name = column?.[1] ?? column?.[2] ?? column?.[3] ?? ''
@@ -598,23 +598,23 @@ export async function bashGate($: EngineInterface, e: BashCall): Promise<{ deny:
 }
 
 /** Where an invocation of dbt ran: the folder after the `cd`s before it, moved by --project-dir; null when a `cd` leaves it unknown. */
-function runDir(one: ReturnType<typeof parseDbtCommand>[number], base: string): string | null {
+function runDir(one: ReturnType<typeof parseDbtCommand>[number], base: string, head: string): string | null {
   let dir = base
   for (const target of one.cds) {
     if (target === null) return null
     dir = target.startsWith('/') ? target : `${dir.replace(/\/+$/, '')}/${target}`
   }
-  const at = one.argv.findIndex(word => word === '--project-dir' || word.startsWith('--project-dir='))
-  const given = at < 0 ? null : one.argv[at]!.includes('=') ? one.argv[at]!.slice(one.argv[at]!.indexOf('=') + 1) : (one.argv[at + 1] ?? null)
-  if (at >= 0 && !given) return null
+  // The same precedence as a recorded run: --project-dir, then DBT_PROJECT_DIR, then where it ran; a folder the shell expands, or a launcher that moves dbt, is not guessed.
+  const { dir: given, unknown } = projectDirOf(one.argv, one.env)
+  if (unknown || launcherMoves(head)) return null
   return given ? (given.startsWith('/') ? given : `${dir.replace(/\/+$/, '')}/${given}`) : dir
 }
 
 const canonical = (path: string) => `/${normalize(path).replace(/^\/+/, '')}`
 
 /** Whether a dbt run was made in the project the model file belongs to: its folder (or --project-dir) is the file's project. */
-async function runsHere($: EngineInterface, view: ToModelState, one: ReturnType<typeof parseDbtCommand>[number], base: string): Promise<boolean> {
-  const dir = runDir(one, base)
+async function runsHere($: EngineInterface, view: ToModelState, one: ReturnType<typeof parseDbtCommand>[number], base: string, command: string): Promise<boolean> {
+  const dir = runDir(one, base, command.slice(one.start, one.subcommandEnd - (one.subcommand ?? '').length))
   if (dir === null || !view.file) return false
   const found = await projectRoot($, canonical(dir), false)
   const project = found ?? canonical(dir)
@@ -688,7 +688,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const asks = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one))
   // A run in another project, or where the shell was not known, says nothing about this model.
   const base = began.cwd ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'
-  if (!(await Promise.all(runs.map(one => runsHere($, view!, one, base)))).every(Boolean)) return
+  if (!(await Promise.all(runs.map(one => runsHere($, view!, one, base, command)))).every(Boolean)) return
   const invocations = parseDbtCommand(command)
   const verdict = dbtVerdict(output, invocations.map(one => one.subcommand ?? ''))
   const clean = stripAnsi(output)
@@ -709,7 +709,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
       })
     // The output cannot be told apart by run: with more than one dbt command in the line, a failure is this model's only when
     // its own error line names it (a run that was skipped after an earlier one failed has no output to blame).
-    : [{ failed: verdict.failed || (!settled && (!!result.isError || DBT_ERROR.test(clean))), mine: (invocations.length === 1 && runs.some(alone)) || failsModel(output, view.name), text: output }]
+    : [{ failed: verdict.failed || (!settled && ((!!result.isError && lastIsDbt) || DBT_ERROR.test(clean))), mine: (invocations.length === 1 && runs.some(alone)) || failsModel(output, view.name), text: output }]
   const failure = readings.find(one => one.failed && one.mine)
   if (failure) {
     await apply(prev => ({ ...prev, phase: 'failed', error: errorLine(scrubDbt(failure.text), view!.name) }))

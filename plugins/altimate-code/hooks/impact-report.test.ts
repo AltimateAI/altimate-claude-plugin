@@ -336,6 +336,10 @@ describe('a column looked up by name', () => {
   test('counts a new model\'s select-list items, named or not, and gives up on Jinja in the list', () => {
     expect(outputColumnCount('select order_id, coalesce(amount, 0) from orders')).toBe(2)
     expect(outputColumnCount('select order_id, amount * 2 from orders')).toBe(2)
+    expect(outputColumnCount('select [a,b], c from t')).toBe(2)
+    expect(outputColumnCount('select [from], b, c from t')).toBe(3)
+    expect(outputColumnCount('select [a]]b], c from t')).toBe(2)
+    expect(outputColumnCount('select a[coalesce(i, 1)] as v, b from t')).toBe(2)
     expect(outputColumnCount("{{ config(materialized='table') }}\nselect a, b, c from {{ ref('x') }}")).toBe(3)
     expect(outputColumnCount("select '--' as marker, id, amount from orders")).toBe(3)
     expect(outputColumnCount('select 1 as a, 2 as b order /* sort */ by a, b')).toBe(2)

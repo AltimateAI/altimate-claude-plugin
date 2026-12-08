@@ -200,6 +200,14 @@ test('a nested WITH name hides only reads inside it; a bracket-quoted name hides
   expect(analyse('select 1 as x order by x').items!.map(item => item.name)).toEqual(['x'])
 })
 
+test('an array subscript keeps its nesting while a bracket-quoted name stays one token, in the select list of every block', async () => {
+  const sql = 'with x as (select a[coalesce(i, 1)] as value from t) select * from x'
+  const graph = (await buildGraph(sql, 'm', undefined, catalog))!
+  expect(graph.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)).toEqual(['value'])
+  expect(graph.nodes.find(node => node.id === 'cte:x')!.columns.map(column => column.name)).toEqual(['value'])
+  expect(analyse('select [a,b], c from t').items!.map(item => item.name)).toEqual(['a,b', 'c'])
+})
+
 test('a comma list that follows a join condition is read too', () => {
   const reads = analyse('select 1 from a join b on a.id = b.id, c where c.x = 1').reads
   expect(reads.map(read => [read.parts.join('.'), read.join])).toEqual([['a', null], ['b', 'JOIN'], ['c', null]])

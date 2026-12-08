@@ -1459,6 +1459,16 @@ test('/propagate follows a column renamed in the model to the parent column the 
   expect(out.text).toContain('orders.order_status is the end of its chain: it comes from stg_orders.status (same description, doc orders_status). Nothing below it to copy to.')
 })
 
+for (const [label, relation] of [['a path in one pair of backticks', '`db.main.stg_orders`'], ['a hyphenated project in backticks', '`my-project.main.stg_orders`']] as const) {
+  test(`/propagate follows a column to a parent whose relation is ${label}`, async ($, on) => {
+    const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '{{ doc("orders_status") }}' })
+    manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], relation_name: relation }
+    await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE(), manifest, compiledSql: `select status from ${relation}` })
+    const out: any = await propagate($, 'orders.status')
+    expect(out.text).toContain('it comes from stg_orders.status')
+  })
+}
+
 test("/propagate says it can't tell when the compiled SQL was built on another database than the manifest", async ($, on) => {
   const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '{{ doc("orders_status") }}' })
   await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE([Q('stg_orders'), 'status', 'Not sure', 'status'], [Q('stg_payments'), 'status', 'Not sure', 'status']), manifest, compiledSql: 'select status from "other_db"."main"."stg_orders" join "other_db"."main"."stg_payments" using (order_id)' })
@@ -2055,6 +2065,34 @@ for (const gone of ['deleted', 'moved']) {
     expect(out.text).not.toContain('Old manifest text.')
   })
 }
+
+for (const [label, entry] of [['an empty description', "      - name: customer_id\n        description: ''\n"], ['no description', '      - name: customer_id\n']] as const) {
+  test(`a column the current schema file lists with ${label} overrides the older manifest, downstream and upstream`, async ($, on) => {
+    const current = `${ROOT}/models/new.yml`
+    const files: Record<string, string> = { [current]: `models:\n  - name: down\n    columns:\n${entry}` }
+    Object.defineProperty(files, `${ROOT}/models/old.yml`, { enumerable: true, get: () => { throw new Error('ENOENT') } })
+    const listing = { [`${ROOT}/models`]: [{ name: 'new.yml', kind: 'file' }] }
+    const manifest = { ...NODES('', ''), 'model.shop.down': node('down', { customer_id: 'Old manifest text.' }, { patch_path: 'shop://models/old.yml' }) }
+    const reach = { column_reach: { models: [], untraced: [{ name: 'down', unique_id: 'model.shop.down' }], exposures: [] } }
+    await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest, files, listing })
+    const out: any = await propagate($, 'stg_orders.customer_id')
+    expect(out.text).not.toContain('Old manifest text.')
+    expect(out.text).not.toContain('different description')
+    const own: any = await propagate($, 'down.customer_id')
+    expect(own.text).not.toContain('Old manifest text.')
+  })
+}
+
+test('an upstream column the current schema file lists without a description does not offer the older manifest text', async ($, on) => {
+  const files: Record<string, string> = { [`${ROOT}/models/staging/new.yml`]: 'models:\n  - name: stg_orders\n    columns:\n      - name: status\n' }
+  Object.defineProperty(files, `${ROOT}/models/staging/old.yml`, { enumerable: true, get: () => { throw new Error('ENOENT') } })
+  const listing = { [`${ROOT}/models`]: [{ name: 'staging', kind: 'dir' }], [`${ROOT}/models/staging`]: [{ name: 'new.yml', kind: 'file' }] }
+  const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '' })
+  manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], patch_path: 'shop://models/staging/old.yml', columns: { status: { name: 'status', description: 'Old manifest text.' } } }
+  await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE(), manifest, compiledSql: 'select status from "db"."main"."stg_orders"', files, listing })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).not.toContain('Old manifest text.')
+})
 
 for (const target of ['artifacts/dbt', '/tmp/dbt-output']) {
   test(`Apply names the project folder, not the folder of its manifest, for the target-path ${target}`, async ($, on) => {

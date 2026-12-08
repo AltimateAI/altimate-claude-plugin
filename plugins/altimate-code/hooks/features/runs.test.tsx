@@ -1356,6 +1356,20 @@ test('a profile value in a failure message is not kept in the run and not sent b
   }
 })
 
+test('a value the CLI cut at its message limit leaves no start of it in the run', () => {
+  const value = Array.from({ length: 3010 }, (_, i) => String.fromCharCode(97 + (i * 7) % 26)).join('')
+  setRedactions('/profile', [value])
+  try {
+    // What the CLI sends: the message cut to 2000 characters, through the value.
+    const sent = `Database Error: token ${value}`.slice(0, 2000)
+    const run = toRecord(view('inv-cut', [['model.shop.orders', 'error', sent]]) as any, { commandLine: 'dbt build', retryLine: null }, true)!
+    expect(run.rows[0]!.message).not.toContain(value.slice(0, 20))
+    expect(run.rows[0]!.message).toContain('Database Error')
+  } finally {
+    clearRedactions()
+  }
+})
+
 test('a run longer than the rows the CLI sends does not read as a clean pass when warnings could be among the rest', () => {
   const rows: Row[] = Array.from({ length: MAX_ROWS }, (_, i) => [`model.shop.ok${i}`, 'success', null])
   const full = view('inv-cut', rows) as any
