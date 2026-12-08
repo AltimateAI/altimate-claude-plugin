@@ -5,6 +5,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { commandDir } from './bash-edits'
+import { scalesLinearly } from './scaling.testkit'
 import { isApp } from './desktop-kit'
 import { buildGraph, subgraph } from './lineage-graph'
 import { colNote, desktopNote } from './lineage'
@@ -2707,12 +2708,14 @@ test('each cd in a command moves the folder it reads from, after any separator o
   expect(commandDir('echo cd nowhere', '/repo')).toBe('/repo')
 })
 
-test('a very long run of blank lines before a command is read at once', () => {
-  const began = Date.now()
+test('a very long run of blank lines before a command is read at once, in time that grows linearly with its length', async () => {
   expect(commandDir(`${'\n'.repeat(64000)}cd models`, '/repo')).toBe('/repo/models')
   expect(commandDir(`${'\n'.repeat(64000)}dbt run -s orders`, '/repo')).toBe('/repo')
   for (const blank of ['\r', '\r\n', '\u2028', '\u2029']) expect(commandDir(`${blank.repeat(32000)}cd models`, '/repo')).toBe('/repo/models')
-  expect(Date.now() - began).toBeLessThan(500)
+  await scalesLinearly(blanks => {
+    commandDir(`${'\n'.repeat(blanks)}cd models`, '/repo')
+    commandDir(`${'\r\n'.repeat(blanks)}dbt run -s orders`, '/repo')
+  }, 16000)
 })
 
 const optionTest = (name: string, options: Record<string, unknown>, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false, ...options } }, body as any)

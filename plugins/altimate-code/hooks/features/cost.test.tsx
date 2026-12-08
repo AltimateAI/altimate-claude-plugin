@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { scalesLinearly } from '../scaling.testkit'
 import { formatBytes, inlineSql } from './cost'
 
 const ROOT = '/repo'
@@ -694,25 +695,27 @@ test('what leaves the query alone is still estimated: other dbt calls before it,
   expect(estimates).toEqual(['orders', 'orders', 'select 1'])
 })
 
-test('a very long run of blank lines before the command costs no noticeable time', async ($, on) => {
+test('a very long run of blank lines before the command is read in time that grows linearly with its length', { timeoutMs: 120_000 }, async ($, on) => {
   const { clock } = await start($, on, { answers: { orders: UNDER } })
-  const began = Date.now()
-  await $.tool.call(bash(`${'\n'.repeat(64000)}dbt run -s orders`))
-  await clock.settle()
-  expect(Date.now() - began).toBeLessThan(3000)
+  await scalesLinearly(async blanks => {
+    await $.tool.call(bash(`${'\n'.repeat(blanks)}dbt run -s orders`))
+    await clock.settle()
+  }, 4000)
 })
 
-test('a line with a great many dbt calls is not read call by call', { timeoutMs: 20_000 }, async ($, on) => {
+test('a line with a great many dbt calls is not read call by call: no estimate is asked for and the time grows linearly with the calls', { timeoutMs: 120_000 }, async ($, on) => {
   const { clock, estimates } = await start($, on, { answers: { orders: UNDER } })
-  const began = Date.now()
   const result: any = await $.tool.call(bash('dbt run -s orders;'.repeat(4000)))
   await clock.settle()
   expect(estimates).toEqual([])
   expect(result.context.length).toBe(6)
   expect(result.context[0]).toContain('cost · no estimate')
   expect(result.context[5]).toBe('cost · 3995 more notes not shown')
-  // Other features' hooks (runs reads the same line) share this call, so the bound is for the whole chain.
-  expect(Date.now() - began).toBeLessThan(10_000)
+  // Other features' hooks (runs reads the same line) share this call, so the scaling check covers the whole chain.
+  await scalesLinearly(async calls => {
+    await $.tool.call(bash('dbt run -s orders;'.repeat(calls)))
+    await clock.settle()
+  }, 500)
 })
 
 test('an estimate not done within the gate wait refuses the command, and the finished answer is used on the next try', async ($, on) => {

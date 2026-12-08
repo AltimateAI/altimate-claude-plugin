@@ -2,6 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import type { ColumnReachView, LineageGraph } from '../types'
 import { buildGraph, type Segment } from './lineage-graph'
+import { scalesLinearly } from './scaling.testkit'
 import { drawLayered, columnOf, drawStack, endsView, foldersView, graphView, sliceRows, type Layered } from './lineage-layout'
 
 const model = (name: string, deps: string[], folder = 'marts') => ({
@@ -477,29 +478,32 @@ test('columnOf finds where the focus box starts', () => {
   expect(columnOf(rows, 'missing')).toBe(-1)
 })
 
-test('drawLayered draws a 500-node lineage with an unbounded width in well under 300 ms', () => {
+test('drawLayered draws a 500-node lineage with an unbounded width, and the time grows linearly with the number of nodes on a level', { timeoutMs: 120_000 }, async ($, on) => {
   const node = (id: string) => ({ id, name: id, label: null, type: 'model', path: `models/m/${id}.sql`, materialized: null, relation: null, columns: [] })
-  const big: LineageGraph = { nodes: { f: node('f') }, parents: { f: [] }, children: { f: [] } }
-  for (let i = 0; i < 250; i++) {
-    big.nodes[`c${i}`] = node(`c${i}`)
-    big.parents[`c${i}`] = ['f']
-    big.children[`c${i}`] = []
-    big.children.f!.push(`c${i}`)
+  const build = (fan: number) => {
+    const big: LineageGraph = { nodes: { f: node('f') }, parents: { f: [] }, children: { f: [] } }
+    for (let i = 0; i < fan; i++) {
+      big.nodes[`c${i}`] = node(`c${i}`)
+      big.parents[`c${i}`] = ['f']
+      big.children[`c${i}`] = []
+      big.children.f!.push(`c${i}`)
+    }
+    let prev = 'c0'
+    for (let i = 0; i < 249; i++) {
+      big.nodes[`d${i}`] = node(`d${i}`)
+      big.parents[`d${i}`] = [prev]
+      big.children[`d${i}`] = []
+      big.children[prev]!.push(`d${i}`)
+      prev = `d${i}`
+    }
+    return big
   }
-  let prev = 'c0'
-  for (let i = 0; i < 249; i++) {
-    big.nodes[`d${i}`] = node(`d${i}`)
-    big.parents[`d${i}`] = [prev]
-    big.children[`d${i}`] = []
-    big.children[prev]!.push(`d${i}`)
-    prev = `d${i}`
-  }
-  const started = performance.now()
-  const { rows, hidden } = drawLayered(graphView(big, 'f', { up: Infinity, down: Infinity, capUp: Infinity, capDown: Infinity }), Infinity)
-  expect(performance.now() - started).toBeLessThan(300)
+  const draw = (fan: number) => drawLayered(graphView(build(fan), 'f', { up: Infinity, down: Infinity, capUp: Infinity, capDown: Infinity }), Infinity)
+  const { rows, hidden } = draw(250)
   expect(hidden).toBe(0)
   expect(rows).toHaveLength(999)
   expect(text(rows).join('\n')).toContain('│ d248 ')
+  await scalesLinearly(fan => draw(fan), 100)
 })
 
 test('drawLayered rows on a small fork and merge are exactly these', () => {
