@@ -1161,10 +1161,12 @@ test('a failure is kept without dbt\'s text while the profile values are not loa
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /✗ dbt failed:/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /hunter2/ })).toBeUndefined()
+  const before = prompts.length
   await ui.press({ key: 'to-model-explain' })
   await clock.settle()
-  expect(prompts).toHaveLength(1)
-  expect(prompts[0]).not.toContain(SECRET)
+  expect(prompts).toHaveLength(before + 1)
+  expect(prompts.at(-1)).toContain('dbt gave an error')
+  expect(prompts.at(-1)).not.toContain(SECRET)
   await ui.unmount()
 })
 
