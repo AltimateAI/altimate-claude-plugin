@@ -9,6 +9,8 @@ All notable changes to this plugin will be documented in this file.
 - The lineage pane has a glance form for the desktop app's minimised pane (`placement: widget`): the model, its direct and transitive reach and the severity, with nothing to press.
 
 ### Changed
+- `/sql-graph`, `/profile-ctes`, the lineage pane, the task band and `/to-model` read `[...]` by the project's dbt adapter (the manifest's `adapter_type`): a quoted name on SQL Server, Synapse, Fabric and SQLite, an array or a subscript everywhere else. With no manifest to say, it is an array, so a SQL Server project's `[cte]` lines are not highlighted until `dbt compile` writes one.
+- `/sql-graph` matches a table name to its model or source as the warehouse reads names: on Postgres and Snowflake a quoted name keeps its case and an unquoted one is lowered (Postgres) or raised (Snowflake), so a name that differs only in case is another, external table; on every other adapter any case matches.
 - `/sql-graph` reads quoted names with a doubled quote, a BigQuery path in one pair of backticks, and the tables of semi, anti, natural and asof joins; a quoted name that differs from a CTE only in letter case is left unbound and the graph says it may be incomplete.
 - The task band and the report word a partial trace alike ("Partly traced"); a model the task created is one "New model" line with its column count, and its report says nothing was traced instead of listing failed columns.
 - A desktop note for lineage read from the SQL files says when only the first 5000 files were scanned; Try again repeats the ask that failed, not the model shown meanwhile.
