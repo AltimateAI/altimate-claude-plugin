@@ -251,7 +251,7 @@ export function bracketNames(adapter: string | null | undefined): boolean {
 
 /**
  * Where the Jinja block opening at `at` (`{{` or `{%`) ends: past its closer, read through quoted strings and nested blocks,
- * so a hook such as `post_hook="insert into {{ this }} select ..."` is one block. The text's end when it never closes.
+ * so a hook such as `post_hook="insert into {{ this }} select ..."` is one block. Just past the opener when it never closes: it is then literal text.
  */
 export function jinjaEnd(sql: string, at: number): number {
   let depth = 0
@@ -272,7 +272,52 @@ export function jinjaEnd(sql: string, at: number): number {
       if (--depth === 0) return j + 1
     } else if (depth > 0 && (ch === "'" || ch === '"')) quote = ch
   }
-  return sql.length
+  return at + 2
+}
+
+/**
+ * The Jinja blocks of SQL as [start, end) ranges, found in one pass with SQL read alongside: a comment or a quoted name hides
+ * what it holds, and a string hides an opener that never closes (`'{{'`), but a block that closes inside a string is Jinja.
+ */
+export function jinjaSpans(sql: string): [number, number][] {
+  const spans: [number, number][] = []
+  const block = (at: number): number => {
+    const two = sql.slice(at, at + 2)
+    if (two === '{#') {
+      const close = sql.indexOf('#}', at + 2)
+      return close < 0 ? at + 2 : close + 2
+    }
+    return two === '{{' || two === '{%' ? jinjaEnd(sql, at) : at + 1
+  }
+  for (let i = 0; i < sql.length; ) {
+    const ch = sql[i]!
+    const two = sql.slice(i, i + 2)
+    if (two === '--' || two === '/*') {
+      const close = two === '--' ? sql.indexOf('\n', i) : sql.indexOf('*/', i + 2)
+      i = close < 0 ? sql.length : two === '--' ? close : close + 2
+    } else if (ch === "'" || ch === '"' || ch === '`') {
+      let j = i + 1
+      for (; j < sql.length; ) {
+        if (sql[j] === ch) {
+          if (sql[j + 1] !== ch) break
+          j += 2
+        } else if (ch === "'" && sql[j] === '\\') j += 2
+        else {
+          const end = block(j)
+          if (end > j + 2) {
+            spans.push([j, end])
+            j = end
+          } else j++
+        }
+      }
+      i = j + 1
+    } else {
+      const end = block(i)
+      if (end > i + 2) spans.push([i, end])
+      i = Math.max(end, i + 1)
+    }
+  }
+  return spans
 }
 
 const blankTokens = (brackets: boolean) => new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`${brackets ? `|${BRACKET_NAME}` : ''}|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|\$(\w*)\$[\s\S]*?\$\1\$`, 'g')
@@ -285,14 +330,12 @@ export function blanked(sql: string, brackets = false): string {
     .replace(/\{%-?\s*(set\s+\w+(?:\s*\|[^%=]*)?|macro\s[^%]*|call\b[^%]*?)\s*-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
     // The rest of the jinja tags (if, for, set with a value) and its expressions hold no SQL of their own: their strings and parentheses stay out of the way.
   let text = ''
-  for (let i = 0; i < noBlocks.length; ) {
-    const two = noBlocks.slice(i, i + 2)
-    if (two === '{{' || two === '{%') {
-      const end = jinjaEnd(noBlocks, i)
-      text += blank(noBlocks.slice(i, end))
-      i = end
-    } else text += noBlocks[i++]
+  let at = 0
+  for (const [start, end] of jinjaSpans(noBlocks)) {
+    text += noBlocks.slice(at, start) + blank(noBlocks.slice(start, end))
+    at = end
   }
+  text += noBlocks.slice(at)
   return text
     .replace((brackets ? BLANK_TOKENS.names : BLANK_TOKENS.plain), m => (m[0] === '"' || m[0] === '`' || m[0] === '[' ? m.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')) : blank(m)))
 }

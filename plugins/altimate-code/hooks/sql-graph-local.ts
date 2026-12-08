@@ -297,7 +297,7 @@ type Known = { cte: Map<string, Column[] | null> }
 export async function buildGraph(sql: string, model: string, nodeId: string | undefined, catalog: Catalog, brackets = false, fold: Fold = null): Promise<SqlGraphView | null> {
   const parsed = parseStatement(sql, brackets)
   if (!parsed) return null
-  const cteKey = (cte: Parsed['ctes'][number]) => nameKey(cte.name, cte.quoted ?? false, fold)
+  const cteKey = (cte: { name: string; quoted?: boolean }) => nameKey(cte.name, cte.quoted ?? false, fold)
   // Two blocks that read as one name cannot be told apart here: nothing is shown rather than a wrong graph.
   if (new Set(parsed.ctes.map(cteKey)).size !== parsed.ctes.length) return null
   const memo = new Map<string, Promise<Column[] | null>>()
@@ -364,14 +364,14 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
       const names = out.map(column => column.name.toLowerCase())
       return new Set(names).size === names.length ? out : null
     }
-    const blocks: { name: string; body: string; analysis: Analysis; columns: Column[] | null }[] = []
+    const blocks: { name: string; quoted: boolean; body: string; analysis: Analysis; columns: Column[] | null }[] = []
     for (const cte of statement.ctes) {
       const analysis = analyse(cte.body, brackets)
       let columns = await columnsOf(analysis)
       // `with a (x, y) as (...)` renames the columns it lists; when the select list does not match them, none are shown.
       if (cte.names) columns = columns && columns.length === cte.names.length ? columns.map((column, i) => ({ name: cte.names![i]!, expression: column.expression ?? column.name })) : null
       known.cte.set(cteKey(cte), columns)
-      blocks.push({ name: cte.name, body: cte.body, analysis, columns })
+      blocks.push({ name: cte.name, quoted: cte.quoted ?? false, body: cte.body, analysis, columns })
     }
     const finalAnalysis = analyse(statement.final, brackets)
     return { blocks, finalAnalysis, final: await columnsOf(finalAnalysis) }

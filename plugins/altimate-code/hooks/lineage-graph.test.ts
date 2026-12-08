@@ -307,6 +307,11 @@ test('the desktop SVG names every drawn node and escapes markup', () => {
   expect(toSvg(tricky, 'model.s.a<b')).toContain('a&lt;b')
 })
 
+test('a Jinja opener inside a string or a comment of a select list is text', () => {
+  expect([...selectItems("select '{{' as marker, a from t").keys()]).toEqual(['marker', 'a'])
+  expect([...selectItems('select a, -- {{ note\n b from t').keys()]).toEqual(['a', 'b'])
+})
+
 test('select items map each output name to its expression', () => {
   expect([...selectItems("select i.order_id, cast(x as date) d, sum(a) as total, coalesce(b, 0) b from t as o where k = ','").entries()]).toEqual([
     ['order_id', 'i.order_id'],

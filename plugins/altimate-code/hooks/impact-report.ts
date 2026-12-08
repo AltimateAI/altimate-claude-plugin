@@ -4,7 +4,7 @@
 import type { PlanImpactView, Reach, TaskSummaryView } from '../types'
 import { GRAPH_CSS, GRAPH_VIEW_JS, graphLayout, graphView, pressIsClick } from './report-graph'
 import { selectItems, touchedColumns } from './lineage-graph'
-import { BRACKET_NAME, jinjaEnd } from './sql-graph-view'
+import { BRACKET_NAME, jinjaEnd, jinjaSpans } from './sql-graph-view'
 import { MIN_ALTIMATE_CODE } from './altimate-cli'
 
 export type { PlanImpactView, Reach, TaskSummaryView }
@@ -111,18 +111,12 @@ const NOT_COLUMNS = new Set(
 /** The SQL with each Jinja block and comment replaced by a space: a hook's or a macro's text is not the model's. */
 export function withoutJinja(sql: string): string {
   let out = ''
-  for (let i = 0; i < sql.length; ) {
-    const two = sql.slice(i, i + 2)
-    if (two === '{#') {
-      const end = sql.indexOf('#}', i + 2)
-      i = end < 0 ? sql.length : end + 2
-      out += ' '
-    } else if (two === '{{' || two === '{%') {
-      i = jinjaEnd(sql, i)
-      out += ' '
-    } else out += sql[i++]
+  let at = 0
+  for (const [start, end] of jinjaSpans(sql)) {
+    out += `${sql.slice(at, start)} `
+    at = end
   }
-  return out
+  return out + sql.slice(at)
 }
 
 /**

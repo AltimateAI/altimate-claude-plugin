@@ -333,6 +333,18 @@ test('a CTE is bound as the warehouse reads names: Postgres keeps a quoted name 
   expect(await bound('with "foo" as (select 1 as x) select * from foo', 'upper')).toEqual(['rel:FOO'])
 })
 
+test('a quoted CTE read by a later CTE, or by itself when recursive, is the CTE and not an external table', async () => {
+  const graph = async (sql: string, fold: 'lower' | 'upper') => (await buildGraph(sql, 'm', undefined, catalog, false, fold))!
+  const lower = await graph('with "Foo" as (select 1 as x), b as (select * from "Foo") select * from b', 'lower')
+  expect(into(lower, 'cte:b')).toEqual(['cte:Foo'])
+  expect(names(lower).filter(id => id.startsWith('rel:'))).toEqual([])
+  const upper = await graph('with "foo" as (select 1 as x), b as (select * from "foo") select * from b', 'upper')
+  expect(into(upper, 'cte:b')).toEqual(['cte:foo'])
+  expect(names(upper).filter(id => id.startsWith('rel:'))).toEqual([])
+  const recursive = await graph('with recursive "Foo" as (select 1 as x union all select x + 1 from "Foo" where x < 3) select * from "Foo"', 'lower')
+  expect(names(recursive).filter(id => id.startsWith('rel:'))).toEqual([])
+})
+
 test('two relations that differ only in a quoted name\'s case are two nodes on Postgres, one elsewhere', async () => {
   const sql = 'select a.x, b.x from foo a join "Foo" b on a.id = b.id'
   const relations = async (fold: 'lower' | null) => names((await buildGraph(sql, 'm', undefined, catalog, false, fold))!).filter(id => id.startsWith('rel:'))

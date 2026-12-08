@@ -333,6 +333,12 @@ describe('a column looked up by name', () => {
     expect(reportData([CHANGE], [TRACE], TASK).lookup).toBeNull()
   })
 
+  test('a Jinja opener inside a string or a comment of the select list is text', () => {
+    expect(outputColumnCount("select '{{' as marker, a from t")).toBe(2)
+    expect(outputColumnCount('select a, -- {{ note\n b from t')).toBe(2)
+    expect(valueCandidates("select '{{' as marker,\n a\nfrom t", "select '{{' as marker,\n a, amount\nfrom t")).toEqual(['amount'])
+  })
+
   test('counts a new model\'s select-list items, named or not, and gives up on Jinja in the list', () => {
     expect(outputColumnCount('select order_id, coalesce(amount, 0) from orders')).toBe(2)
     expect(outputColumnCount('select order_id, amount * 2 from orders')).toBe(2)
