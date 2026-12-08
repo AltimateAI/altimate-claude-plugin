@@ -13,9 +13,20 @@ Source queries are read-only by default: database-enforced on Postgres, SQLite, 
 
 ## Install
 
+Until the plugin is listed in Anthropic's plugin directory, install and update it from this repository. First install the altimate-code CLI (0.12.12 or later):
+
 ```bash
-claude plugin install altimate-code --marketplace AltimateAI/altimate-claude-plugin
+npm i -g @altimateai/altimate-code   # requires Node 20+
 ```
+
+Then add this repository as a marketplace and install the plugin:
+
+```bash
+claude plugin marketplace add AltimateAI/altimate-claude-plugin
+claude plugin install altimate-code@altimate-claude-plugin
+```
+
+Inside a Claude Code session, the same steps are `/plugin marketplace add AltimateAI/altimate-claude-plugin` and `/plugin install altimate-code@altimate-claude-plugin`. Restart Claude Code afterwards.
 
 See [plugins/altimate-code/README.md](./plugins/altimate-code/README.md) for plugin-specific docs (prerequisites, data-handling, components).
 

@@ -15,18 +15,38 @@ The CLI mode is what keeps the plugin useful for an organisation that disallows 
 
 ## Install
 
+The plugin is not yet listed in Anthropic's plugin directory. Until it is, this GitHub repository ([AltimateAI/altimate-claude-plugin](https://github.com/AltimateAI/altimate-claude-plugin)) is where you install and update it. Install the [altimate-code CLI](#prerequisites) first, then add the repository as a marketplace and install the plugin from it:
+
+```bash
+claude plugin marketplace add AltimateAI/altimate-claude-plugin
+claude plugin install altimate-code@altimate-claude-plugin
+```
+
+Or run the same two steps inside a Claude Code session:
+
+```text
+/plugin marketplace add AltimateAI/altimate-claude-plugin
+/plugin install altimate-code@altimate-claude-plugin
+```
+
+Then restart Claude Code. The plugin is installed for your user, so every project gets it. Add `--scope project` to the install command to install it for the current project only. Run `claude plugin list` to confirm that `altimate-code@altimate-claude-plugin` is listed and enabled.
+
+Recent Claude Code builds also accept a single command that adds the marketplace and installs the plugin:
+
 ```bash
 claude plugin install altimate-code --marketplace AltimateAI/altimate-claude-plugin
 ```
 
 ## Update
 
+New releases are published to this repository's `main` branch. To get the latest version, refresh the marketplace and update the plugin:
+
 ```bash
 claude plugin marketplace update altimate-claude-plugin
 claude plugin update altimate-code@altimate-claude-plugin
 ```
 
-Then restart Claude Code.
+Then restart Claude Code. The installed version shows in `claude plugin list`. Each release is described in the [CHANGELOG](./CHANGELOG.md).
 
 ## Prerequisites
 
