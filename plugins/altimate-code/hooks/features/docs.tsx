@@ -170,7 +170,18 @@ export function columnDescriptions(yaml: string): Map<string, string> {
 
 /** The same descriptions with the model and the column kept apart, as a name may itself hold a dot. */
 function describedColumns(yaml: string): { model: string; column: string; description: string }[] {
+  return scanColumns(yaml).described
+}
+
+/** Every column a schema file lists under a model, described or not, by the same reading of the layout as describedColumns. */
+export function listedColumns(yaml: string): { model: string; column: string }[] {
+  return scanColumns(yaml).listed
+}
+
+function scanColumns(yaml: string): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[] } {
   const out: { model: string; column: string; description: string }[] = []
+  const listed: { model: string; column: string }[] = []
+  let listedFrom = 0
   const lines = yaml.replace(/\r\n?/g, '\n').split('\n')
   let inModels = false
   let modelDash = -1
@@ -215,6 +226,7 @@ function describedColumns(yaml: string): { model: string; column: string; descri
       modelOpen = true
       model = null
       modelFrom = out.length
+      listedFrom = listed.length
       inColumns = false
       columnOpen = false
       column = null
@@ -233,6 +245,7 @@ function describedColumns(yaml: string): { model: string; column: string; descri
         // The name can come after the columns: what was read for this model so far takes it.
         model = nameOf(key[2]!)
         for (let j = modelFrom; j < out.length; j++) out[j]!.model = model
+        for (let j = listedFrom; j < listed.length; j++) listed[j]!.model = model
       } else {
         // A key of the model itself: `columns:` opens the column list; any other ends the column in hand.
         columnOpen = false
@@ -244,6 +257,7 @@ function describedColumns(yaml: string): { model: string; column: string; descri
     } else if (inColumns && columnOpen && at === columnKey) {
       if (key[1] === 'name') {
         column = nameOf(key[2]!)
+        listed.push({ model: model ?? '', column })
         if (described) out.push({ model: model ?? '', column, description: described })
         described = null
       } else if (key[1] === 'description') {
@@ -256,7 +270,7 @@ function describedColumns(yaml: string): { model: string; column: string; descri
       }
     }
   }
-  return out.filter(one => one.model !== '')
+  return { described: out.filter(one => one.model !== ''), listed: listed.filter(one => one.model !== '') }
 }
 
 /** The descriptions `after` writes that `before` did not (new or changed), `before` being null for a file that did not exist. */
@@ -394,7 +408,7 @@ async function schemaFileWith($: EngineInterface, project: Project, model: strin
 
 /** Whether the model's own entry in a schema file lists the column, described or not. */
 function listsColumn(yamlText: string, model: string, column: string): boolean {
-  return new RegExp(`^\\s*-\\s+name:\\s*['"]?${escapeRe(column)}['"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(yamlText, model))
+  return listedColumns(yamlText).some(one => sameName(one.model, model) && sameName(one.column, column))
 }
 
 /** The text of the doc blocks the project's .md files define, by name (read only when the manifest does not have the block). */
@@ -1186,17 +1200,6 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
 }
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/** The lines of one model's entry in a schema file: its columns are never another model's. */
-function modelBlock(yamlText: string, model: string): string {
-  const lines = yamlText.replace(/\r\n?/g, '\n').split('\n')
-  const start = lines.findIndex(line => new RegExp(`^\\s*-\\s+name:\\s*['"]?${escapeRe(model)}['"]?\\s*(?:#.*)?$`, 'i').test(line))
-  if (start < 0) return ''
-  const dash = lines[start]!.search(/\S/)
-  let end = start + 1
-  while (end < lines.length && !(lines[end]!.trim() !== '' && lines[end]!.search(/\S/) <= dash && lines[end]!.trim().startsWith('-'))) end++
-  return lines.slice(start, end).join('\n')
-}
 
 /** Whether a model's own entry in its schema file lists the column, or its SQL names it, described or not. */
 function mentionsColumn(node: RawNode, yamlText: string | null, column: string): boolean {

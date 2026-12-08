@@ -5,7 +5,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
-import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, modelPaths, plainText, sentGroups } from './docs'
+import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, modelPaths, plainText, sentGroups } from './docs'
 import { nothingToReport } from '../inert-features'
 import { playsClear } from '../clear-state.testkit'
 import { statusRowShows } from '../status-row.testkit'
@@ -815,6 +815,33 @@ test('a bare `-` list item starts its own model or column, its keys on the lines
   expect([...columnDescriptions(yaml)]).toEqual([
     ['orders.order_id', 'Order identifier'],
     ['customers.customer_id', 'Customer identifier'],
+  ])
+})
+
+test('the columns a schema file lists, described or not, are read from the layouts the descriptions are: reordered keys and bare `-` items', () => {
+  const yaml = `models:
+  - columns:
+      - description: Order identifier
+        name: order_id
+      - name: status
+    name: orders
+  -
+    name: customers
+    columns:
+      -
+        name: customer_id
+      - data_tests: [unique]
+        name: "email"  # contact
+  - name: payments
+    columns:
+      - name: amount
+`
+  expect(listedColumns(yaml)).toEqual([
+    { model: 'orders', column: 'order_id' },
+    { model: 'orders', column: 'status' },
+    { model: 'customers', column: 'customer_id' },
+    { model: 'customers', column: 'email' },
+    { model: 'payments', column: 'amount' },
   ])
 })
 

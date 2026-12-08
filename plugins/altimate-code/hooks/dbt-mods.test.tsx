@@ -6217,6 +6217,7 @@ test('with a script that exits cleanly but did not parse the profile /runs keeps
 
 kitTest('the redaction script says whether the profile was parsed: not without PyYAML or after a parse error', () => {
   expect(PROFILE_REDACT).toContain('ready = yaml is not None')
+  expect(PROFILE_REDACT).toContain("if unread:\n    ready = False")
   expect(PROFILE_REDACT).toMatch(/except Exception:\n    profile = None\n    ready = False/)
   expect(PROFILE_REDACT).toContain('dict(redact=result, ready=ready)')
 })

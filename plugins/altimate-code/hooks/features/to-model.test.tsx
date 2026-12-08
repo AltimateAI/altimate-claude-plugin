@@ -947,6 +947,11 @@ test('shellWrite: what counts as writing models/**/<name>.sql from the shell, an
   same('mv /tmp/order_totals.sql models/marts', 'models/marts/order_totals.sql')
   same('cp /tmp/draft.sql models/marts/order_totals.sql # save the model', 'models/marts/order_totals.sql')
   same('cd models && cat > marts/order_totals.sql', 'models/marts/order_totals.sql')
+  // A `#` inside quotes is text, not a comment: the write after it is still a write.
+  same('printf \'select 1 -- #1\' > models/marts/order_totals.sql', 'models/marts/order_totals.sql')
+  same('echo "# note" > models/marts/order_totals.sql', 'models/marts/order_totals.sql')
+  same("sed -i 's/ #x/y/' models/marts/order_totals.sql", 'models/marts/order_totals.sql')
+  same('cat > models/marts/order_totals.sql # done "quoted"', 'models/marts/order_totals.sql')
   same("python3 -c \"open('models/marts/order_totals.sql', 'w').write('select 1')\"", 'models/marts/order_totals.sql')
   same("python3 -c \"from pathlib import Path; Path('models/marts/order_totals.sql').write_text('select 1')\"", 'models/marts/order_totals.sql')
   same("sed -i 's/foo/bar/g; s/baz/qux/g' models/marts/order_totals.sql", 'models/marts/order_totals.sql')

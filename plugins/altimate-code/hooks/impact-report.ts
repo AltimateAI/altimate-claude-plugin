@@ -401,8 +401,8 @@ function selectListLength(sql: string): number | null {
       i += word.length
       continue
     }
-    if (ch === '(') depth++
-    else if (ch === ')') {
+    if (ch === '(' || ch === '[') depth++
+    else if (ch === ')' || ch === ']') {
       depth--
       if (depth < 0) break
     } else if (inList && depth === 0 && ch === ';') break

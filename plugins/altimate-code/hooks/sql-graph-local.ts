@@ -73,14 +73,14 @@ function uncommented(sql: string): string {
   return sql.replace(UNCOMMENT, m => (m[0] === '-' || m[0] === '/' ? m.replace(/[^\n]/g, ' ') : m))
 }
 
-/** The depth of nesting (parentheses) at each position of blanked SQL. */
+/** The depth of nesting (parentheses, and the brackets of an array constructor or a subscript) at each position of blanked SQL. */
 function depths(bare: string): Int32Array {
   const out = new Int32Array(bare.length + 1)
   let depth = 0
   for (let i = 0; i < bare.length; i++) {
     out[i] = depth
-    if (bare[i] === '(') depth++
-    else if (bare[i] === ')') depth = Math.max(0, depth - 1)
+    if (bare[i] === '(' || bare[i] === '[') depth++
+    else if (bare[i] === ')' || bare[i] === ']') depth = Math.max(0, depth - 1)
   }
   out[bare.length] = depth
   return out

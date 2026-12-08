@@ -133,6 +133,13 @@ assert (want == "-" and not found) or want in found, found
   # Assignments set for the command (DB_PASSWORD=x dbt run) are what dbt renders with.
   REDACT_STDIN='{"env": {"DB_PASSWORD": "SENTINEL_COMMAND_ENV"}}' redact "an env var set for the command" $'shop:\n  target: dev\n  outputs:\n    dev:\n      type: postgres\n      sslmode: "{{ env_var(\'DB_PASSWORD\') }}"\n' SENTINEL_COMMAND_ENV
   redact "nothing but short values, types and ports" $'shop:\n  target: dev\n  outputs:\n    dev: {type: postgres, method: password, port: 5432, threads: 1234567, user: me}\n' -
+  # A profiles.yml that cannot be read is not an empty one: the script says it is not ready (the plugin then keeps the values it had).
+  mkdir -p "$TMP/profiles-folder.yml"
+  out="$("$YPY" -c "$(cat "$TMP/PROFILE_REDACT.py")" "$TMP/dbt_project.yml" "$TMP/profiles-folder.yml" 2>&1 <<<'{}')"
+  [ "$(printf '%s' "$out" | field ready)" = "False" ] || fail "redact: an unreadable profiles.yml must answer ready false ($out)"
+  printf 'shop:\n  target: dev\n  outputs:\n    dev: {type: duckdb}\n' > "$TMP/profiles.yml"
+  out="$("$YPY" -c "$(cat "$TMP/PROFILE_REDACT.py")" "$TMP/dbt_project.yml" "$TMP/profiles.yml" 2>&1 <<<'{}')"
+  [ "$(printf '%s' "$out" | field ready)" = "True" ] || fail "redact: a readable profiles.yml must answer ready true ($out)"
 else
   missing "no python3 with PyYAML and jinja2 (and none could be installed into a venv), so the PROFILE_REDACT checks cannot run"
 fi

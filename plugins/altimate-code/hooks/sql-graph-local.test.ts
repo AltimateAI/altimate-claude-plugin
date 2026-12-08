@@ -292,6 +292,11 @@ test('a table function as the first FROM item or after a JOIN marks the block un
   expect(expression.uncertain).toBe(false)
 })
 
+test('the commas of an array constructor are not select-list separators', () => {
+  expect(analyse('select array[1, 2] as xs, 3 as b from t').items?.length).toBe(2)
+  expect(analyse('select array[array[1, 2], array[3, 4]] as ys from t').items?.map(one => one.name)).toEqual(['ys'])
+})
+
 test('a fetch or offset clause ends the select list and is no column', async () => {
   const final = async (sql: string) => (await buildGraph(sql, 'm', undefined, catalog))!.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)
   expect(await final('select 1 as n fetch first 1 row only')).toEqual(['n'])

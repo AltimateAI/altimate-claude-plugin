@@ -501,7 +501,8 @@ function columnNames(sql: string): string[] | null {
   for (; at < text.length; at++) {
     const ch = text[at]!
     if (quote) {
-      if (ch === quote) quote = ''
+      if (ch === '\\' && quote === '"') i++
+      else if (ch === quote) quote = ''
       continue
     }
     if (ch === "'" || ch === '"' || ch === '`') quote = ch
@@ -841,6 +842,19 @@ function scriptWrite(segment: string, name: string): string | null {
   return script?.[1] ?? script?.[2] ?? script?.[3] ?? null
 }
 
+/** A command segment without its trailing comment: a `#` starts one only outside quotes, at the start of a word. */
+function withoutComment(segment: string): string {
+  let quote = ''
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!
+    if (quote) {
+      if (ch === quote) quote = ''
+    } else if (ch === "'" || ch === '"') quote = ch
+    else if (ch === '#' && (i === 0 || /\s/.test(segment[i - 1]!))) return segment.slice(0, i)
+  }
+  return segment
+}
+
 /** The path a shell command writes the model to (`models/.../<name>.sql`), or null. */
 export function shellWrite(command: string, name: string, modelsDir?: string, startAt = ''): string | null {
   const folder = (modelsDir ?? 'models').replace(/^\.\/?$/, '')
@@ -849,7 +863,7 @@ export function shellWrite(command: string, name: string, modelsDir?: string, st
   let cwd = startAt
   for (const part of splitCommand(withoutHeredocs(command))) {
     // A trailing comment is not an argument.
-    const segment = part.replace(/(^|\s)#.*$/, '')
+    const segment = withoutComment(part)
     // An unquoted word with a redirection stuck to it (`cat>f`, `x 2>log`) is split at the operator.
     const tokens = (segment.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []).flatMap(t =>
       (t.match(/'[^']*'|"[^"]*"|[^'"]+/g) ?? [])

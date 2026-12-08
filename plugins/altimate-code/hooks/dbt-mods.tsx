@@ -1529,11 +1529,18 @@ def scan(node, key=None, secret=False):
         handle(node, key, secret)
     elif secret and key not in PLAIN and key not in IDENTIFIERS:
         keep(node)
-def load(path):
+unread = []
+def load(path, optional=False):
+    # A file that cannot be read is not an empty one: it is recorded, and the answer is not ready.
     try:
         with open(path) as f:
             return f.read()
+    except FileNotFoundError:
+        if not optional:
+            unread.append(path)
+        return ''
     except Exception:
+        unread.append(path)
         return ''
 text = load(sys.argv[2])
 profiles = None
@@ -1541,7 +1548,7 @@ profiles = None
 ready = yaml is not None
 try:
     profiles = yaml.safe_load(text) if yaml else None
-    project = (yaml.safe_load(load(sys.argv[1])) if yaml else None) or {}
+    project = (yaml.safe_load(load(sys.argv[1], True)) if yaml else None) or {}
     name = (sys.argv[3] if len(sys.argv) > 3 else None) or ENV.get('DBT_PROFILE') or project.get('profile')
     # A profile name a template gives is rendered the same way; its env vars are not secrets.
     if isinstance(name, str) and ('{{' in name or '{%' in name):
@@ -1550,6 +1557,8 @@ try:
     profile = profiles.get(name) if isinstance(profiles, dict) and isinstance(name, str) else None
 except Exception:
     profile = None
+    ready = False
+if unread:
     ready = False
 if isinstance(profiles, dict):
     # Every env_var the file calls, under any key but an identifier; then the strings of the profile's outputs as rendered.
