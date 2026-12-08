@@ -461,11 +461,9 @@ async function fetchThreads($: EngineInterface) {
     // The cache's age is judged at the moment the list was asked for, not when a slow answer arrives.
     const askedAt = await $.clock.now()
     // A call that never answers ends here too, so the pane never stays on Loading.
-    let gaveUp: ReturnType<typeof setTimeout> | undefined
-    const silence = new Promise<null>(resolve => {
-      gaveUp = setTimeout(() => resolve(null), LIST_TIMEOUT_MS + 5_000)
-    })
-    const answered = await Promise.race([runTool($, TOOL, { action: 'list', project: before.project }, { cliOnly: true, until: askedAt + LIST_TIMEOUT_MS }), silence]).finally(() => clearTimeout(gaveUp))
+    // Hook modules have no timer globals: the host clock times the watchdog.
+    const silence = $.clock.sleep(LIST_TIMEOUT_MS + 5_000).then(() => null)
+    const answered = await Promise.race([runTool($, TOOL, { action: 'list', project: before.project }, { cliOnly: true, until: askedAt + LIST_TIMEOUT_MS }), silence])
     const out = answered ?? { ok: false, text: 'no answer in time', metadata: null }
     const listed = out.metadata as Listed
     // An answer from an earlier session, or one asked for before a post changed the docs, is not shown: a fresh list follows.

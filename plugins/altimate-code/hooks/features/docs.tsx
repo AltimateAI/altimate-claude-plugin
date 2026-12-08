@@ -60,7 +60,7 @@ const applied = new Map<string, string>()
 let copiedThisSession = 0
 // The conversation an Apply was pressed in: a /clear starts another, whose count starts at 0.
 let conversation = 0
-// The latest edit of each schema file: a trace that goes on in the background belongs to one edit, and a later edit replaces it.
+// The latest edit of each model column (keyed by schema file, model and column, not the file alone): a trace that goes on in the background belongs to one edit, and a later edit of that column replaces it.
 const latestEdit = new Map<string, number>()
 const MAX_EDITS_KEPT = 50
 const UNRATED = 'this altimate-code does not rate how each downstream column comes from the traced one, so no description can be offered to copy: npm i -g @altimateai/altimate-code'
@@ -185,7 +185,8 @@ export function listedColumns(yaml: string): { model: string; column: string }[]
 function scanColumns(yaml: string, pick?: VersionPick): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[]; chosen: Map<string, string | null> } {
   // Every column a model lists, with the version whose list it is in (null for the model's own list) and its description ('' for none).
   const out: { model: string; column: string; description: string; v: string | null }[] = []
-  const models: { model: string; latest: string | null; versions: Set<string> }[] = []
+  // `rules` holds each version's `columns` include/exclude entry: which of the model's own columns it takes in.
+  const models: { model: string; latest: string | null; versions: Set<string>; rules: { v: string | null; include: 'all' | string[] | null; exclude: string[] }[] }[] = []
   let modelRec: (typeof models)[number] | null = null
   const lines = yaml.replace(/\r\n?/g, '\n').split('\n')
   let inModels = false
@@ -201,6 +202,7 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
   let versionKey = -1
   let versionV: string | null = null
   let versionFrom = 0
+  let versionRule: (typeof models)[number]['rules'][number] | null = null
   let columnDash = -1
   let columnOpen = false
   let column: (typeof out)[number] | null = null
@@ -237,7 +239,7 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
       modelOpen = true
       model = null
       modelFrom = out.length
-      modelRec = { model: '', latest: null, versions: new Set() }
+      modelRec = { model: '', latest: null, versions: new Set(), rules: [] }
       models.push(modelRec)
       inColumns = false
       inVersions = false
@@ -252,6 +254,8 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
       versionKey = at
       versionV = null
       versionFrom = out.length
+      versionRule = { v: null, include: null, exclude: [] }
+      modelRec?.rules.push(versionRule)
       inColumns = false
       columnOpen = false
       column = null
@@ -296,6 +300,7 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
       if (n) {
         // `v` may come after the item's columns: what was read in this item so far takes it.
         versionV = n
+        if (versionRule) versionRule.v = n
         modelRec?.versions.add(n)
         for (let j = versionFrom; j < out.length; j++) out[j]!.v = n
       }
@@ -309,6 +314,24 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
         if (column !== null) column.description = value
         else described = value || null
         i = last
+      } else if ((key[1] === 'include' || key[1] === 'exclude') && inVersions && versionRule) {
+        // dbt's per-version rule on the model's columns: `include` all, `*` or a list; `exclude` a list.
+        const rest = key[2]!.replace(/\s+#.*$/, '').trim()
+        const names: string[] = []
+        if (rest.startsWith('[')) {
+          for (const one of rest.replace(/^\[|\]$/g, '').split(',')) names.push(inlineValue(one))
+        } else if (rest === '') {
+          for (let j = i + 1; j < lines.length; j++) {
+            const row = lines[j]!.trim()
+            if (row === '' || row.startsWith('#')) continue
+            if (!row.startsWith('-')) break
+            names.push(inlineValue(row.replace(/^-\s*/, '').replace(/\s+#.*$/, '')))
+            i = j
+          }
+        } else names.push(inlineValue(rest))
+        const kept = names.filter(Boolean)
+        if (key[1] === 'exclude') versionRule.exclude = kept
+        else versionRule.include = kept.length === 1 && (kept[0] === 'all' || kept[0] === '*') && !rest.startsWith('[') ? 'all' : kept
       }
     }
   }
@@ -318,11 +341,19 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
   for (const rec of models) {
     const seen = new Set([...rec.versions, ...out.filter(one => one.model === rec.model && one.v !== null).map(one => one.v!)])
     const wanted = pick && sameName(pick.model, rec.model) && pick.version != null ? String(pick.version) : null
-    const number = (v: string) => Number.parseFloat(v) || 0
-    chosen.set(rec.model, wanted ?? (rec.latest !== null && seen.has(rec.latest) ? rec.latest : ([...seen].sort((x, y) => number(y) - number(x))[0] ?? null)))
+    // dbt orders versions as numbers when all are numeric, else as strings.
+    const numeric = [...seen].every(v => v.trim() !== '' && Number.isFinite(Number(v)))
+    const newer = (x: string, y: string) => (numeric ? Number(y) - Number(x) : y < x ? -1 : y > x ? 1 : 0)
+    chosen.set(rec.model, wanted ?? (rec.latest !== null && seen.has(rec.latest) ? rec.latest : ([...seen].sort(newer)[0] ?? null)))
   }
   const own = new Set(out.filter(one => one.v !== null && one.v === chosen.get(one.model)).map(one => `${one.model}\0${one.column}`))
-  const current = out.filter(one => one.model !== '' && (one.v === null ? !own.has(`${one.model}\0${one.column}`) : one.v === chosen.get(one.model)) && one.description)
+  // A column the chosen version's include/exclude rule leaves out is not inherited from the model's list.
+  const inherits = (one: (typeof out)[number]) => {
+    const rule = models.find(rec => rec.model === one.model)?.rules.find(r => r.v !== null && r.v === chosen.get(one.model))
+    if (!rule || (rule.include === null && rule.exclude.length === 0)) return true
+    return (rule.include === null || rule.include === 'all' || rule.include.includes(one.column)) && !rule.exclude.includes(one.column)
+  }
+  const current = out.filter(one => one.model !== '' && (one.v === null ? !own.has(`${one.model}\0${one.column}`) && inherits(one) : one.v === chosen.get(one.model)) && one.description)
   return { described: current.map(({ v: _v, ...rest }) => rest), listed: out.filter(one => one.model !== '').map(one => ({ model: one.model, column: one.column })), chosen }
 }
 

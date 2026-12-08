@@ -737,6 +737,9 @@ for (const [label, text, name] of [
   ['collate', 'select t.collate c, b from t', 'c'],
   ['to', 'select t.to x, b from t', 'x'],
   ['escape', 'select t.escape e, b from t', 'e'],
+  ['zone after a spaced dot', 'select t . zone tz, b from t', 'tz'],
+  ['zone after a commented dot', 'select t./* c */zone tz, b from t', 'tz'],
+  ['unqualified zone', 'select zone tz from t', 'tz'],
 ] as const) {
   test(`an alias after a qualified column named like an operand keyword is kept (${label})`, async ($, on) => {
     const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
@@ -1101,6 +1104,57 @@ test('a failed copy chained to a compile is not a write, even over a model that 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: '● Writing order_totals.sql…' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /dbt failed/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+const OK_LINE = '09:00:00  Running with dbt=1.8.0\n09:00:01  1 of 3 OK created sql view model main.order_totals ... [OK in 0.1s]\n09:00:02  Finished running 3 view models.\n09:00:03  Done. PASS=3 WARN=0 ERROR=0 SKIP=0 TOTAL=3\n'
+const OTHER_OK = '09:00:00  Running with dbt=1.8.0\n09:00:01  1 of 2 OK created sql view model main.raw_orders ... [OK in 0.1s]\n09:00:02  Done. PASS=2 WARN=0 ERROR=0 SKIP=0 TOTAL=2\n'
+
+for (const selector of ['tag:converted', 'config.materialized:table']) {
+  for (const [label, stdout] of [['its compiled node', COMPILED], ['its own OK line', OK_LINE]] as const) {
+    test(`a compile selected by ${selector} completes the model when the output shows ${label}`, async ($, on) => {
+      const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout } })
+      await written($, clock)
+      await $.tool.call({ tool: 'Bash', command: `dbt compile -s ${selector}` })
+      await clock.settle()
+      expect((await paneText($)).created).toBe(true)
+    })
+  }
+  test(`a run selected by ${selector} whose output names only other models does not complete the model`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OTHER_OK } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s ${selector}` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
+
+test('a SQL-valued config hook is not the model\'s select', async ($, on) => {
+  const text = "{{ config(pre_hook=\"select 1 as hook_status from audit_log\") }}\nselect order_id, amount from {{ ref('raw_orders') }}\n"
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^\s+order_id(?:,|$)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /hook_status/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a failure is kept without dbt\'s text while the profile values are not loaded: the secret is in no state, render or Explain prompt', async ($, on) => {
+  const SECRET = 'hunter2-not-a-real-secret'
+  const out = `09:00:00  Running with dbt=1.8.0\n09:00:01  Database Error in model order_totals (models/marts/order_totals.sql)\n  password ${SECRET} was rejected\n`
+  const { clock, prompts } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [`${ROOT}/profiles.yml`], bash: { stdout: out, isError: true } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build --select order_totals' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /✗ dbt failed:/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /hunter2/ })).toBeUndefined()
+  await ui.press({ key: 'to-model-explain' })
+  await clock.settle()
+  expect(prompts).toHaveLength(1)
+  expect(prompts[0]).not.toContain(SECRET)
   await ui.unmount()
 })
 

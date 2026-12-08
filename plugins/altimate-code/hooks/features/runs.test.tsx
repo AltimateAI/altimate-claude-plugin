@@ -1430,6 +1430,15 @@ test('a secret in an environment assignment before dbt is not sent by Explain af
   expect(run.commandLine).toContain(`VALUE=${value}`)
 })
 
+test('environment values are masked after a cd into a folder whose quoted name holds a quote, and after env and export', () => {
+  const value = 'synthetic-env-value-5678'
+  clearRedactions()
+  const rows = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
+  for (const line of [`cd '/repo/John'\\''s project' && VALUE=${value} dbt build`, `cd /a\\ b; VALUE=${value} dbt build`, `env VALUE=${value} dbt build`, `export VALUE=${value} && dbt build`]) {
+    expect(explainPrompt(line, rows)).not.toContain(value)
+  }
+})
+
 test('a run longer than the rows the CLI sends does not read as a clean pass when warnings could be among the rest', () => {
   const rows: Row[] = Array.from({ length: MAX_ROWS }, (_, i) => [`model.shop.ok${i}`, 'success', null])
   const full = view('inv-cut', rows) as any

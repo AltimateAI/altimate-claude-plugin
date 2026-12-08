@@ -7,6 +7,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 import { MISSING_BINARY, later, runTool } from '../altimate-cli'
 import { parseDbtCommand } from '../dbt-command'
 import { normalize, projectRoot } from '../bash-edits'
+import { dbtModsScrubReady } from '../dbt-mods'
 import { dbtPieces, dbtVerdict, launcherMoves, projectDirOf, scrubDbt, stripAnsi } from '../dbt-mods-core'
 import { desktopTable } from '../desktop-table'
 import { isApp, paneHeader } from '../desktop-kit'
@@ -486,7 +487,8 @@ function stripComments(sql: string): string {
 
 /** The output column names of a model's one select; null when they cannot be told (a CTE, a star, a set operation). */
 function columnNames(sql: string): string[] | null {
-  const text = stripComments(sql)
+  // Jinja is not SQL: a hook's or a macro's select is not the model's.
+  const text = stripComments(sql).replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g, ' ')
   // One plain select: a CTE, a subquery, a set operation or a star leaves the names unknown.
   const bare = text.replace(/'[^']*'/g, "''")
   if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(bare) || /(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\s*\*/i.test(bare)) return null
@@ -516,7 +518,7 @@ function columnNames(sql: string): string[] | null {
     if (alias) return alias[1] ?? alias[2] ?? alias[3]!
     // An alias without `as`: a name after an expression or a column, when that is not an operator or a keyword that takes one more word.
     const bare = /^([\s\S]*[)\w"`\]])\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
-    if (bare && !/(?:^|[^\w$.])(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval|collate|to|zone|escape)$/i.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
+    if (bare && !/(?:^|[^\w$.])(?<!\.\s*)(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval|(?<=\btime\s+)zone|(?<=\b(?:similar|year|month|day|hour|minute|second)\s+)to|(?<=\S\s+)(?:collate|escape))$/i.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
     // Without an alias only a plain column reference names its output; an expression's name is not in the SQL.
     const column = /^(?:(?:"[^"]+"|`[^`]+`|[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*)*(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
     const name = column?.[1] ?? column?.[2] ?? column?.[3] ?? ''
@@ -712,17 +714,21 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
     : [{ failed: verdict.failed || (!settled && ((!!result.isError && lastIsDbt) || DBT_ERROR.test(clean))), mine: (invocations.length === 1 && runs.some(alone)) || failsModel(output, view.name), text: output }]
   const failure = readings.find(one => one.failed && one.mine)
   if (failure) {
-    await apply(prev => ({ ...prev, phase: 'failed', error: errorLine(scrubDbt(failure.text), view!.name) }))
+    // The profile's values are loaded before dbt's text is kept: with them not loaded nothing of it is.
+    const scrubbed = await dbtModsScrubReady($, e.command, base)
+    await apply(prev => ({ ...prev, phase: 'failed', error: scrubbed ? errorLine(scrubDbt(failure.text), view!.name) : 'dbt gave an error' }))
     return
   }
   // A failure of another model's run says nothing of this one.
   if (readings.some(one => one.failed)) return
   // A command that leaves models out can fail the model, but its success proves nothing about it.
-  if (excluded || !asks) return
+  if (excluded) return
   // Success is proved by dbt having run and its output naming the model: help text, a selection that matched nothing and an interrupted run do not.
   // A run cut off after its progress lines names the model too: it needs dbt's summary, or for a compile (which has none) the model's own
   // `Compiled node '<name>'` line, or a Done line.
   const compiled = new RegExp(`Compiled node '?${view.name}'?(?:\\s+is:|\\s*$)`, 'm').test(clean)
+  // A selector that is not the model's name (a tag, a config) selects it only as far as dbt's output says: its own compile or its own OK line.
+  if (!asks && !compiled && !new RegExp(`\\bOK\\b[^\\n]*\\bmodel\\s+(?:[\\w$]+\\.)?${view.name}(?![\\w$])`).test(clean)) return
   if (!/Running with dbt=/.test(clean) || !named(clean, view.name) || (raw as { interrupted?: unknown } | undefined)?.interrupted || !(settled || compiled || /\bDone\./.test(clean))) return
   const text = await $.fs.read(await fullPath($, view.file)).catch(() => '')
   const reads = [...new Set(refsIn(text))]

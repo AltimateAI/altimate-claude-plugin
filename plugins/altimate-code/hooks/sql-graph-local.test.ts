@@ -397,6 +397,26 @@ test('a qualified column named like an operand keyword keeps its alias', () => {
   for (const word of ['zone', 'collate', 'to', 'escape']) expect(names(`select t.${word} x from t`)).toEqual(['x'])
 })
 
+test('an operand keyword is an alias only where no operator precedes it', () => {
+  const names = (sql: string) => analyse(sql).items!.map(item => item.name)
+  expect(names('select zone tz from t')).toEqual(['tz'])
+  expect(names('select collate c from t')).toEqual(['c'])
+  expect(names('select escape e from t')).toEqual(['e'])
+  expect(names('select t . zone tz from t')).toEqual(['tz'])
+})
+
+test('nested array literals stay one output column each', async () => {
+  for (const [sql, expected] of [
+    ['select [NULL, [2,3]] as a, 7 as b', ['a', 'b']],
+    ['select [ [1,2], [3,4] ] as matrix, 5 as keep', ['matrix', 'keep']],
+    ['select [/*c*/[1,2],[3,4]] as matrix, 5 as keep', ['matrix', 'keep']],
+  ] as const) {
+    expect(analyse(sql).items!.map(item => item.name)).toEqual(expected)
+    const graph = (await buildGraph(sql, 'm', undefined, catalog))!
+    expect(graph.nodes.find(node => node.name === 'm')!.columns.map(column => column.name)).toEqual(expected)
+  }
+})
+
 test('a bracket after a keyword is a name in any letter case, and its contents stay hidden', () => {
   for (const kw of ['select', 'SELECT', 'Select']) {
     const parsed = analyse(`${kw} [from phantom] x, [a, b(] y FROM t`)

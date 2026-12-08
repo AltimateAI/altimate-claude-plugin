@@ -524,6 +524,22 @@ test('a collation or time zone operand is no implicit alias of a select item', (
   expect([...selectItems('select name collate nocase, ts at time zone tz, nick n from t').keys()]).toEqual(['n'])
 })
 
+test('an operand keyword is an alias only where no operator precedes it', () => {
+  const names = (sql: string) => [...selectItems(sql).keys()]
+  expect(names('select zone tz from t')).toEqual(['tz'])
+  expect(names('select collate c from t')).toEqual(['c'])
+  expect(names('select escape e from t')).toEqual(['e'])
+  expect(names('select t . zone tz from t')).toEqual(['tz'])
+  expect(names('select x at time zone tz, x collate nocase, a like b escape e from t')).toEqual([])
+})
+
+test('nested array literals stay one select item each', () => {
+  const names = (sql: string) => [...selectItems(sql).keys()]
+  expect(names('select [NULL, [2,3]] as a, 7 as b')).toEqual(['a', 'b'])
+  expect(names('select [ [1,2], [3,4] ] as matrix, 5 as keep')).toEqual(['matrix', 'keep'])
+  expect(names('select [/*c*/[1,2],[3,4]] as matrix, 5 as keep')).toEqual(['matrix', 'keep'])
+})
+
 test('a qualified column named like an operand keyword keeps its alias', () => {
   for (const word of ['zone', 'collate', 'to', 'escape']) {
     expect([...selectItems(`select t.${word} x from t`).keys()]).toEqual(['x'])

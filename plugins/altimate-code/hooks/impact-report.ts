@@ -386,7 +386,9 @@ function selectListLength(sql: string): number | null {
       continue
     }
     if (/[A-Za-z_]/.test(ch)) {
-      const word = /^[A-Za-z_]\w*/.exec(sql.slice(i, i + 64))![0]
+      const wordRe = /[A-Za-z_]\w*/y
+      wordRe.lastIndex = i
+      const word = wordRe.exec(sql)![0]
       const lower = word.toLowerCase()
       // What follows the word, past whitespace and comments: `order /* x */ by` is still ORDER BY.
       const gap = /(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\})*/y
@@ -404,7 +406,10 @@ function selectListLength(sql: string): number | null {
     if (ch === '(' || ch === '[') depth++
     else if (ch === ')' || ch === ']') {
       depth--
-      if (depth < 0) break
+      if (depth < 0) {
+        if (ch === ']') return null
+        break
+      }
     } else if (inList && depth === 0 && ch === ';') break
     if (inList) {
       if (depth === 0 && ch === ',') items++

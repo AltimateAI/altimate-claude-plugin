@@ -817,7 +817,7 @@ declare module 'claude-code' {
       docs: DocsState | null
       /** hooks/features/: CteProfileState. */
       cteProfile: CteProfileState | null
-      /** The results pane's selected cell and whether the pane is scrolled to a recorded run. */
+      /** Which column the wide results table starts at, the row picked, and whether that row is shown as a record. */
       dbtResultView: { id: string; col: number; row: number; record: boolean }
       /** Whether the lineage pane lists every column of the shown model. */
       lineageAllColumns: boolean

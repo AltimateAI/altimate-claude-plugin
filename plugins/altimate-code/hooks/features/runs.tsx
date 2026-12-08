@@ -440,7 +440,7 @@ export function maskedEnvironment(line: string): string {
   let rest = line.trim()
   let out = ''
   for (;;) {
-    const lead = rest.match(/^(?:cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*(?:&&|;)\s*|env\s+|export\s+)/)
+    const lead = rest.match(/^(?:cd\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\;&])+\s*(?:&&|;)\s*|env\s+|export\s+)/)
     const set = lead ? null : rest.match(/^([A-Za-z_][A-Za-z0-9_]*)=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\;&])*(\s*(?:&&|;)\s*|\s+|$)/)
     const hit = lead ?? set
     if (!hit) return out + rest

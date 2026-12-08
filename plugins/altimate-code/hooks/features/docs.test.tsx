@@ -165,7 +165,7 @@ test('doc folders come from dbt_project.yml docs-paths, in either list style, el
   expect(docsPaths('name: shop\n')).toEqual(['models'])
 })
 
-test('Original and Alias columns are candidates, and so is one the lineage is not sure of; a calculation is not', () => {
+test('Original and Alias columns are candidates; a calculation is not', () => {
   const { candidates, unrated } = candidatesFrom(REACH)
   expect(candidates).toEqual([
     { model: 'fct_orders', id: 'model.shop.fct_orders', column: 'customer_id', lens: 'Original' },
@@ -917,6 +917,43 @@ test("a version's own description of a column replaces the model's, and a column
   const yaml = "models:\n  - name: orders\n    columns:\n      - name: status\n        description: Common.\n      - name: id\n        description: Key.\n    versions:\n      - v: 1\n        columns:\n          - name: status\n            description: New.\n"
   expect(columnDescriptions(yaml).get('orders.status')).toBe('New.')
   expect(columnDescriptions(yaml).get('orders.id')).toBe('Key.')
+})
+
+const INHERITED = "models:\n  - name: orders\n    columns:\n      - name: a\n        description: A.\n      - name: b\n        description: B.\n      - name: c\n        description: C.\n    versions:\n      - v: 1\n      - v: 2\n"
+const inherited = (rule: string) => [...columnDescriptions(INHERITED + rule).keys()].sort()
+
+for (const [label, rule, kept] of [
+  ['no rule inherits every column', '', ['orders.a', 'orders.b', 'orders.c']],
+  ['include all with an inline exclude', '        columns:\n          - include: all\n            exclude: [a, b]\n', ['orders.c']],
+  ["include '*' with a block exclude", "        columns:\n          - include: '*'\n            exclude:\n              - a\n              - \"b\"\n", ['orders.c']],
+  ['include "*" with the exclude in its own entry', '        columns:\n          - include: "*"\n          - exclude: [c]\n', ['orders.a', 'orders.b']],
+  ['an empty include inherits nothing', '        columns:\n          - include: []\n', []],
+  ['an include list inherits only those, less the excluded', '        columns:\n          - include: [a, b]\n            exclude: [b]\n', ['orders.a']],
+  ['an explicit column of the version wins over the include list', '        columns:\n          - include: [a]\n          - name: b\n            description: Own.\n', ['orders.a', 'orders.b']],
+] as const) {
+  test(`a version's columns rule: ${label}`, () => {
+    expect(inherited(rule)).toEqual(kept)
+  })
+}
+
+test("a version's own description of an excluded column still applies", () => {
+  expect(columnDescriptions(INHERITED + '        columns:\n          - include: all\n            exclude: [b]\n          - name: b\n            description: Own.\n').get('orders.b')).toBe('Own.')
+})
+
+const BY_NAME = (first: string, second: string, latest = '') =>
+  `models:\n  - name: orders\n${latest}    versions:\n      - v: ${first}\n        columns:\n          - name: status\n            description: ${first}\n      - v: ${second}\n        columns:\n          - name: status\n            description: ${second}\n`
+
+for (const [first, second] of [['alpha', 'beta'], ['beta', 'alpha']]) {
+  test(`non-numeric versions are ordered as strings, so beta is latest declared ${first} first`, () => {
+    expect(columnDescriptions(BY_NAME(first, second)).get('orders.status')).toBe('beta')
+    const changed = changedDescriptions(BY_NAME(first, second), BY_NAME(first, second).replace('description: beta', 'description: Edited'))
+    expect(changed).toEqual([{ model: 'orders', column: 'status', description: 'Edited' }])
+  })
+}
+
+test('numeric versions are ordered as numbers, and a declared latest_version still wins', () => {
+  expect(columnDescriptions(BY_NAME('2', '10')).get('orders.status')).toBe('10')
+  expect(columnDescriptions(BY_NAME('alpha', 'beta', '    latest_version: alpha\n')).get('orders.status')).toBe('alpha')
 })
 
 test('a schema file the call creates offers every description it writes', async ($, on) => {
@@ -1820,6 +1857,17 @@ test('a downstream column that names one version is classified by that version d
   const out: any = await propagate($, 'stg_orders.customer_id')
   expect(out.text).toContain('orders.customer_id already uses the same description')
   expect(out.text).not.toContain('different description')
+})
+
+test('a downstream column the chosen version excludes is not given the model description, so it is todo, not same', async ($, on) => {
+  const file = "models:\n  - name: orders\n    latest_version: 2\n    columns:\n      - name: customer_id\n        description: The key of a customer.\n    versions:\n      - v: 1\n      - v: 2\n        columns:\n          - include: all\n            exclude: [customer_id]\n"
+  const { manifest: versions, files } = VERSIONED(2, { [`${ROOT}/models/orders.yml`]: file })
+  const manifest = { ...NODES('', ''), ...versions }
+  const reach = { column_reach: { models: [], untraced: [{ name: 'orders', unique_id: 'model.shop.orders.v2' }], exposures: [] } }
+  await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest, files })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(out.text).not.toContain('orders.customer_id already uses the same description')
+  expect(out.text).toContain('- orders.customer_id: no description, can take it')
 })
 
 test('untraced models of one name in two packages are both offered', async ($, on) => {
