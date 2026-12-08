@@ -982,11 +982,7 @@ export const register: Register = (on, options) => {
             )}
           </Box>
         )}
-        {isApp(e) ? (
-          <Text dimColor>The band shows new connections and ones whose token was rejected or has expired. Turn it off in the plugin settings.</Text>
-        ) : (
-          <Text dimColor>The band above the prompt appears for a new connection found on this machine, or for one whose token was rejected or has expired. Turn it off with the "Offer found integrations" plugin setting, or bring a dismissed offer back with /integrations restore.</Text>
-        )}
+        <Text dimColor>The band above the prompt appears for a new connection found on this machine, or for one whose token was rejected or has expired. Turn it off with the "Offer found integrations" plugin setting, or bring a dismissed offer back with /integrations restore.</Text>
       </Box>
     )
   })

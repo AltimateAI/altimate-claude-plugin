@@ -703,11 +703,12 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   })
   const changed = all.slice(0, MAX_COLUMNS)
   // This edit replaces any background trace of an earlier edit of the same columns (written, changed or removed here);
-  // an older call that resumes late never takes ownership back, and the newest few are kept.
+  // an older call that resumes late never takes ownership back, and the newest few are kept (the columns this edit traces last, so they are never the ones let go).
   const editKey = (one: { model: string; column: string }) => `${fileKey}|${one.model}.${one.column}`
   const touched = [
-    ...all,
+    ...all.slice(changed.length),
     ...describedColumns(file.before ?? '').filter(one => !written.has(`${one.model}.${one.column}`)),
+    ...changed,
   ]
   if (heldIn === conversation) {
     for (const one of touched) {
@@ -815,8 +816,10 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     })
     await showStatus($)
   }
-  const { groups, lines } = await build(traced, () => heldIn === conversation)
-  await publish(groups)
+  const { groups: built, lines } = await build(traced, owns)
+  // An edit of the same column, or a /clear, while this trace was read and resolved: what it found is no longer the answer.
+  const groups = built.filter(g => owns(g))
+  await publish(groups, () => heldIn === conversation, owns)
   for (const group of groups) lines.push(propagationLine(group))
   // A trace that did not answer inside the edit's round (a cold start takes a few seconds) goes on in the background:
   // the offer appears in the band and the pane when it lands.

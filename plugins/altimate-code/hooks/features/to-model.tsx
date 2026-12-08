@@ -813,6 +813,7 @@ function errorLine(output: string, name = ''): string {
 
 /** `file.before` holds the text from before the edit only when `editReadsBefore` is true. */
 export async function editAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: EditedFile): Promise<ContextLines> {
+  const seen = epoch
   const view = await read($, stateAtom)
   if (!view) return
   const path = file.path.replace(/\\/g, '/')
@@ -821,9 +822,11 @@ export async function editAfter($: EngineInterface, e: FileCall, result: ToolCal
   const folder = (view.modelsDir ?? 'models').replace(/^\.\/?$/, '')
   if (folder && !`/${path}`.includes(`/${folder}/`)) return
   if (!(await ownFile($, view, file.path))) return
+  // Another /to-model or write began while the path was checked: the edit belongs to the conversion before it.
+  if (seen !== epoch) return
   // The model changed: what compiled before is not what is there now.
   epoch++
-  await update($, stateAtom, prev => (prev ? { ...prev, file: file.path, phase: 'mapping', created: undefined, error: undefined } : prev))
+  await update($, stateAtom, prev => (prev && prev.name === view.name ? { ...prev, file: file.path, phase: 'mapping', created: undefined, error: undefined } : prev))
 }
 
 export async function readOrEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: { path: string }): Promise<ContextLines> {}

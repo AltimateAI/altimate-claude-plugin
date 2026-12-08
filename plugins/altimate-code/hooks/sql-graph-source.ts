@@ -78,8 +78,9 @@ function modelNode(loaded: Loaded, model: string, pkg: string | null, file: stri
   if (pool.length <= 1) return pool[0] ?? null
   // Versions and same-named models of other packages: the one in the file Claude read.
   const there = pool.filter(node => node.original_file_path && at.endsWith(`/${node.original_file_path}`))
-  // Versions that share one file: the declared latest one.
-  return there.find(node => node.version != null && node.latest_version != null && String(node.version) === String(node.latest_version)) ?? there[0] ?? null
+  // Versions that share one file, or (with no file given) versions of one model: the declared latest one.
+  const candidates = there.length || file ? there : pool
+  return candidates.find(node => node.version != null && node.latest_version != null && String(node.version) === String(node.latest_version)) ?? there[0] ?? null
 }
 
 /** When the project's own inputs to a compile last changed: its settings and its macros (their files, as far as the first 300 entries go). */
@@ -138,7 +139,7 @@ const sourceRoot = (root: string, own: string | null, installed: string, node: R
 
 /** The folder dbt installs packages in: `packages-install-path` of dbt_project.yml, `dbt_packages` when absent or a Jinja value. */
 async function installPath($: EngineInterface, root: string): Promise<string> {
-  const configured = /^packages-install-path:\s*['"]?([^'"#\s]+)/m.exec(String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')))?.[1]
+  const configured = /^packages-install-path:\s*['"]?([^'"#\n]+?)['"]?\s*(?:#.*)?$/m.exec(String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')))?.[1]
   const given = configured && !configured.includes('{{') ? configured : 'dbt_packages'
   return normalize(/^(?:\/|[A-Za-z]:)/.test(given) ? given : `${root}/${given}`)
 }
@@ -185,16 +186,22 @@ export type LocalGraph = { graph: SqlGraphView; root: string } | { message: stri
 /** The model's SQL graph from its compiled SQL; a message that says what is missing otherwise. */
 /** `compile: false` never runs dbt: a model with no current compiled SQL is then said so, not compiled. */
 export async function localGraph($: EngineInterface, model: string, file: string | null, options: { compile?: boolean } = {}): Promise<LocalGraph> {
-  const { found: folders, searched } = await roots($, file)
-  if (folders.length === 0) return { message: `No dbt project found for ${model}: open the project's folder, or read the model's file first.` }
+  const { found, searched } = await roots($, file)
+  if (found.length === 0) return { message: `No dbt project found for ${model}: open the project's folder, or read the model's file first.` }
   // With no file to say which project, a name that several of the projects below hold is not one of theirs to pick.
-  if (searched && !file && folders.length > 1) {
-    let holding = 0
-    for (const root of folders) {
-      const read = await load($, await manifestOf($, root))
-      if (read && read !== 'large' && modelNode(read, model, await projectName($, root), null)) holding++
+  let folders = found
+  if (searched && !file && found.length > 1) {
+    const holding: string[] = []
+    // A project whose manifest is missing, unreadable or too large cannot say it does not hold the name.
+    let unsure = false
+    for (const root of found) {
+      const read = await load($, await manifestOf($, root)).catch(() => null)
+      if (!read || read === 'large') unsure = true
+      else if (modelNode(read, model, await projectName($, root), null)) holding.push(root)
     }
-    if (holding > 1) return { message: `${model} is in more than one project here: read its file first, or open one project's folder.` }
+    if (holding.length > 1 || (holding.length === 1 && unsure)) return { message: `${model} is in more than one project here: read its file first, or open one project's folder.` }
+    // The one project that holds the name is the one to look in, and to compile.
+    if (holding.length === 1) folders = holding
   }
   let compiled = false
   let sawModel = false

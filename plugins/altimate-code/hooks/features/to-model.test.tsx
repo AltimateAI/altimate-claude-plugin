@@ -20,7 +20,7 @@ const PANE = {
   props: { title: 'Raw SQL to dbt model', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
-type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdSecondBash?: Promise<void>; shell?: { at: string } }
+type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdSecondBash?: Promise<void>; shell?: { at: string }; holdRoot?: () => Promise<void> | undefined }
 
 /** A session with a CLI that answers dbt_map_relations, a file at /repo/q.sql, and the prompts the mod submits. */
 async function start($: any, on: any, setup: Setup = {}) {
@@ -30,7 +30,10 @@ async function start($: any, on: any, setup: Setup = {}) {
   const cliArgs: Record<string, unknown>[] = []
   on('command.register', () => ({ value: { command: 'to-model' } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
-  on('session.root', () => ({ value: setup.root ?? ROOT }))
+  on('session.root', async () => {
+    await setup.holdRoot?.()
+    return { value: setup.root ?? ROOT }
+  })
   on('ui.log', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
   on('session.end', () => ({ sessionId: 'test' }))
@@ -954,7 +957,20 @@ test('a failed compile whose output was piped (no error status) is a failure, no
   expect(pane.failed).toBe(true)
 })
 
+const BUILT = "09:00:00  Running with dbt=1.8.0\n09:00:01  Found 3 models, 1 source, 400 macros\n09:00:02  1 of 1 START sql table model main.order_totals ............. [RUN]\n09:00:03  1 of 1 OK created sql table model main.order_totals ........ [SUCCESS 1 in 0.5s]\n09:00:04  Finished running 1 table model in 0 hours 0 minutes and 1.2 seconds.\n09:00:04  Completed successfully\n09:00:04  Done. PASS=1 WARN=0 ERROR=0 SKIP=0 TOTAL=1\n"
+
+for (const command of ['dbt build --select order_totals', 'dbt run -s order_totals']) {
+  test(`a ${command.split(' ')[1]} that finishes with Done. completes the model`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: BUILT } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(true)
+  })
+}
+
 for (const [label, stdout, command] of [
+  ['a whole-project compile that names only other models', "09:00:00  Running with dbt=1.8.0\n09:00:01  Compiled node 'raw_orders' is:\nselect 1 as id", 'dbt compile'],
   ['help text', 'Usage: dbt compile [OPTIONS]\n  Generates executable SQL from source, model, test, and analysis files.', 'dbt compile -s order_totals --help'],
   ['a run that selected nothing', '09:00:00  Running with dbt=1.8.0\n09:00:01  The selection criterion \'order_totals\' does not match any enabled nodes\n09:00:01  Nothing to do.', 'dbt compile -s order_totals'],
   ['a run cut off after its START line', '09:00:00  Running with dbt=1.8.0\n09:00:01  1 of 1 START sql table model main.order_totals ............. [RUN]', 'dbt build -s order_totals | head -3'],
@@ -1009,6 +1025,28 @@ test('a completion still reading its file when another /to-model starts does not
   const pane = await paneText($)
   expect(pane.title).toBe('SQL → model · other_model')
   expect(pane.created).toBe(false)
+})
+
+test('an edit of the first model still being checked when another /to-model starts does not give the new conversion that file', async ($, on) => {
+  let release = () => {}
+  const gate = new Promise<void>(resolve => (release = resolve))
+  let hold = false
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [`${ROOT}/q.sql`], holdRoot: () => (hold ? gate : undefined) })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  hold = true
+  const pending = $.tool.call({ tool: 'Edit', file_path: MODEL_FILE, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  hold = false
+  await run($, 'other_model q.sql')
+  await clock.settle()
+  release()
+  await pending
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: 'SQL → model · other_model' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Wrote/ })).toBeUndefined()
+  await ui.unmount()
 })
 
 test('a compile that began before an edit of the model does not complete the edited file', async ($, on) => {

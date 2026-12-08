@@ -737,7 +737,8 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   if (isNew) {
     if (latest?.model !== id) await update($, expandedAtom, prev => (superseded() ? prev : ({ up: false, down: false })))
     // A new model's canvas opens centred on it.
-    if (latest?.model !== id && !input.walk) await update($, walkAtom, prev => (superseded() ? prev : null))
+    // A walk's own step stays in its manifest; another project's graph never carries the walk's siblings.
+    if ((latest?.model !== id && !input.walk) || latest?.manifest !== manifest) await update($, walkAtom, prev => (superseded() ? prev : null))
     if (latest?.model !== id) await update($, panAtom, prev => (superseded() ? prev : null))
     if (latest?.model !== id) revealFor = id
     await update($, columnsAtom, prev => (superseded() ? prev : null))
@@ -1924,9 +1925,14 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const relationNames = new Map(Object.values(graph.nodes).filter(one => one.relation).map(one => [one.relation!.toLowerCase(), one]))
 
     // A dbt command run from the pane, then the reload r does.
+    // The pane reloads only if it still shows the model the command was run for, in the conversation it was run in.
     const runThenReload = (sub: 'compile' | 'parse') =>
       later($, async () => {
-        if (await runDbtSubcommand($, focus.root, sub)) await follow($, { model: focus.model, refresh: true, walk: true })
+        const session = followSession
+        if (!(await runDbtSubcommand($, focus.root, sub))) return
+        const now = await read($, focusAtom)
+        if (session !== followSession || now?.model !== focus.model || now.manifest !== focus.manifest) return
+        await follow($, { model: focus.model, refresh: true, walk: true })
       })
     const reload = () => later($, async () => void (await follow($, { model: focus.model, refresh: true, walk: true })))
     const dbtBusy = await dbtBusyNow($)

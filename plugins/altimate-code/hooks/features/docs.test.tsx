@@ -274,6 +274,8 @@ type Options = {
   holdManifest?: Promise<void>
   /** The third read of the manifest waits for this (a background trace is building its offer). */
   holdLaterManifest?: Promise<void>
+  /** Which read of the manifest (from 0) holdLaterManifest holds, in place of the third. */
+  holdLaterAt?: number
   /** A model file written after the project's manifest: dbt has not run since the edit. */
   editNewer?: boolean
   /** The edit's check (the dbt helpers): what its dbt show previews, the manifest it writes, and the coverage read from that manifest. */
@@ -357,7 +359,7 @@ async function start($: any, on: any, options: Options = {}) {
     }
     if (e.path.includes('/target/compiled/') && options.compiledOf) for (const [file, sql] of Object.entries(options.compiledOf)) if (e.path.endsWith(`/${file}`)) return { value: sql }
     if (e.path.includes('/target/compiled/')) return { value: options.compiledSql ?? defaultCompiledSql(options.manifest) }
-    if (e.path === MANIFEST_PATH && options.manifest && heldLater && manifestReads++ > 1) {
+    if (e.path === MANIFEST_PATH && options.manifest && heldLater && manifestReads++ >= (options.holdLaterAt ?? 2)) {
       const wait = heldLater
       heldLater = undefined
       return wait.then(() => ({ value: JSON.stringify({ nodes: options.manifest }) }))
@@ -1891,5 +1893,51 @@ test('desktop: the header of several offers does not say Claude wrote their desc
   await clock.settle()
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await pane.find({ type: 'Text', text: /Claude wrote/ })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('a background trace of a wide edit still offers the columns it traced', async ($, on) => {
+  const schema = (text: (i: number) => string) => `models:\n  - name: stg_orders\n    columns:\n${Array.from({ length: 60 }, (_, i) => `      - name: col_${String(i).padStart(2, '0')}\n        description: ${text(i)}\n`).join('')}`
+  let reads = 0
+  const files: Record<string, string> = {
+    get [SCHEMA]() {
+      return reads++ === 0 ? schema(() => '""') : schema(i => `Column ${i} text.`)
+    },
+  }
+  const { clock, submitted } = await start($, on, { reachFails: 3, manifest: NODES('', ''), files })
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'docs-apply' })
+  await clock.settle()
+  await pane.unmount()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('"stg_orders.col_00"')
+})
+
+test('a trace of an older edit that finishes after a newer edit does not replace the newer offer', async ($, on) => {
+  const schema = (text: string) => `models:\n  - name: stg_orders\n    columns:\n      - name: customer_id\n        description: ${text}\n`
+  const older = 'The older text.'
+  const newer = 'The newer text.'
+  const sequence = [schema('""'), schema(older), schema(older), schema(older), schema(newer), schema(newer)]
+  let reads = 0
+  const files: Record<string, string> = {
+    get [SCHEMA]() {
+      return sequence[Math.min(reads++, sequence.length - 1)]!
+    },
+  }
+  let release: () => void = () => undefined
+  const holdLaterManifest = new Promise<void>(resolve => { release = resolve })
+  const { clock } = await start($, on, { manifest: NODES('', ''), files, holdLaterManifest, holdLaterAt: 1 })
+  const first = $.tool.call(EDIT)
+  await clock.settle()
+  await $.tool.call(EDIT)
+  await clock.settle()
+  release()
+  await first
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: 'The newer text.' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'The older text.' })).toBeUndefined()
   await pane.unmount()
 })

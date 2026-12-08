@@ -199,3 +199,57 @@ test('a bare model name that two projects below the folder both hold is not give
   const chosen = await localGraph($, 'orders', '/m/b/models/orders.sql')
   expect(chosen).toEqual({ graph: expect.anything(), root: '/m/b' })
 })
+
+test('a bare model name held by one project with a manifest and by another that has none yet is not given the first one\'s graph', async () => {
+  const { $, compiles } = project({
+    '/m/a/dbt_project.yml': { content: "name: 'a'\n", mtimeMs: 100 },
+    '/m/a/target/manifest.json': manifest({ 'model.a.orders': model('orders', { unique_id: 'model.a.orders', package_name: 'a', compiled_code: 'select 1 as id' }) }),
+    '/m/a/models/orders.sql': { content: 'select 1', mtimeMs: 1000 },
+    '/m/b/dbt_project.yml': { content: "name: 'b'\n", mtimeMs: 100 },
+    '/m/b/models/orders.sql': { content: 'select 1', mtimeMs: 1000 },
+  }, '/m')
+  expect(await localGraph($, 'orders', null)).toEqual({ message: expect.stringContaining('more than one project') })
+  expect(compiles.count).toBe(0)
+})
+
+test('a bare model name only one project below the folder holds is compiled in that project alone', async () => {
+  const { $, compiles } = project({
+    '/m/a/dbt_project.yml': { content: "name: 'a'\n", mtimeMs: 100 },
+    '/m/a/target/manifest.json': manifest({ 'model.a.orders': model('orders', { unique_id: 'model.a.orders', package_name: 'a' }) }),
+    '/m/a/models/orders.sql': { content: 'select 1', mtimeMs: 1000 },
+    '/m/b/dbt_project.yml': { content: "name: 'b'\n", mtimeMs: 100 },
+    '/m/b/target/manifest.json': manifest({ 'model.b.other': model('other', { unique_id: 'model.b.other', package_name: 'b' }) }),
+    '/m/c/dbt_project.yml': { content: "name: 'c'\n", mtimeMs: 100 },
+    '/m/c/target/manifest.json': manifest({ 'model.c.other': model('other', { unique_id: 'model.c.other', package_name: 'c' }) }),
+  }, '/m')
+  await localGraph($, 'orders', null)
+  expect(compiles.count).toBe(1)
+})
+
+test('a versioned model asked for by its bare name, with no file, is its declared latest version', async () => {
+  const versions = Object.fromEntries([1, 2].map(v => [`model.shop.orders.v${v}`, model('orders', { unique_id: `model.shop.orders.v${v}`, version: v, latest_version: 2, original_file_path: `models/orders_v${v}.sql`, compiled_code: `select ${v} as v` })]))
+  const { $, compiles } = project({
+    '/p/dbt_project.yml': YML,
+    '/p/target/manifest.json': manifest(versions),
+    '/p/models/orders_v1.sql': { content: 'select 1', mtimeMs: 1000 },
+    '/p/models/orders_v2.sql': { content: 'select 1', mtimeMs: 1000 },
+  })
+  const result = await localGraph($, 'orders', null)
+  expect('graph' in result && result.graph.nodes.map(node => node.nodeId)).toContain('model.shop.orders.v2')
+  expect(compiles.count).toBe(0)
+})
+
+test('a packages-install-path with a space in it is the folder an installed ephemeral model is checked in', async () => {
+  const { $, compiles } = project({
+    '/p/dbt_project.yml': { content: "name: 'shop'\npackages-install-path: \"vendor packages\"\n", mtimeMs: 100 },
+    '/p/target/manifest.json': manifest({
+      'model.shop.child': model('child', { depends_on: { nodes: ['model.pkg.eph'] } }),
+      'model.pkg.eph': { ...model('eph', { config: { materialized: 'ephemeral' }, depends_on: { nodes: [] } }), unique_id: 'model.pkg.eph', package_name: 'pkg' },
+    }),
+    '/p/target/compiled/shop/models/child.sql': { content: CHILD_SQL, mtimeMs: 2000 },
+    '/p/models/child.sql': { content: 'select 1', mtimeMs: 1000 },
+    '/p/vendor packages/pkg/models/eph.sql': { content: 'select 1 as id', mtimeMs: 3000 },
+  })
+  expect('message' in (await localGraph($, 'child', null))).toBe(true)
+  expect(compiles.count).toBeGreaterThan(0)
+})

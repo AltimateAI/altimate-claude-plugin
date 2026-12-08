@@ -715,7 +715,7 @@ declare module 'claude-code' {
       isBandHidden: boolean
       /** Offers the person dismissed, by provider: the state, source and account each was found in. */
       dismissed: Record<string, string>
-      /** The person's choice of offering newly found integrations in the band; null until they choose, then the plugin setting applies. */
+      /** The person's choice of offering newly found integrations in the band; the plugin setting applies until they choose. */
       bandOffer: boolean | null
       /** The provider whose connection details are open in the Integrations pane. */
       detailsOf: ProviderId | null

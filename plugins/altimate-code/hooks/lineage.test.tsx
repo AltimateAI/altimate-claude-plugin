@@ -64,7 +64,7 @@ const REACH = {
   },
 }
 
-type Options = { surfaces?: string[]; duringTool?: () => Promise<void>; fileText?: (path: string) => string | undefined; shell?: (argv: readonly string[]) => { exitCode: number; stdout: string } | undefined; mcp?: boolean; warehouse?: boolean; structured?: boolean; size?: number; mtime?: () => number; reach?: Record<string, unknown>; capped?: boolean; lineageText?: string; toolResult?: (e: { tool: string }) => unknown; failColumn?: string; holdFirstManifestRead?: Promise<void>; holdReach?: { column: string; until: Promise<void> }; modelLineage?: Record<string, unknown>; cliTooLarge?: boolean; cliCutOff?: (tool?: string) => boolean; cliCutOffExit?: number; cliStdout?: string; cliFailure?: boolean; sqlFiles?: Record<string, string>; holdFirstSqlRead?: Promise<void>; holdManifestStat?: { at: number; until: Promise<void> }; noRootProject?: boolean; mcpHang?: string; narrow?: string; fileMtime?: (path: string) => number | undefined; manifest?: unknown; cliLineage?: Record<string, unknown>; persisted?: { readable: boolean }; holdCliLineage?: Promise<void>; cliGraph?: (graph: any) => any; packageRepo?: boolean; runnerManifestGone?: () => boolean; cliId?: (model: string) => string; cliModels?: string[]; present?: string[]; listed?: string[]; missing?: (path: string) => boolean; holdRead?: (path: string) => Promise<void> | undefined; holdExists?: (path: string) => Promise<void> | undefined }
+type Options = { surfaces?: string[]; duringTool?: () => Promise<void>; fileText?: (path: string) => string | undefined; shell?: (argv: readonly string[]) => { exitCode: number; stdout: string } | undefined; mcp?: boolean; warehouse?: boolean; structured?: boolean; size?: number; mtime?: () => number; reach?: Record<string, unknown>; capped?: boolean; lineageText?: string; toolResult?: (e: { tool: string }) => unknown; failColumn?: string; holdFirstManifestRead?: Promise<void>; holdReach?: { column: string; until: Promise<void> }; modelLineage?: Record<string, unknown>; cliTooLarge?: boolean; cliCutOff?: (tool?: string) => boolean; cliCutOffExit?: number; cliStdout?: string; cliFailure?: boolean; sqlFiles?: Record<string, string>; holdFirstSqlRead?: Promise<void>; holdManifestStat?: { at: number; until: Promise<void> }; noRootProject?: boolean; mcpHang?: string; narrow?: string; fileMtime?: (path: string) => number | undefined; manifest?: unknown; cliLineage?: Record<string, unknown>; persisted?: { readable: boolean }; holdCliLineage?: Promise<void>; cliGraph?: (graph: any) => any; packageRepo?: boolean; runnerManifestGone?: () => boolean; cliId?: (model: string) => string; cliModels?: string[]; present?: string[]; listed?: string[]; missing?: (path: string) => boolean; holdRead?: (path: string) => Promise<void> | undefined; holdExists?: (path: string) => Promise<void> | undefined; holdShell?: Promise<void> }
 
 /**
  * A dbt project at /repo, the plugin's MCP server (or the CLI when it is not connected), and the
@@ -222,7 +222,10 @@ async function start($: any, on: any, options: Options = {}) {
     const inert = nothingToReport(e.argv)
     if (inert) return { value: inert }
     const shell = options.shell?.(e.argv)
-    if (shell) return { value: { ...shell, stderr: '' } }
+    if (shell) {
+      await options.holdShell
+      return { value: { ...shell, stderr: '' } }
+    }
     const [, command, , tool] = e.argv
     // A slow CLI dbt_lineage: it answers once the test lets it.
     if (command === 'tool' && tool === 'dbt_lineage' && options.holdCliLineage) await options.holdCliLineage
@@ -3174,6 +3177,32 @@ test('desktop: Run dbt compile runs the compile in the project, then reloads the
   await ui.unmount()
 })
 
+test('desktop: a dbt command that finishes after the pane moved to another model leaves that model shown', async ($, on) => {
+  let release!: () => void
+  const holdShell = new Promise<void>(resolve => (release = resolve))
+  const lineageText = JSON.stringify({ ...LINEAGE, confidence: 'low', confidence_factors: ['No compiled SQL found — run `dbt compile` first'], columns: {}, edges: [], report: 'Model: fct_orders' })
+  const { clock } = await start($, on, {
+    manifest: PARSE_MANIFEST,
+    lineageText,
+    holdShell,
+    shell: argv => (argv.includes('compile') ? { exitCode: 0, stdout: '' } : undefined),
+  })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.settle()
+  await ui.press({ key: 'lineage-columns-note-run' })
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/models/int_orders.sql` })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /int_orders/ })).toBeDefined()
+  release()
+  await clock.settle()
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^int_orders/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^fct_orders/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('routine trace lines never reach the transcript, with a terminal attached or not', async ($, on) => {
   const { clock, logs, debug } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
@@ -3453,6 +3482,31 @@ test('two presses of the same walk key before the pane moves leave the walk live
   await settled
   await clock.settle()
   expect((await ui.find({ key: 'lineage-back' }))?.text).toMatch(/back to stg_orders/)
+  await ui.unmount()
+})
+
+test("a walk ends when the pane moves to the same model id in another project", async ($, on) => {
+  const { clock } = await start($, on, {
+    noRootProject: true,
+    sqlFiles: {
+      'a/dbt_project.yml': "name: 'p'\n",
+      'a/models/shared.sql': "select * from {{ source('raw', 'src') }}",
+      'a/models/old_sibling.sql': 'select 1',
+      'a/models/child.sql': "select * from {{ ref('shared') }} join {{ ref('old_sibling') }}",
+      'b/dbt_project.yml': "name: 'p'\n",
+      'b/models/shared.sql': "select * from {{ source('raw', 'src') }}",
+    },
+  })
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/a/models/child.sql` })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'lineage-up' })
+  await clock.settle()
+  expect((await ui.find({ key: 'lineage-back' }))?.text).toMatch(/back to child/)
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/b/models/shared.sql` })
+  await clock.settle()
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  expect((await ui.find({ key: 'lineage-up' }))?.text ?? '').not.toMatch(/old_sibling/)
   await ui.unmount()
 })
 

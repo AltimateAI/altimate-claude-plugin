@@ -1143,7 +1143,7 @@ test('a date that cannot be read says nothing; a recent one says just now', () =
   expect(whenText(1_000_000 - 10_000, 1_000_000)).toBe('just now')
 })
 
-test('desktop: the run detail shows the command without its folder and fills an empty Test and Model', async ($, on) => {
+test('desktop: the run detail shows the command without its folder and names a nameless row by its test', async ($, on) => {
   const nameless = view('inv-9', [['model.shop.orders', 'success', null], ['test.shop.not_null_orders_id.a91c2f3b4d', 'fail', 'Got 1 result']])
   nameless.results[1]!.name = ''
   await start($, on, () => nameless, {})

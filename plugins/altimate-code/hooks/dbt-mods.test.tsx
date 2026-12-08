@@ -3799,6 +3799,22 @@ test('Re-run of a bookmarked /dbt-show query keeps one bookmark', async ($, on) 
   await ui.unmount()
 })
 
+test('the same /dbt-show query under another target keeps its own history entry, and the bookmark of the first', async ($, on) => {
+  const { clock, store } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  await $.command.run({ command: 'target', args: 'dev' })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  await ui.press({ key: 'results-bookmark' })
+  await clock.settle()
+  await ui.unmount()
+  await $.command.run({ command: 'target', args: 'prod' })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const kept = store.get('dbt-results-history') as any[]
+  expect(kept.map(one => [one.flags, one.bookmarked]).sort()).toEqual([['target dev', true], ['target prod', false]])
+})
+
 test('a docked pane reports the transcript\'s width, which never sets the next dock; an inline pane reports the terminal\'s', async ($, on) => {
   const { clock, sizes } = await start($, on)
   await $.command.run({ command: 'dbt-show', args: 'orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
@@ -5690,7 +5706,7 @@ test('/dbt-show and /dbt-doctor keep their lines on the terminal', async ($, on)
   expect(doctor.text).toContain('Opened the dbt doctor pane')
 })
 
-test('desktop: the doctor header says all checks passed or the problem count; the table is Check, Status, Detail, Action with the fix in the row', async ($, on) => {
+test('desktop: the doctor header says all checks passed or the problem count; the table is Check, Status, Detail', async ($, on) => {
   const { clock, mtimes } = await start($, on, { interactive: true })
   await clock.settle()
   const ok = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
@@ -5740,9 +5756,9 @@ test('desktop: a model that did not compile has a one-cause band with Details an
   const { clock, toasts } = await start($, on, { surfaces: ['desktop'], show: { error: BINDER } })
   await $.tool.call({ tool: 'Write', file_path: ORDERS, content: 'select order_dte from x' })
   await clock.settle()
-  expect(toasts.some(t => t === "✖ orders didn't compile")).toBe(true)
+  expect(toasts.some(t => t === "✖ orders didn't compile or run")).toBe(true)
   const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await band.find({ type: 'Text', text: /didn't compile: / })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /didn't compile or run: / })).toBeDefined()
   expect(((await band.find({ key: 'dbt-check-details' })) as any).props.variant).toBe('secondary')
   expect(((await band.find({ key: 'dbt-check-dismiss' })) as any).props.role).toBe('dismiss')
   await band.unmount()

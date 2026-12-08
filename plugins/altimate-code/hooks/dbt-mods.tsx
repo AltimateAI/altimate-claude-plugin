@@ -1217,7 +1217,9 @@ async function runShowWith($: EngineInterface, base: Omit<QueryResult, 'columns'
 async function runShow($: EngineInterface, root: string, select: string | null, inline: string | null, limit = SHOW_LIMIT, asked = generation) {
   const args = ['show', ...(select ? ['--select', select, '--indirect-selection', 'empty'] : ['--inline', inline ?? '']), '--limit', String(limit), '--output', 'json', '--log-format', 'json']
   const shown = await deferShowArgs($, root, args)
-  return runShowWith($, { id: queryId(root, select, inline, []), title: titleOf(select, inline), root, select, inline, options: [], argv: null, cwd: null, limit, by: 'you' }, () => runDbt($, root, shown.args, DBT_TIMEOUT_MS, undefined, true), asked, shown.note)
+  // The flags /defer and /target added are part of what the query is: the same model under another target is another result.
+  const added = shown.args.slice(1, shown.args.length - args.length + 1)
+  return runShowWith($, { id: queryId(root, select, inline, added), title: titleOf(select, inline), root, select, inline, options: added, argv: null, cwd: null, limit, by: 'you' }, () => runDbt($, root, shown.args, DBT_TIMEOUT_MS, undefined, true), asked, shown.note)
 }
 
 /**
@@ -2017,7 +2019,7 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
           <Text>
             <Text color="error">✖ </Text>
             <Text bold>{check.model}</Text>
-            <Text color="error"> didn't compile: </Text>
+            <Text color="error"> didn't compile or run: </Text>
             <Text>{causeLine(check.errors[0] ?? 'failed', 140)}  </Text>
           </Text>
         ) : (
@@ -2291,7 +2293,7 @@ function claimDelivery(done: Checked, agentId: string | null): boolean {
 /** The toast of a check that landed, when it is still the newest one: the band it points at shows the same check. */
 async function announceCheck($: EngineInterface, landed: { view: CheckView; newest: () => boolean }) {
   if (!landed.newest()) return
-  if (landed.view.status === 'error') $.ui.toast((await appOnly($)) ? `✖ ${landed.view.model} didn't compile` : `✖ ${landed.view.model} · dbt could not compile or run it · see the band`, { timeoutMs: 6000 })
+  if (landed.view.status === 'error') $.ui.toast((await appOnly($)) ? `✖ ${landed.view.model} didn't compile or run` : `✖ ${landed.view.model} · dbt could not compile or run it · see the band`, { timeoutMs: 6000 })
   else
     infoToast(
       $,
