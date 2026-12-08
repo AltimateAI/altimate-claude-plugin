@@ -350,11 +350,14 @@ const LAUNCHER_MOVES: Record<string, RegExp> = {
   poetry: /(?:^|\s)(?:-C|-P|--directory|--project)(?:=|\s)/,
   pdm: /(?:^|\s)(?:-p|--project)(?:=|\s)/,
 }
-export const launcherMoves = (head: string) => {
-  const launcher = /(?:^|[\s;&|(])(?:(uv|poetry|pdm)\s+run|(uvx))(?=\s)/.exec(head)
+export const launcherMoves = (raw: string) => {
+  // Read as the shell reads it: `"--directory"`, `'uv'` and `\-\-project` are the same words unquoted.
+  const head = raw.replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/g, (_, single, double, escaped) => single ?? double?.replace(/\\(.)/g, '$1') ?? escaped)
+  // The launcher's own options may come before `run` too (`poetry -C dir run dbt`).
+  const launcher = /(?:^|[\s;&|(])(?:[^\s;&|()]*\/)?(uvx|uv|poetry|pdm)(?=\s)/.exec(head)
   if (!launcher) return false
   const rest = head.slice(launcher.index + launcher[0].length)
-  return LAUNCHER_MOVES[(launcher[1] ?? launcher[2])!]!.test(rest.slice(0, Math.max(0, rest.search(/(?:^|[\s/])dbt(?:\s|$)/))))
+  return LAUNCHER_MOVES[launcher[1]!]!.test(rest.slice(0, Math.max(0, rest.search(/(?:^|[\s/])dbt(?:\s|$)/))))
 }
 
 /** A flag's values in a word list: `--flag a b` (until the next flag) or `--flag=a`, for every occurrence. */

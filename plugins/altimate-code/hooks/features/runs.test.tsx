@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import type { RunRecord } from '../../types'
-import { clearRedactions, setRedactions, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
+import { clearRedactions, launcherMoves, setRedactions, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
 import { explainPrompt, fitStore, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, middleCut, nodeLabel, orderedRows, outcomeParts, resultsInvocations, shortCommand, shortWhen, shownCommand, statusMark, summaryLine, toRecord, utf8Length, withRun, wrapCommand, writer } from './runs'
 
 const ROOT = '/repo'
@@ -1461,4 +1461,11 @@ test('a truncated run says some may warn in the header, the list rows and the li
   const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await terminal.find({ type: 'Button', text: new RegExp(`${MAX_ROWS + 1} of ${MAX_ROWS + 1} passed, some may warn`) })).toBeDefined()
   await terminal.unmount()
+})
+
+test('a launcher that runs dbt in another folder is seen however its words are quoted, wherever its options stand and whatever path names it', () => {
+  for (const line of ['uv run --directory /other dbt compile', 'uv run "--directory" /other dbt compile', "'uv' run --project=/o dbt run", '/usr/local/bin/uv run --directory /o dbt run', 'poetry -C /o run dbt run', 'uv --directory /o run dbt run', 'uvx --project /o dbt run']) {
+    expect(launcherMoves(line)).toBe(true)
+  }
+  for (const line of ['uv run dbt compile --project-dir x', 'pdm run dbt run', 'uv run "dbt" compile', 'dbt run']) expect(launcherMoves(line)).toBe(false)
 })
