@@ -208,17 +208,20 @@ async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[
     if (state && !isModelFile(state.layout, relative(one.root, file))) continue
     const current = await $.fs.read(file).catch(() => '')
     if (current === one.original) continue
-    const all = changedColumnsAll(one.original, current)
+    const snapshot = state?.snapshot ?? null
+    const key = `${one.root}\0${snapshot ?? ''}`
+    if (!projects.has(key)) projects.set(key, projectIds($, one.root, snapshot))
+    const project = await projects.get(key)!
+    // A manifest too large to read has no adapter to say: `[` is then read as SQL.
+    const brackets = project.graph?.brackets === true
+    const all = changedColumnsAll(one.original, current, brackets)
     const columns = all.slice(0, MAX_TASK_COLUMNS)
     // No select item changed (a value computed in a Jinja block the select reads, say): the names the change rewrote
     // are asked of the manifest, and the ones it has are traced as columns whose values change.
     const values = columns.length === 0 ? valueCandidates(one.original, current) : []
-    const snapshot = state?.snapshot ?? null
-    const key = `${one.root}\0${snapshot ?? ''}`
-    if (!projects.has(key)) projects.set(key, projectIds($, one.root, snapshot))
-    const id = changeId(await projects.get(key)!, relative(one.root, file), modelName(file))
+    const id = changeId(project, relative(one.root, file), modelName(file))
     const created = one.absent ?? one.original === ''
-    const counted = created ? outputColumnCount(current) : null
+    const counted = created ? outputColumnCount(current, brackets) : null
     changes.push({ model: modelName(file), ...(id ?? {}), ...(created ? { created: true, ...(counted ? { columnCount: counted } : {}) } : {}), file: relative(one.root, file), root: one.root, columns, ...(all.length > columns.length ? { more: all.length - columns.length } : {}), ...(values.length ? { values } : {}), ended: fingerprint(current) })
   }
   if (changes.length > MAX_MODELS) await traceLog($, `lineage-summary · ${changes.length} models changed; tracing the first ${MAX_MODELS}`)

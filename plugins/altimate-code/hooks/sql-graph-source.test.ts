@@ -102,7 +102,7 @@ test('the macro folder is walked once for a graph, however many tables the model
   }
   const { $, listed } = project(entries)
   const result = await localGraph($, 'm', null)
-  expect(result).toEqual({ graph: expect.anything(), root: '/p' })
+  expect(result).toEqual({ graph: expect.anything(), root: '/p', brackets: false })
   expect(listed.filter(path => path === '/p/macros')).toEqual(['/p/macros'])
 })
 
@@ -159,6 +159,22 @@ test('a model typed in another case, or as the path of its file, is found in the
   expect(compiles.count).toBe(0)
 })
 
+test('the manifest\'s adapter decides how [ is read: a quoted name on SQL Server, an array or a subscript elsewhere', async () => {
+  const sql = 'select [from phantom] as c, d as e from [actual]'
+  const run = async (adapter: string | null) => {
+    const content = JSON.stringify({ ...(adapter ? { metadata: { adapter_type: adapter } } : {}), nodes: { 'model.shop.orders': model('orders', { compiled_code: sql }) }, sources: {} })
+    const { $ } = project({ '/p/dbt_project.yml': YML, '/p/target/manifest.json': { content, mtimeMs: ++written }, '/p/models/orders.sql': { content: 'select 1', mtimeMs: 1000 } })
+    return localGraph($, 'orders', null)
+  }
+  const sqlserver = await run('sqlserver')
+  expect('graph' in sqlserver && sqlserver.brackets).toBe(true)
+  expect('graph' in sqlserver && sqlserver.graph.nodes.filter(node => node.type !== 'cte').map(node => node.name)).toEqual(expect.arrayContaining(['actual']))
+  expect('graph' in sqlserver && sqlserver.graph.nodes.some(node => node.name === 'phantom')).toBe(false)
+  const duckdb = await run('duckdb')
+  expect('graph' in duckdb && duckdb.brackets).toBe(false)
+  expect('graph' in (await run(null)) && (await run(null) as { brackets: boolean }).brackets).toBe(false)
+})
+
 test('a versioned model is found by the path of its own file, though the node is named without the version', async () => {
   const versions = Object.fromEntries([1, 2].map(v => [`model.shop.orders.v${v}`, model('orders', { unique_id: `model.shop.orders.v${v}`, version: v, latest_version: 2, original_file_path: `models/orders_v${v}.sql`, compiled_code: `select ${v} as v` })]))
   const { $, compiles } = project({
@@ -210,7 +226,7 @@ test('a bare model name that two projects below the folder both hold is not give
   expect(await localGraph($, 'orders', null)).toEqual({ message: expect.stringContaining('more than one project') })
   expect(compiles.count).toBe(0)
   const chosen = await localGraph($, 'orders', '/m/b/models/orders.sql')
-  expect(chosen).toEqual({ graph: expect.anything(), root: '/m/b' })
+  expect(chosen).toEqual({ graph: expect.anything(), root: '/m/b', brackets: false })
 })
 
 test('a bare model name held by one project with a manifest and by another that has none yet is not given the first one\'s graph', async () => {

@@ -202,7 +202,7 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
       // The lines of a CTE are shown only from a file whose own dbt project is the one the graph came from.
       const text = own && (await projectRoot($, own, true).catch(() => null)) === normalize(built.root) ? await $.fs.read(own).catch(() => null) : null
       const spans: Record<string, { start: number; end: number; text: string }> = {}
-      if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name); if (span) spans[node.id] = span }
+      if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name, undefined, built.brackets); if (span) spans[node.id] = span }
       await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: null })
       outcome = 'shown'
     }

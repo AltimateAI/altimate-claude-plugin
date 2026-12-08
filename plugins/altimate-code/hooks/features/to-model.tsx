@@ -7,6 +7,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 import { MISSING_BINARY, later, runTool } from '../altimate-cli'
 import { parseDbtCommand } from '../dbt-command'
 import { normalize, projectRoot } from '../bash-edits'
+import { fileBrackets } from '../sql-graph-source'
 import { dbtModsScrubReady } from '../dbt-mods'
 import { dbtPieces, dbtVerdict, launcherMoves, projectDirOf, scrubDbt, stripAnsi } from '../dbt-mods-core'
 import { desktopTable } from '../desktop-table'
@@ -335,7 +336,7 @@ export function register(on: On, context: FeatureContext) {
       const created = view.created
       const facts = ['compiles', created?.columns ? `${created.columns} column${created.columns === 1 ? '' : 's'}` : null].filter(Boolean)
       const text = await $.fs.read(await fullPath($, view.file)).catch(() => '')
-      const names = columnNames(text)
+      const names = columnNames(text, view.created?.brackets)
       const peek = text.split('\n').map(one => one.trimEnd()).filter(one => one.trim() && !one.trim().startsWith('--')).slice(0, 3)
       return (
         <Box flexDirection="column" {...(app ? { rowGap: 0 } : {})}>
@@ -486,7 +487,7 @@ function stripComments(sql: string): string {
 }
 
 /** The output column names of a model's one select; null when they cannot be told (a CTE, a star, a set operation). */
-function columnNames(sql: string): string[] | null {
+function columnNames(sql: string, brackets = false): string[] | null {
   // Jinja is not SQL: a hook's or a macro's select is not the model's.
   const text = stripComments(sql).replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g, ' ')
   // One plain select: a CTE, a subquery, a set operation or a star leaves the names unknown.
@@ -507,8 +508,9 @@ function columnNames(sql: string): string[] | null {
       continue
     }
     if (ch === "'" || ch === '"' || ch === '`') quote = ch
-    else if (ch === '(') depth++
-    else if (ch === ')') depth--
+    else if (brackets && ch === '[') quote = ']'
+    else if (ch === '(' || (!brackets && ch === '[')) depth++
+    else if (ch === ')' || (!brackets && ch === ']')) depth--
     else if (depth === 0 && ch === ',') (push(at), (from = at + 1))
     else if (depth === 0 && /\bfrom\b/iy.test(text.slice(at, at + 5)) && !/[A-Za-z0-9_]/.test(text[at - 1] ?? ' ')) break
   }
@@ -730,12 +732,14 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // A selector that is not the model's name (a tag, a config) selects it only as far as dbt's output says: its own compile or its own OK line.
   if (!asks && !compiled && !new RegExp(`\\bOK\\b[^\\n]*\\bmodel\\s+(?:[\\w$]+\\.)?${view.name}(?![\\w$])`).test(clean)) return
   if (!/Running with dbt=/.test(clean) || !named(clean, view.name) || (raw as { interrupted?: unknown } | undefined)?.interrupted || !(settled || compiled || /\bDone\./.test(clean))) return
-  const text = await $.fs.read(await fullPath($, view.file)).catch(() => '')
+  const path = await fullPath($, view.file)
+  const text = await $.fs.read(path).catch(() => '')
   const reads = [...new Set(refsIn(text))]
   const sources = [...text.matchAll(/\bsource\(\s*(?:'([^']+)'|"([^"]+)")\s*,\s*(?:'([^']+)'|"([^"]+)")\s*\)/g)].map(m => `${m[1] ?? m[2]}.${m[3] ?? m[4]}`)
-  const columns = outputColumnCount(text) ?? 0
+  const brackets = await fileBrackets($, path)
+  const columns = outputColumnCount(text, brackets) ?? 0
   const kept = view.sourceKept && view.source !== 'selection' ? await $.fs.exists(isAbsolute(view.source) || !root ? view.source : `${root.replace(/[\\/]$/, '')}/${view.source}`).catch(() => false) : false
-  await apply(prev => ({ ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]] }, sourceKept: kept }))
+  await apply(prev => ({ ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]], ...(brackets && { brackets }) }, sourceKept: kept }))
 }
 
 /** Where the converted file is, for the selectors that name more than its name: its path, and its fqn (package, folders under the models folder, name). */

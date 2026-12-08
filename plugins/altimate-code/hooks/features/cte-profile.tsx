@@ -14,6 +14,7 @@ import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain
 import { creditsRefusal, later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, nameOfPath, rememberModelFile, readsAtStart, resolveModelFile } from '../model-file'
+import { fileBrackets } from '../sql-graph-source'
 import { setStatusPart } from '../status-line'
 import { clip, cteSpan, fitMiddle, plain, shortPath, sourceText } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -222,6 +223,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
     // The model's file, for the lines of a CTE: found once per run, from what the project says.
     const given = [listed.metadata?.file, listed.metadata?.path, listed.metadata?.original_file_path, listed.metadata?.filePath].find((one): one is string => typeof one === 'string' && /\.sql$/i.test(one)) ?? null
     const file = await resolveModelFile($, model, given, readAtStart).catch(() => null)
+    const brackets = file ? await fileBrackets($, file) : false
     if (!current()) return
     // A Stop pressed while the list was coming ends the run before any query.
     let asked = false
@@ -230,6 +232,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
       return {
         model,
         ...(file && { file }),
+        ...(brackets && { brackets }),
         status: asked ? 'stopping' : 'running',
         rows: list.map(one => {
           const reads = readsOf(one.reads)
@@ -396,12 +399,12 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
   const bar = (row: CteRow) => (row.marginalMs !== undefined && top > 0 ? '█'.repeat(Math.max(row.marginalMs > 0 ? 1 : 0, Math.round((row.marginalMs / top) * 8))) : '')
   const file = fileOf(state)
   const source = chosen && state.showSql && file ? await $.fs.read(file).catch(() => null) : null
-  const span = chosen && source !== null ? cteSpan(String(source), chosen.name, chosen.line) : null
+  const span = chosen && source !== null ? cteSpan(String(source), chosen.name, chosen.line, state.brackets) : null
   const select = (id: string) => later($, () => setState($, prev => ({ ...prev, selected: id, showSql: true, note: null })))
   const copy = (press: any) =>
     later($, async () => {
       const fresh = file ? await $.fs.read(file).catch(() => null) : null
-      const lines = fresh !== null ? cteSpan(String(fresh), chosen!.name, chosen!.line) : null
+      const lines = fresh !== null ? cteSpan(String(fresh), chosen!.name, chosen!.line, state.brackets) : null
       const text = lines?.text ?? chosen!.name
       const result = await $.ui.copy({ text, surface: press?.surface })
       await setState($, prev => ({ ...prev, note: result.isCopied ? `Copied ${chosen!.name}${lines ? ` (lines ${lines.start}-${lines.end})` : ''} to the clipboard.` : `Could not copy: ${result.reason}.` }))

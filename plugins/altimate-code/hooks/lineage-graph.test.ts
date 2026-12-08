@@ -546,9 +546,24 @@ test('a qualified column named like an operand keyword keeps its alias', () => {
   }
 })
 
-test('a bracket after a keyword is a name in any letter case, and its contents stay hidden', () => {
+test('on a bracket-quoting adapter every [ opens a name whose contents stay hidden', () => {
   for (const kw of ['select', 'SELECT', 'Select']) {
-    expect([...selectItems(`${kw} [from phantom] x, [a, b(] y FROM t`).keys()]).toEqual(['x', 'y'])
+    expect([...selectItems(`${kw} [from phantom] x, [a, b(] y FROM t`, true).keys()]).toEqual(['x', 'y'])
   }
-  expect([...selectItems('select a from t where [name] like [pattern(] and [x] between [from phantom] and [upper]').keys()]).toEqual(['a'])
+  expect([...selectItems('select a from t where [name] like [pattern(] and [x] between [from phantom] and [upper]', true).keys()]).toEqual(['a'])
+  expect([...selectItems('select [a[b] as c, d as e from t', true).keys()]).toEqual(['c', 'e'])
+})
+
+test('on any other adapter a [ is an array or a subscript, so its commas and subqueries stay inside one item', () => {
+  expect([...selectItems('select ARRAY[ [1], [(select max(i) from indices)] ] as v from t').keys()]).toEqual(['v'])
+  expect([...selectItems('select arr[1] as p, x.y [2] as q, arr [(select max(i) from idx)] as r from t').keys()]).toEqual(['p', 'q', 'r'])
+})
+
+test('a manifest from a bracket-quoting adapter marks its graph, and a touched column is found through [ ] names there only', () => {
+  expect(buildGraph({ metadata: { adapter_type: 'sqlserver' }, nodes: {} }).brackets).toBe(true)
+  expect(buildGraph({ metadata: { adapter_type: 'duckdb' }, nodes: {} }).brackets).toBeUndefined()
+  expect(buildGraph({ nodes: {} }).brackets).toBeUndefined()
+  const before = ['select [a[b] as c,\n d as e from t']
+  const after = ['select [a[b] as c,\n d + 1 as e from t']
+  expect(touchedColumns(before, after, ['c', 'e'], true)).toEqual(['e'])
 })

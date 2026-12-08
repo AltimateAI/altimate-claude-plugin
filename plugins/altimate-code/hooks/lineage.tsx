@@ -1131,14 +1131,16 @@ async function impactFirst($: EngineInterface, e: any, edited: string, deadline:
   const { before, after } = await editTexts($, e)
   // Every column the edit touches is traced (up to three): picking one from raw dbt SQL is a guess,
   // and a wrong guess would hide the column that changed.
-  let everyTouched = touchedColumns(before, after, [...new Set([...(known ?? []), ...node.columns])])
+  // A graph built from the project's SQL files, or through altimate-code for a manifest over 4 MiB, has no adapter to say: `[` is then read as SQL.
+  const brackets = graph.brackets === true
+  let everyTouched = touchedColumns(before, after, [...new Set([...(known ?? []), ...node.columns])], brackets)
   if (!known) {
     // Not known yet: dbt_lineage through the CLI. Waited for only when the declared columns find nothing the
     // edit touches (a column schema.yml leaves out); otherwise it runs on, for the next edit of this model.
     const fetching = modelColumnsFromCli($, manifest, stat.mtimeMs, id)
     if (everyTouched.length === 0) {
       const own = await waitForColumns($, fetching, id, deadline)
-      if (own.length) everyTouched = touchedColumns(before, after, [...new Set([...own, ...node.columns])])
+      if (own.length) everyTouched = touchedColumns(before, after, [...new Set([...own, ...node.columns])], brackets)
     }
   }
   const touched = everyTouched.slice(0, MAX_EDIT_COLUMNS)

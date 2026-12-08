@@ -235,22 +235,25 @@ export function tableLines(rows: readonly FlowRow[], selected: string | null, co
   }
 }
 
-/** Keywords after which a `[` opens a bracket name, spelled to match in any case. */
-const BRACKET_KEYWORDS = 'select|distinct|all|from|join|as|on|using|by|and|or|not|in|is|then|else|when|case|where|having|union|intersect|except|with|recursive|limit|offset|set|values|returning|over|partition|lateral|between|like|ilike|rlike|regexp|similar|escape|exists|any|some|top|into|asc|desc|nulls|filter|within|qualify|window|fetch|for'.split('|').map(word => word.replace(/[a-z]/g, c => `[${c}${c.toUpperCase()}]`)).join('|')
+/** A bracket-quoted name as regex source, as T-SQL reads it: `[` always opens one, and `]]` is a `]` inside it. */
+export const BRACKET_NAME = String.raw`\[(?:[^\]\n]|\]\])*\]`
 
-/** A bracket-quoted name as regex source: `[` opens one unless it follows a name, `)`, `]` or a quote (with or without whitespace between), where it is an array subscript and its contents stay SQL. A keyword before the whitespace (`select [a b]`, `where x between [a b]`) leaves it a name; the keywords match in any case without the `i` flag, so a consumer's other patterns (a dollar-quote tag) keep their case. A `[` directly after another `[` is part of a nested array literal, not a name. */
-export const BRACKET_NAME = String.raw`(?<![\w)\]"\`\[])(?<![)\]"\`]\s+)(?<!\b(?!(?:${BRACKET_KEYWORDS})\b)\w+\s+)(?<!\[\s+)\[(?!\[)(?:[^\[\]\n]|\]\])*\]`
+/** Whether a dbt adapter quotes names in brackets (SQL Server, Synapse, Fabric, SQLite); for every other adapter a `[` is an array or a subscript. */
+export function bracketNames(adapter: string | null | undefined): boolean {
+  return ['sqlserver', 'synapse', 'fabric', 'sqlite'].includes((adapter ?? '').toLowerCase())
+}
 
-const BLANK_TOKENS = new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`|${BRACKET_NAME}|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|\$(\w*)\$[\s\S]*?\$\1\$`, 'g')
+const blankTokens = (brackets: boolean) => new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`${brackets ? `|${BRACKET_NAME}` : ''}|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|\$(\w*)\$[\s\S]*?\$\1\$`, 'g')
+const BLANK_TOKENS = { names: blankTokens(true), plain: blankTokens(false) }
 
-/** The source with comments, string contents and jinja capture blocks blanked, line breaks and length kept, so positions match the original. A quoted name (double quotes, backticks, brackets) keeps its letters, only its parentheses are hidden. */
-export function blanked(sql: string): string {
+/** The source with comments, string contents and jinja capture blocks blanked, line breaks and length kept, so positions match the original. A quoted name (double quotes, backticks, and brackets when `brackets` is set) keeps its letters, only its parentheses are hidden. */
+export function blanked(sql: string, brackets = false): string {
   const blank = (m: string) => m.replace(/[^\n]/g, ' ')
   return sql
     .replace(/\{%-?\s*(set\s+\w+(?:\s*\|[^%=]*)?|macro\s[^%]*|call\b[^%]*?)\s*-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
     // The rest of the jinja tags (if, for, set with a value) and its expressions hold no SQL of their own: their strings and parentheses stay out of the way.
     .replace(/\{%[\s\S]*?%\}|\{\{[\s\S]*?\}\}/g, blank)
-    .replace(BLANK_TOKENS, m => (m[0] === '"' || m[0] === '`' || m[0] === '[' ? m.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')) : blank(m)))
+    .replace((brackets ? BLANK_TOKENS.names : BLANK_TOKENS.plain), m => (m[0] === '"' || m[0] === '`' || m[0] === '[' ? m.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')) : blank(m)))
 }
 
 const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -258,11 +261,11 @@ const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 export type Span = { start: number; end: number; text: string }
 
 /** A CTE's own lines in the model file: its first and last line numbers and the text as written, outdented. */
-export function cteSpan(source: string, name: string, line?: number): Span | null {
-  const bare = blanked(source)
+export function cteSpan(source: string, name: string, line?: number, brackets = false): Span | null {
+  const bare = blanked(source, brackets)
   // The name as the SQL may write it: bare, or in double quotes, backticks or brackets, each with its own escape for the quote.
   const norm = name.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001'))
-  const written = `"(${escape(norm.replace(/"/g, '""'))})"|\`(${escape(norm.replace(/`/g, '``'))})\`|\\[(${escape(norm.replace(/\]/g, ']]'))})\\]|(${escape(norm)})`
+  const written = `"(${escape(norm.replace(/"/g, '""'))})"|\`(${escape(norm.replace(/`/g, '``'))})\`|${brackets ? `\\[(${escape(norm.replace(/\]/g, ']]'))})\\]` : '(?!)()'}|(${escape(norm)})`
   const pattern = new RegExp(`(\\bwith\\s+(?:recursive\\s+)?|,\\s*)(?:${written})\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'gi')
   // A name defined more than once (nested, or in both branches of a jinja if) cannot be told apart without its line:
   // the lines are then not shown, and the caller shows the whole SQL unhighlighted.

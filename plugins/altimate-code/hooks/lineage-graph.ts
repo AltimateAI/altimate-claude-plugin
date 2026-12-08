@@ -2,7 +2,7 @@
 // column lineage dbt_lineage returns (as structured metadata, or parsed from its text for older
 // altimate-code builds), impact_analysis' severity thresholds, and the desktop SVG.
 
-import { BRACKET_NAME } from './sql-graph-view'
+import { BRACKET_NAME, bracketNames } from './sql-graph-view'
 import type {
   ColumnEdge,
   ColumnLineage,
@@ -14,6 +14,7 @@ import type {
 
 /** A dbt manifest, as far as the pane reads it. */
 type Manifest = {
+  metadata?: { adapter_type?: string }
   nodes?: Record<string, any>
   sources?: Record<string, any>
   exposures?: Record<string, any>
@@ -88,7 +89,7 @@ export function buildGraph(manifest: Manifest): LineageGraph {
       }
     }
   }
-  return { nodes, parents, children }
+  return { nodes, parents, children, ...(bracketNames(manifest.metadata?.adapter_type) && { brackets: true }) }
 }
 
 /** A YAML line without its comment: a `#` at the start or after a space, outside quotes. Limit: escaped quotes inside a quoted path are not handled; a YAML parser would. */
@@ -570,7 +571,7 @@ function counts(texts: string[]): Map<string, number> {
  * The model's columns an edit changes: those named on a line the edit adds or removes (lines only
  * in unchanged context do not count), the ones whose number of mentions changed most first.
  */
-export function touchedColumns(before: string[], after: string[], columns: string[]): string[] {
+export function touchedColumns(before: string[], after: string[], columns: string[], brackets = false): string[] {
   const lines = (texts: string[]) => texts.flatMap(text => text.split('\n').map(line => line.trim()))
   const was = lines(before)
   const now = lines(after)
@@ -587,8 +588,8 @@ export function touchedColumns(before: string[], after: string[], columns: strin
   const changed = [...surplus(now, was), ...surplus(was, now)]
   const named = counts(changed)
   // The output columns whose select item the edit rewrote, added or removed come first.
-  const outBefore = selectItems(before.join('\n'))
-  const outAfter = selectItems(after.join('\n'))
+  const outBefore = selectItems(before.join('\n'), brackets)
+  const outAfter = selectItems(after.join('\n'), brackets)
   const rewritten = new Set([...new Set([...outBefore.keys(), ...outAfter.keys()])].filter(name => outBefore.get(name) !== outAfter.get(name)))
   const wasCount = counts(before)
   const nowCount = counts(after)
@@ -605,7 +606,7 @@ export function touchedColumns(before: string[], after: string[], columns: strin
  * SELECT (an Edit's old/new strings) is read as one list. Names come from `AS name`, a trailing
  * implicit alias, or the column itself (`t.col`); casts and table aliases are not outputs.
  */
-export function selectItems(sql: string): Map<string, string> {
+export function selectItems(sql: string, brackets = false): Map<string, string> {
   type Token = { text: string; depth: number; word: string | null }
   const bracket = new RegExp(BRACKET_NAME, 'y')
   const tokens: Token[] = []
@@ -619,7 +620,7 @@ export function selectItems(sql: string): Map<string, string> {
       continue
     }
     bracket.lastIndex = i
-    const whole = /^('(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\})/.exec(rest) ?? bracket.exec(sql)
+    const whole = /^('(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\})/.exec(rest) ?? (brackets ? bracket.exec(sql) : null)
     if (whole) {
       tokens.push({ text: whole[0], depth, word: null })
       i += whole[0].length
@@ -632,10 +633,12 @@ export function selectItems(sql: string): Map<string, string> {
       continue
     }
     const ch = sql[i]!
-    // A parenthesis belongs to the group it opens or closes.
-    if (ch === '(') depth++
+    // A parenthesis belongs to the group it opens or closes; so does a bracket that is not a quoted name (an array or a subscript).
+    const opens = ch === '(' || (!brackets && ch === '[')
+    const closes = ch === ')' || (!brackets && ch === ']')
+    if (opens) depth++
     tokens.push({ text: ch, depth, word: null })
-    if (ch === ')') depth = Math.max(0, depth - 1)
+    if (closes) depth = Math.max(0, depth - 1)
     i++
   }
 

@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { orderNodes } from './features/sql-graph'
 import { buildGraph } from './sql-graph-local'
-import { cellWidth, fit, collapseBlankLines, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
+import { cellWidth, fit, collapseBlankLines, blanked, bracketNames, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
 
 const node = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, name: id, type, sql: '', columns: [], ...extra })
 // A model with two refs, four CTEs, a group by and a left join, and the final select.
@@ -107,9 +107,9 @@ test('a split never reuses a lane left of the node, so the ─┐ is always join
 test('cteSpan finds quoted names, ignores parentheses inside quoted names and jinja capture blocks', () => {
   expect(cteSpan('with "orders" as (select 1)', 'orders')).toEqual({ start: 1, end: 1, text: '"orders" as (select 1)' })
   expect(cteSpan('with orders as (\n select `)` from t\n)', 'orders')).toEqual({ start: 1, end: 3, text: 'orders as (\n select `)` from t\n)' })
-  expect(cteSpan('with x as (select [a)b] from t) select * from x', 'x')).toEqual({ start: 1, end: 1, text: 'x as (select [a)b] from t)' })
-  expect(cteSpan('with x as (select [a]]) b] from t) select * from x', 'x')).toEqual({ start: 1, end: 1, text: 'x as (select [a]]) b] from t)' })
-  expect(cteSpan('with [a(b)] as (select 1) select * from [a(b)]', 'a(b)')).toEqual({ start: 1, end: 1, text: '[a(b)] as (select 1)' })
+  expect(cteSpan('with x as (select [a)b] from t) select * from x', 'x', undefined, true)).toEqual({ start: 1, end: 1, text: 'x as (select [a)b] from t)' })
+  expect(cteSpan('with x as (select [a]]) b] from t) select * from x', 'x', undefined, true)).toEqual({ start: 1, end: 1, text: 'x as (select [a]]) b] from t)' })
+  expect(cteSpan('with [a(b)] as (select 1) select * from [a(b)]', 'a(b)', undefined, true)).toEqual({ start: 1, end: 1, text: '[a(b)] as (select 1)' })
   const source = '{% set example %}\nwith orders as (select 0)\n{% endset %}\nwith orders as (select 1)'
   expect(cteSpan(source, 'orders')).toEqual({ start: 4, end: 4, text: 'orders as (select 1)' })
 })
@@ -403,6 +403,16 @@ test('every kind of join folds into the select it belongs to, with its words in 
 test('a CTE named with a doubled quote, a doubled backtick or brackets is found in its file', () => {
   expect(cteSpan('with "a""b" as (select 1) select * from "a""b"', 'a"b')?.text).toBe('"a""b" as (select 1)')
   expect(cteSpan('with `a``b` as (select 1) select * from t', 'a`b')?.text).toBe('`a``b` as (select 1)')
-  expect(cteSpan('with [orders] as (select 1) select * from [orders]', 'orders')?.text).toBe('[orders] as (select 1)')
+  expect(cteSpan('with [orders] as (select 1) select * from [orders]', 'orders', undefined, true)?.text).toBe('[orders] as (select 1)')
+  expect(cteSpan('with [orders] as (select 1) select * from [orders]', 'orders')).toBeNull()
   expect(cteSpan('with "Orders" as (select 1) select * from t', 'orders')).toBeNull()
+})
+
+test('blanked reads [ as a quoted name only when told the adapter quotes names in brackets', () => {
+  expect(blanked("select [a'b], 'x' from t", true)).toBe("select [a'b],     from t")
+  expect(blanked("select [a'b], 'x' from t")).not.toContain("[a'b]")
+  expect(blanked("select [a(b)] from t", true)).not.toContain('(b)')
+  expect(blanked('select arr[(select max(i) from idx)] as v from t')).toContain('(select max(i) from idx)')
+  expect(bracketNames('SQLServer') && bracketNames('synapse') && bracketNames('fabric') && bracketNames('sqlite')).toBe(true)
+  expect([bracketNames('fabricspark'), bracketNames('duckdb'), bracketNames('postgres'), bracketNames(null), bracketNames(undefined)]).toEqual([false, false, false, false, false])
 })

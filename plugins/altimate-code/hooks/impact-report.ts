@@ -85,18 +85,18 @@ const lastExpr = (items: Map<string, string>, name: string) => items.get(name)?.
  * The output columns one file's change touches, up to three, ranked as touchedColumns ranks them.
  * Empty when no output column changed (a filter, a join): the model-level count stands in.
  */
-export function changedColumns(original: string, current: string): ModelChange['columns'] {
-  return changedColumnsAll(original, current).slice(0, MAX_TASK_COLUMNS)
+export function changedColumns(original: string, current: string, brackets = false): ModelChange['columns'] {
+  return changedColumnsAll(original, current, brackets).slice(0, MAX_TASK_COLUMNS)
 }
 
 /** Every output column one file's change touches, ranked: the band traces the first three and counts the rest. */
-export function changedColumnsAll(original: string, current: string): ModelChange['columns'] {
-  const before = selectItems(original)
-  const after = selectItems(current)
+export function changedColumnsAll(original: string, current: string, brackets = false): ModelChange['columns'] {
+  const before = selectItems(original, brackets)
+  const after = selectItems(current, brackets)
   // Only output columns whose select item was rewritten, added or removed: a column merely named on a
   // changed line (a filter, a join) keeps its value.
   const rewritten = [...new Set([...before.keys(), ...after.keys()])].filter(name => name !== '*' && before.get(name) !== after.get(name))
-  return touchedColumns([original], [current], rewritten).map(name => ({ name, before: lastExpr(before, name), after: lastExpr(after, name) }))
+  return touchedColumns([original], [current], rewritten, brackets).map(name => ({ name, before: lastExpr(before, name), after: lastExpr(after, name) }))
 }
 
 // Words on a changed line that are SQL or Jinja, not a column.
@@ -328,25 +328,26 @@ const PARTLY_READ = new Set(['unresolved', 'read_in_part', 'read_columns_unknown
 const ADDED_NOTE = 'new column · its reach was not checked'
 
 // What no keyword or star is read from: comments, strings and quoted names.
-const UNREAD = new RegExp(String.raw`--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'|"[^"]*"|\`[^\`]*\`|${BRACKET_NAME}`, 'g')
+const unread = (brackets: boolean) => new RegExp(String.raw`--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'|"[^"]*"|\`[^\`]*\`${brackets ? `|${BRACKET_NAME}` : ''}`, 'g')
+const UNREAD = { names: unread(true), plain: unread(false) }
 
 /** The output columns of a model's SQL, when they can be counted from its one select; null with a CTE or subquery, whose inner selects would be counted too. */
-export function outputColumnCount(sql: string): number | null {
-  const plain = sql.replace(UNREAD, '')
+export function outputColumnCount(sql: string, brackets = false): number | null {
+  const plain = sql.replace(brackets ? UNREAD.names : UNREAD.plain, '')
   if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(plain)) return null
   // A star is a run of columns the names do not count.
   if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\s*\*/i.test(plain)) return null
-  return selectListLength(sql)
+  return selectListLength(sql, brackets)
 }
 
 /** The items of the one select list, counted at the top level of its parentheses; null when Jinja sits in the list or no list is found. */
-function selectListLength(sql: string): number | null {
+function selectListLength(sql: string, brackets: boolean): number | null {
   const n = sql.length
   let depth = 0
   let inList = false
   let items = 1
   let filled = false
-  const brackets = new RegExp(BRACKET_NAME, 'y')
+  const bracketName = new RegExp(BRACKET_NAME, 'y')
   for (let i = 0; i < n; ) {
     const ch = sql[i]!
     const two = sql.slice(i, i + 2)
@@ -367,8 +368,8 @@ function selectListLength(sql: string): number | null {
       i = end < 0 ? n : end + 2
       continue
     }
-    brackets.lastIndex = i
-    const bracket = ch === '[' ? brackets.exec(sql) : null
+    bracketName.lastIndex = i
+    const bracket = brackets && ch === '[' ? bracketName.exec(sql) : null
     if (bracket) {
       if (inList) filled = true
       i += bracket[0].length
@@ -403,8 +404,8 @@ function selectListLength(sql: string): number | null {
       i += word.length
       continue
     }
-    if (ch === '(' || ch === '[') depth++
-    else if (ch === ')' || ch === ']') {
+    if (ch === '(' || (!brackets && ch === '[')) depth++
+    else if (ch === ')' || (!brackets && ch === ']')) {
       depth--
       if (depth < 0) {
         if (ch === ']') return null

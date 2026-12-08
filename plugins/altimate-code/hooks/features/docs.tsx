@@ -15,7 +15,7 @@ import { appOnly, targetFolder } from '../dbt-mods-core'
 import { projectRoot } from '../bash-edits'
 import { analyse } from '../sql-graph-local'
 import { localGraph, relationParts } from '../sql-graph-source'
-import { blanked, plain } from '../sql-graph-view'
+import { blanked, bracketNames, plain } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import { nextCheckOf, type CheckLanded } from '../dbt-mods'
@@ -441,12 +441,12 @@ const DOC_REF = /\{\{\s*doc\s*\(\s*(["'])([^"']+)\1\s*(?:,\s*(["'])([^"']*)\3\s*
 const DOC_BLOCK = /\{%-?\s*docs\s+([\w.-]+)\s*-?%\}([\s\S]*?)\{%-?\s*enddocs\s*-?%\}/g
 
 type RawNode = { resource_type?: string; alias?: string; relation_name?: string; package_name?: string; name?: string; unique_id?: string; patch_path?: string; original_file_path?: string; version?: string | number | null; latest_version?: string | number | null; raw_code?: string; raw_sql?: string; columns?: Record<string, { name?: string; description?: string }>; depends_on?: { nodes?: string[] } }
-type LoadedManifest = { nodes: Record<string, RawNode>; docs: Record<string, { name?: string; block_contents?: string; package_name?: string }> }
+type LoadedManifest = { nodes: Record<string, RawNode>; docs: Record<string, { name?: string; block_contents?: string; package_name?: string }>; brackets?: boolean }
 
 async function loadManifest($: EngineInterface, path: string): Promise<LoadedManifest | null> {
   try {
-    const data = JSON.parse((await $.fs.read(path)) ?? '') as Partial<LoadedManifest>
-    return { nodes: data.nodes ?? {}, docs: data.docs ?? {} }
+    const data = JSON.parse((await $.fs.read(path)) ?? '') as Partial<LoadedManifest> & { metadata?: { adapter_type?: string } }
+    return { nodes: data.nodes ?? {}, docs: data.docs ?? {}, brackets: bracketNames(data.metadata?.adapter_type) }
   } catch {
     return null
   }
@@ -1305,22 +1305,26 @@ function mentionsColumn(node: RawNode, yamlText: string | null, column: string):
 // Words that can stand alone in a select list without being a column.
 const NOT_A_COLUMN = new Set(['null', 'true', 'false', 'default', 'sysdate', 'getdate', 'systimestamp', 'systime', 'sysdatetime', 'utc_date', 'utc_time', 'utc_timestamp', 'curdate', 'curtime', 'now', 'pi', 'localtime', 'localtimestamp', 'current_date', 'current_time', 'current_timestamp', 'current_user', 'session_user', 'user', 'current_role', 'current_schema', 'current_catalog', 'current_database', 'current_warehouse', 'current_account', 'current_region', 'current_session', 'current_transaction', 'system_user', 'rowid', 'rownum', 'level', 'uid'])
 const IDENT = /^[A-Za-z_][\w$]*$/
-const FUNCTION_READ = /\b(?:from|join)\s+(?:(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[\w$]+)\s*\.\s*)*(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[\w$]+)\s*\(/i
+const functionRead = (brackets: boolean) => {
+  const part = `"[^"]+"|\`[^\`]+\`|${brackets ? '\\[[^\\]]+\\]|' : ''}[\\w$]+`
+  return new RegExp(`\\b(?:from|join)\\s+(?:(?:${part})\\s*\\.\\s*)*(?:${part})\\s*\\(`, 'i')
+}
+const FUNCTION_READ = { names: functionRead(true), plain: functionRead(false) }
 
 /**
  * Follows one output column of a block of the model's SQL graph back to the base relation it is read from, block by block, with
  * no SQL read of its own beyond the graph's own reader: a plain column, a renamed one, or one a `select *` passes on. A relation
  * that is not a block, a computed column, an ambiguous reader, a set operation or a subquery in FROM ends the trace (null).
  */
-function traceColumn(graph: SqlGraphView, id: string, column: string, depth = 0): { parts: string[]; column: string } | null {
+function traceColumn(graph: SqlGraphView, id: string, column: string, brackets: boolean, depth = 0): { parts: string[]; column: string } | null {
   if (depth > 24) return null
   const ctes = graph.nodes.filter(one => one.type === 'cte')
   const at = graph.nodes.find(one => one.id === id)
   if (!at) return null
-  const analysis = analyse(at.sql)
+  const analysis = analyse(at.sql, brackets)
   if (analysis.uncertain || analysis.derived || analysis.sets || !analysis.items) return null
   // A table function in FROM or JOIN is not a table the graph's reader lists: the block's other reads would look like all of them.
-  if (FUNCTION_READ.test(blanked(at.sql))) return null
+  if ((brackets ? FUNCTION_READ.names : FUNCTION_READ.plain).test(blanked(at.sql, brackets))) return null
   const stars = analysis.items.filter(one => one.star !== null)
   const named = analysis.items.filter(one => one.star === null && sameName(one.name, column))
   // The block's columns are known (the graph leaves them all out when any is not) and name this one once; or they are unknown and
@@ -1374,7 +1378,7 @@ function traceColumn(graph: SqlGraphView, id: string, column: string, depth = 0)
   // A block read by one name only: an earlier block of the model's own (the one in scope), else a relation.
   if (read.parts.length === 1) {
     const earlier = ctes.slice(0, id === 'final' ? ctes.length : Math.max(index, 0)).filter(one => one.name.toLowerCase() === read!.parts[0]!.toLowerCase())
-    if (earlier.length === 1) return traceColumn(graph, earlier[0]!.id, source, depth + 1)
+    if (earlier.length === 1) return traceColumn(graph, earlier[0]!.id, source, brackets, depth + 1)
     if (ctes.some(one => one.name.toLowerCase() === read!.parts[0]!.toLowerCase())) return null
   }
   return { parts: read.parts, column: source }
@@ -1390,7 +1394,7 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   if (!node.name || !node.original_file_path) return null
   const local = await localGraph($, node.name, `${project.root}/${node.original_file_path}`, { compile: false }).catch(() => null)
   if (!local || !('graph' in local) || local.graph.incomplete) return null
-  const traced = traceColumn(local.graph, 'final', column)
+  const traced = traceColumn(local.graph, 'final', column, local.brackets)
   if (!traced) return null
   // The base relation must equal one parent's relation exactly, part by part, as the manifest spells it.
   const relations = new Map<RawNode, string[]>()
@@ -1557,7 +1561,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   const known = columnOf(node, column)
   const code = node.raw_code ?? node.raw_sql ?? ''
-  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\s*\.\s*)?\*\s*(?:,|\bfrom\b|$)/im.test(blanked(code))) {
+  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\s*\.\s*)?\*\s*(?:,|\bfrom\b|$)/im.test(blanked(code, manifest.brackets))) {
     const names = [...Object.values(node.columns ?? {}).map(one => one.name ?? ''), ...(yamlText ? describedColumns(yamlText).filter(one => sameName(one.model, ownName)).map(one => one.column) : [])].filter(Boolean)
     const near = closest(column, names)
     return `No column ${ownName}.${column}${near ? `; did you mean ${ownName}.${near}?` : ''}`

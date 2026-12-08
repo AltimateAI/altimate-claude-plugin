@@ -195,8 +195,8 @@ test('blocks that differ only in case are not guessed at, and a model that reads
 test('a nested WITH name hides only reads inside it; a bracket-quoted name hides its words; a select with no FROM stops at its trailing clause', () => {
   const reads = analyse('select * from inner_one, (with inner_one as (select 1 as a) select a from inner_one) s').reads
   expect(reads.map(read => [read.parts.join('.'), read.depth])).toEqual([['inner_one', 0]])
-  expect(analyse('select [from phantom] from [actual]').reads.map(read => read.parts)).toEqual([['actual']])
-  expect(analyse('with x as (select [a)b] from t) select * from x').reads.map(read => read.parts.join('.'))).toEqual(['t'])
+  expect(analyse('select [from phantom] from [actual]', true).reads.map(read => read.parts)).toEqual([['actual']])
+  expect(analyse('with x as (select [a)b] from t) select * from x', true).reads.map(read => read.parts.join('.'))).toEqual(['t'])
   expect(analyse('select 1 as x order by x').items!.map(item => item.name)).toEqual(['x'])
 })
 
@@ -205,7 +205,7 @@ test('an array subscript keeps its nesting while a bracket-quoted name stays one
   const graph = (await buildGraph(sql, 'm', undefined, catalog))!
   expect(graph.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)).toEqual(['value'])
   expect(graph.nodes.find(node => node.id === 'cte:x')!.columns.map(column => column.name)).toEqual(['value'])
-  expect(analyse('select [a,b], c from t').items!.map(item => item.name)).toEqual(['a,b', 'c'])
+  expect(analyse('select [a,b], c from t', true).items!.map(item => item.name)).toEqual(['a,b', 'c'])
 })
 
 test('a comma list that follows a join condition is read too', () => {
@@ -356,8 +356,8 @@ test('a name clash inside an upstream model\'s SQL does not make this graph inco
 })
 
 test('a bracket name with an escaped or inner bracket stays one name in the select list', () => {
-  expect(analyse('select coalesce([a]]b], 1) as v from t').items!.map(item => item.name)).toEqual(['v'])
-  const odd = analyse('select [a[b] as c, d as e from t')
+  expect(analyse('select coalesce([a]]b], 1) as v from t', true).items!.map(item => item.name)).toEqual(['v'])
+  const odd = analyse('select [a[b] as c, d as e from t', true)
   expect(odd.items!.map(item => item.name)).toEqual(['c', 'e'])
   expect(odd.reads.map(read => read.parts)).toEqual([['t']])
 })
@@ -372,8 +372,8 @@ test('whitespace before an array subscript keeps its nested select a dependency'
   expect(reads('select arr[(select max(i) from indices)] as v from t')).toEqual(['indices', 't'])
   expect(reads('select arr [(select max(i) from indices)] as v from t')).toEqual(['indices', 't'])
   expect(reads('select a\n  [(select max(i) from indices)] as v from t')).toEqual(['indices', 't'])
-  expect(reads('select [my col] from t')).toEqual(['t'])
-  expect(analyse('select [a b] as x, y from t').items!.map(item => item.name)).toEqual(['x', 'y'])
+  expect(reads('select x.y [2], arr[1] as z from t')).toEqual(['t'])
+  expect(analyse('select x.y [2] as p, arr[1] as q, 5 as r from t').items!.map(item => item.name)).toEqual(['p', 'q', 'r'])
 })
 
 test('a nested array literal followed by a subscript leaves the select list whole', () => {
@@ -417,14 +417,31 @@ test('nested array literals stay one output column each', async () => {
   }
 })
 
-test('a bracket after a keyword is a name in any letter case, and its contents stay hidden', () => {
+test('on a bracket-quoting adapter every [ opens a name whose contents stay hidden', () => {
   for (const kw of ['select', 'SELECT', 'Select']) {
-    const parsed = analyse(`${kw} [from phantom] x, [a, b(] y FROM t`)
+    const parsed = analyse(`${kw} [from phantom] x, [a, b(] y FROM t`, true)
     expect(parsed.items!.map(item => item.name)).toEqual(['x', 'y'])
     expect(parsed.reads.map(read => read.parts.join('.'))).toEqual(['t'])
   }
-  const parsed = analyse('select a from t where [name] like [pattern(] and [x] between [from phantom] and [upper]')
+  const parsed = analyse('select a from t where [name] like [pattern(] and [x] between [from phantom] and [upper]', true)
   expect(parsed.reads.map(read => read.parts.join('.'))).toEqual(['t'])
+  const reads = (sql: string) => analyse(sql, true).reads.map(read => read.parts.join('.'))
+  expect(reads('SELECT [from phantom] FROM [actual]')).toEqual(['actual'])
+  expect(reads('select [a)b], [a b] from t')).toEqual(['t'])
+  expect(analyse('select [a b] as x, [c]]d] as y from t', true).items!.map(item => item.name)).toEqual(['x', 'y'])
+  expect(analyse('select [my col], [c]]d] from t', true).items!.map(item => item.name)).toEqual(['my col', 'c]d'])
+})
+
+test('on any other adapter a [ is an array or a subscript and a subquery inside it is read', async () => {
+  const reads = (sql: string) => analyse(sql).reads.map(read => read.parts.join('.')).sort()
+  expect(reads('select ARRAY[ [1], [(select max(i) from indices)] ] as v from t')).toEqual(['indices', 't'])
+  expect(analyse('select ARRAY[ [1], [(select max(i) from indices)] ] as v from t').items!.map(item => item.name)).toEqual(['v'])
+  expect(analyse('select [NULL, [2,3]] as a, 7 as b').items!.map(item => item.name)).toEqual(['a', 'b'])
+  expect(analyse('select [ [1,2], [3,4] ] as matrix, 5 as keep').items!.map(item => item.name)).toEqual(['matrix', 'keep'])
+  // The graph and the scan agree on the columns.
+  const sql = 'select [NULL, [2,3]] as a, 7 as b'
+  expect((await buildGraph(sql, 'm', undefined, catalog))!.nodes.find(node => node.name === 'm')!.columns.map(column => column.name)).toEqual(['a', 'b'])
+  expect((await buildGraph('select [a[b] as c, d as e from t', 'm', undefined, catalog, true))!.nodes.find(node => node.name === 'm')!.columns.map(column => column.name)).toEqual(['c', 'e'])
 })
 
 test('a collation does not become a column that stars carry downstream', async () => {

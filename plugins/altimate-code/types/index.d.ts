@@ -95,6 +95,8 @@ export type LineageGraph = {
   upTruncated?: boolean
   /** Built from a project's SQL files that stopped at the file limit. */
   partial?: boolean
+  /** Set when the manifest's adapter quotes names in brackets (SQL Server, Synapse, Fabric, SQLite). */
+  brackets?: boolean
 }
 
 /** One column edge from dbt_lineage: an upstream column feeding an output column. */
@@ -502,7 +504,7 @@ export interface ToModelState {
   /** The model file Claude wrote (as written in the Write/Edit), once it did. */
   file?: string
   /** What the written model has: its output columns and the models and sources it reads; set when it compiled. */
-  created?: { columns: number | null; reads: string[] }
+  created?: { columns: number | null; reads: string[]; brackets?: boolean }
   /** The first error line of a failed compile. */
   error?: string
   /** The SQL file is a file of the project (not a selection), so it is still where it was. */
@@ -715,6 +717,8 @@ export interface CteProfileState {
   message?: string
   /** The model's SQL file, when the run found it. */
   file?: string
+  /** Whether the project's adapter quotes names in brackets (SQL Server, Synapse, Fabric, SQLite), so the file's SQL is read that way. */
+  brackets?: boolean
   /** The row the terminal pane has chosen (its clause, name and line), whether its SQL is open, and one line about the last copy or ask. */
   selected?: string
   showSql?: boolean

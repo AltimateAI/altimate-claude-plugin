@@ -25,16 +25,30 @@ export interface Catalog {
   compiled(node: ManifestNode): Promise<string | null>
 }
 
-const PART = '"(?:[^"]|"")+"|`(?:[^`]|``)+`|\\[(?:[^\\]]|\\]\\])+\\]|[A-Za-z_][\\w$]*'
-const TARGET = `(?:${PART})(?:\\s*\\.\\s*(?:${PART}))*`
 const KEYWORD = 'where|on|using|group|order|having|limit|union|except|intersect|left|right|full|inner|cross|outer|join|natural|window|qualify|lateral|tablesample|pivot|unpivot|offset|fetch|for|with|select|from|semi|anti|asof'
-const READ = new RegExp(`\\b(?:((?:(?:natural|left|right|full|inner|cross|outer|semi|anti|asof)\\s+)*)(join)|(from))\\s+(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'gi')
-const READ_AT = new RegExp(READ.source, 'gid')
-const LIST = new RegExp(`^\\s*,\\s*(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'id')
-const FUNCTION_ITEM = new RegExp(`^\\s*,\\s*${TARGET}\\s*\\(`, 'i')
-// `from unnest(...)`, `join flatten(...)`: a function in the place of a table.
-const FROM_FUNCTION = new RegExp(`\\b(?:from|join)\\s+(${TARGET})\\s*\\(`, 'gi')
-const PART_ONLY = new RegExp(`(${PART})`, 'g')
+
+/** The patterns that read names, built once for each way `[` can be read: a quoted name (T-SQL) or SQL of its own (an array, a subscript). */
+const grammar = (brackets: boolean) => {
+  const quoted = brackets ? `|${BRACKET_NAME}` : ''
+  const PART = `"(?:[^"]|"")+"|\`(?:[^\`]|\`\`)+\`|${brackets ? `${BRACKET_NAME}|` : ''}[A-Za-z_][\\w$]*`
+  const TARGET = `(?:${PART})(?:\\s*\\.\\s*(?:${PART}))*`
+  const READ = new RegExp(`\\b(?:((?:(?:natural|left|right|full|inner|cross|outer|semi|anti|asof)\\s+)*)(join)|(from))\\s+(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'gi')
+  return {
+    PART,
+    TARGET,
+    READ,
+    READ_AT: new RegExp(READ.source, 'gid'),
+    LIST: new RegExp(`^\\s*,\\s*(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'id'),
+    FUNCTION_ITEM: new RegExp(`^\\s*,\\s*${TARGET}\\s*\\(`, 'i'),
+    // `from unnest(...)`, `join flatten(...)`: a function in the place of a table.
+    FROM_FUNCTION: new RegExp(`\\b(?:from|join)\\s+(${TARGET})\\s*\\(`, 'gi'),
+    MASKED_NAME: new RegExp(String.raw`"[^"]*"|\`[^\`]*\`${quoted}`, 'g'),
+    UNCOMMENT: new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`${quoted}|--[^\n]*|\/\*[\s\S]*?\*\/`, 'g'),
+  }
+}
+const GRAMMAR = { names: grammar(true), plain: grammar(false) }
+// A target's own text holds a `[` only as a quoted name, so one pattern splits it either way.
+const PART_ONLY = new RegExp(`(${GRAMMAR.names.PART})`, 'g')
 // A word before `from` that makes it part of an expression, not a table: extract(year from d), trim(both from s), x is distinct from y.
 const EXPRESSION_FROM = new Set(['extract', 'substring', 'trim', 'overlay', 'position'])
 const NOT_ALIAS = new Set(['end', 'null', 'true', 'false', 'over', 'filter', 'then', 'else', 'when', 'case', 'and', 'or', 'not', 'is', 'in', 'like', 'ilike', 'between', 'distinct', 'interval', 'asc', 'desc', 'nulls', 'first', 'last', 'respect', 'ignore'])
@@ -66,23 +80,19 @@ function clauseEnd(bare: string, depth: Int32Array, from: number, level: number)
   return close
 }
 
-const MASKED_NAME = new RegExp(String.raw`"[^"]*"|\`[^\`]*\`|${BRACKET_NAME}`, 'g')
-
-const UNCOMMENT = new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`|${BRACKET_NAME}|--[^\n]*|\/\*[\s\S]*?\*\/`, 'g')
-
 /** The SQL with its comments blanked and everything else as written, so a select item never carries a comment. */
-function uncommented(sql: string): string {
-  return sql.replace(UNCOMMENT, m => (m[0] === '-' || m[0] === '/' ? m.replace(/[^\n]/g, ' ') : m))
+function uncommented(sql: string, brackets: boolean): string {
+  return sql.replace((brackets ? GRAMMAR.names : GRAMMAR.plain).UNCOMMENT, m => (m[0] === '-' || m[0] === '/' ? m.replace(/[^\n]/g, ' ') : m))
 }
 
-/** The depth of nesting (parentheses, and the brackets of an array constructor or a subscript) at each position of blanked SQL. */
-function depths(bare: string): Int32Array {
+/** The depth of nesting at each position of blanked SQL: parentheses, and the brackets of an array constructor or a subscript unless they quote names. */
+function depths(bare: string, brackets: boolean): Int32Array {
   const out = new Int32Array(bare.length + 1)
   let depth = 0
   for (let i = 0; i < bare.length; i++) {
     out[i] = depth
-    if (bare[i] === '(' || bare[i] === '[') depth++
-    else if (bare[i] === ')' || bare[i] === ']') depth = Math.max(0, depth - 1)
+    if (bare[i] === '(' || (!brackets && bare[i] === '[')) depth++
+    else if (bare[i] === ')' || (!brackets && bare[i] === ']')) depth = Math.max(0, depth - 1)
   }
   out[bare.length] = depth
   return out
@@ -104,14 +114,14 @@ function enclosingFunction(bare: string, index: number): string {
 export type Parsed = { ctes: { name: string; quoted?: boolean; body: string; names?: string[]; end?: number }[]; final: string; recursive?: boolean }
 
 /** The statement as its WITH blocks and its final select; null when the WITH clause cannot be read to its end. */
-export function parseStatement(sql: string): Parsed | null {
-  const bare = blanked(sql)
+export function parseStatement(sql: string, brackets = false): Parsed | null {
+  const bare = blanked(sql, brackets)
   const head = /^\s*with\s+(?:recursive\s+)?/i.exec(bare)
   if (!head) return { ctes: [], final: sql.trim().replace(/;\s*$/, '') }
   const recursive = /\brecursive\s*$/i.test(head[0])
   const ctes: Parsed['ctes'] = []
   let at = head[0].length
-  const open = new RegExp(`^\\s*(${PART})\\s*(?:\\(([^)]*)\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'i')
+  const open = new RegExp(`^\\s*(${(brackets ? GRAMMAR.names : GRAMMAR.plain).PART})\\s*(?:\\(([^)]*)\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'i')
   for (;;) {
     const m = open.exec(bare.slice(at))
     if (!m) return null
@@ -145,7 +155,8 @@ function topLevel(bare: string, depth: Int32Array, pattern: RegExp, from = 0): {
   return null
 }
 
-function itemOf(text: string): Item {
+function itemOf(text: string, brackets: boolean): Item {
+  const { PART, TARGET } = brackets ? GRAMMAR.names : GRAMMAR.plain
   const t = text.trim()
   const star = new RegExp(`^(?:(${TARGET})\\s*\\.\\s*)?\\*(?:\\s+(?:exclude|except|replace|rename)\\b[\\s\\S]*)?$`, 'i').exec(t)
   if (star) return { star: star[1] ? partsOf(star[1]).join('.') : '', modified: /\s(?:exclude|except|replace|rename)\b/i.test(t), name: '*', expression: null }
@@ -163,12 +174,13 @@ function itemOf(text: string): Item {
 }
 
 /** What a block's SQL reads, how it joins and groups, and its select list (null when it has none to read). */
-export function analyse(source: string): Analysis {
-  const sql = uncommented(source)
-  const names = blanked(sql)
+export function analyse(source: string, brackets = false): Analysis {
+  const { READ_AT, LIST, FUNCTION_ITEM, FROM_FUNCTION, MASKED_NAME } = brackets ? GRAMMAR.names : GRAMMAR.plain
+  const sql = uncommented(source, brackets)
+  const names = blanked(sql, brackets)
   // What the keywords are looked for in: a quoted name keeps its length but none of its words.
   const bare = names.replace(MASKED_NAME, m => `${m[0]}${'_'.repeat(m.length - 2)}${m[m.length - 1]}`)
-  const depth = depths(bare)
+  const depth = depths(bare, brackets)
   const reads: Read[] = []
   // The names a WITH inside the block defines, each with the span of the parenthesis it is in.
   const nested: { names: Map<string, number>; start: number; end: number }[] = []
@@ -176,7 +188,7 @@ export function analyse(source: string): Analysis {
     // A name is a block's from the end of its own definition, not inside it.
     // A recursive block's own name is in scope inside its definition too.
     const recursive = /^with\s+recursive\b/i.test(bare.slice(m.index!))
-    const names = new Map((parseStatement(sql.slice(m.index!))?.ctes ?? []).map(cte => [cte.name.toLowerCase(), recursive ? m.index! : m.index! + (cte.end ?? 0)] as const))
+    const names = new Map((parseStatement(sql.slice(m.index!), brackets)?.ctes ?? []).map(cte => [cte.name.toLowerCase(), recursive ? m.index! : m.index! + (cte.end ?? 0)] as const))
     if (names.size > 0) nested.push({ names, start: m.index!, end: clauseEndOfParen(depth, m.index!) })
   }
   let tableFunction = false
@@ -258,7 +270,7 @@ export function analyse(source: string): Analysis {
       }
     }
     pieces.push(sql.slice(from, end))
-    items = pieces.map(piece => piece.replace(/;\s*$/, '')).filter(piece => piece.trim()).map(itemOf)
+    items = pieces.map(piece => piece.replace(/;\s*$/, '')).filter(piece => piece.trim()).map(piece => itemOf(piece, brackets))
     if (items.length === 0) items = null
   }
   // `union by name` matches columns by name, not by place: the first select does not say what the result has.
@@ -279,8 +291,8 @@ export function relationLabel(node: ManifestNode | null, parts: string[]): strin
 type Known = { cte: Map<string, Column[] | null> }
 
 /** The graph of one compiled model: `sql` is its compiled text, `model` its name, `nodeId` its unique_id when known. */
-export async function buildGraph(sql: string, model: string, nodeId: string | undefined, catalog: Catalog): Promise<SqlGraphView | null> {
-  const parsed = parseStatement(sql)
+export async function buildGraph(sql: string, model: string, nodeId: string | undefined, catalog: Catalog, brackets = false): Promise<SqlGraphView | null> {
+  const parsed = parseStatement(sql, brackets)
   if (!parsed) return null
   // Two blocks whose names differ only in case (quoted names) cannot be told apart here: nothing is shown rather than a wrong graph.
   if (new Set(parsed.ctes.map(cte => cte.name.toLowerCase())).size !== parsed.ctes.length) return null
@@ -313,7 +325,7 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
     const work = (async () => {
       if (node.resource_type !== 'model' && node.resource_type !== 'snapshot') return null
       const text = await catalog.compiled(node)
-      const inner = text ? parseStatement(text) : null
+      const inner = text ? parseStatement(text, brackets) : null
       return inner ? (await walk(inner, depth + 1)).final : null
     })().finally(() => active.delete(node.unique_id!))
     memo.set(memoKey, work)
@@ -351,14 +363,14 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
     }
     const blocks: { name: string; body: string; analysis: Analysis; columns: Column[] | null }[] = []
     for (const cte of statement.ctes) {
-      const analysis = analyse(cte.body)
+      const analysis = analyse(cte.body, brackets)
       let columns = await columnsOf(analysis)
       // `with a (x, y) as (...)` renames the columns it lists; when the select list does not match them, none are shown.
       if (cte.names) columns = columns && columns.length === cte.names.length ? columns.map((column, i) => ({ name: cte.names![i]!, expression: column.expression ?? column.name })) : null
       known.cte.set(cte.name.toLowerCase(), columns)
       blocks.push({ name: cte.name, body: cte.body, analysis, columns })
     }
-    const finalAnalysis = analyse(statement.final)
+    const finalAnalysis = analyse(statement.final, brackets)
     return { blocks, finalAnalysis, final: await columnsOf(finalAnalysis) }
   }
 

@@ -8,12 +8,13 @@ import { normalize, projectRoot, projectsBelow } from './bash-edits'
 import { runDbtSubcommand } from './dbt-mods'
 import { manifestFile, projectName } from './package-runner'
 import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
+import { bracketNames } from './sql-graph-view'
 
 // $.fs.read refuses files over 4 MiB: a larger manifest cannot be read here, and /sql-graph says so.
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 type RawNode = ManifestNode & { version?: string | number | null; latest_version?: string | number | null; alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
-type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byRelation: Map<string, RawNode[]> }
+type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byRelation: Map<string, RawNode[]>; brackets: boolean }
 
 const cache = new Map<string, Loaded>()
 const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path
@@ -29,7 +30,7 @@ async function load($: EngineInterface, manifest: string): Promise<Loaded | 'lar
   if (stat.size > MAX_MANIFEST_BYTES) return 'large'
   const hit = cache.get(manifest)
   if (hit && hit.mtimeMs === stat.mtimeMs) return hit
-  let raw: { nodes?: Record<string, RawNode>; sources?: Record<string, RawNode> }
+  let raw: { nodes?: Record<string, RawNode>; sources?: Record<string, RawNode>; metadata?: { adapter_type?: string } }
   try {
     raw = JSON.parse(String(await $.fs.read(manifest)))
   } catch {
@@ -46,7 +47,7 @@ async function load($: EngineInterface, manifest: string): Promise<Loaded | 'lar
       byRelation.set(name, [...(byRelation.get(name) ?? []), node])
     }
   }
-  const loaded = { manifest, mtimeMs: stat.mtimeMs, nodes, byRelation }
+  const loaded = { manifest, mtimeMs: stat.mtimeMs, nodes, byRelation, brackets: bracketNames(raw.metadata?.adapter_type) }
   cache.set(manifest, loaded)
   return loaded
 }
@@ -116,6 +117,18 @@ async function manifestOf($: EngineInterface, root: string): Promise<string> {
   return manifestFile($, root)
 }
 
+/** Whether the manifest the project at `root` writes comes from an adapter that quotes names in brackets; false when there is no manifest to say. */
+export async function manifestBrackets($: EngineInterface, root: string): Promise<boolean> {
+  const loaded = await load($, await manifestOf($, root)).catch(() => null)
+  return loaded !== null && loaded !== 'large' && loaded.brackets
+}
+
+/** Whether the manifest of the project a model file is in comes from an adapter that quotes names in brackets. */
+export async function fileBrackets($: EngineInterface, file: string): Promise<boolean> {
+  const root = await projectRoot($, file, true).catch(() => null)
+  return root ? manifestBrackets($, root) : false
+}
+
 /** The model-like nodes of the manifest the project at `root` writes (its target-path, a runner's manifest, the 4 MiB limit and the cache all as /sql-graph has them); null when there is none. */
 export async function manifestNodes($: EngineInterface, root: string): Promise<(ManifestNode & { original_file_path?: string; version?: string | number | null; latest_version?: string | number | null })[] | null> {
   const loaded = await load($, await manifestOf($, root))
@@ -183,7 +196,7 @@ function catalogOf($: EngineInterface, loaded: Loaded, root: string, own: string
 }
 
 /** `root` is the project the graph was built from. */
-export type LocalGraph = { graph: SqlGraphView; root: string } | { message: string }
+export type LocalGraph = { graph: SqlGraphView; root: string; brackets: boolean } | { message: string }
 
 /** The model's SQL graph from its compiled SQL; a message that says what is missing otherwise. */
 /** `compile: false` never runs dbt: a model with no current compiled SQL is then said so, not compiled. */
@@ -223,8 +236,8 @@ export async function localGraph($: EngineInterface, model: string, file: string
       const inputs = inputsOnce($, root)
       const sql = loaded && node ? await compiledOf($, loaded, root, pkg, node, inputs) : null
       if (loaded && node && sql) {
-        const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root, pkg, inputs))
-        return graph ? { graph, root } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
+        const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root, pkg, inputs), loaded.brackets)
+        return graph ? { graph, root, brackets: loaded.brackets } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
       }
       if (node) sawModel = true
       // Nothing to read, or it is older than the model's file: one compile of the project, then look again.
