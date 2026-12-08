@@ -1743,6 +1743,47 @@ test('terminal: a failed test of the edited model keeps the band, as its model i
   await band.unmount()
 })
 
+test('terminal: a failed test of a model version keeps the band when the version\'s own file is edited, and drops it for another model', async ($, on) => {
+  const id = 'test.shop.not_null_orders_amount.106140f9fd'
+  const manifest = {
+    nodes: {
+      ...MANIFEST.nodes,
+      'model.shop.orders.v2': { name: 'orders', resource_type: 'model', version: 2, original_file_path: 'models/orders_v2.sql', config: {}, columns: {}, depends_on: { nodes: [] } },
+      [id]: { name: 'not_null_orders_amount', resource_type: 'test', attached_node: 'model.shop.orders.v2', depends_on: { nodes: ['model.shop.orders.v2'] } },
+    },
+  }
+  const files = { 'target/manifest.json': JSON.stringify(manifest), 'target/run_results.json': JSON.stringify({ results: [{ unique_id: id, status: 'fail', message: 'Got 1 result' }] }), 'models/orders_v2.sql': 'select 1' }
+  const { clock, setBash } = await start($, on, { files })
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  await $.turn.start({ text: 'fix the version', turnId: 'next' })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/orders_v2.sql`, old_string: 'select 1', new_string: 'select 2' })
+  await clock.settle()
+  const kept = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await kept.find({ key: 'dbt-fix' })).toBeDefined()
+  await kept.unmount()
+  await $.turn.start({ text: 'another model', turnId: 'later' })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/staging/stg_orders.sql`, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const gone = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await gone.find({ key: 'dbt-fix' })).toBeUndefined()
+  await gone.unmount()
+})
+
+test('terminal: editing a model of the same name in another project does not keep the first project\'s failure', async ($, on) => {
+  const { clock, setBash } = await start($, on, { extraProjects: ['/other'] })
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  await $.turn.start({ text: 'edit the other orders', turnId: 'next' })
+  await $.tool.call({ tool: 'Edit', file_path: '/other/models/orders.sql', old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'dbt-fix' })).toBeUndefined()
+  await band.unmount()
+})
+
 test('terminal: a failure published while no terminal is attached belongs to its own turn, so a later turn hides it', async ($, on) => {
   const { clock, setBash } = await start($, on)
   setBash({ stdout: BUILD_FAILED, isError: true })

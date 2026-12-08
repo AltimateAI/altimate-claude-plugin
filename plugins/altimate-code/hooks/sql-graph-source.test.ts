@@ -10,7 +10,7 @@ const model = (name: string, extra: Record<string, unknown> = {}) => ({ unique_i
  * An engine over a project at /p whose files are `files`. `listed` is every folder read, and `compiles` counts the times
  * the graph reached past the files for dbt: that needs the engine's state and process, which this engine refuses.
  */
-function project(files: Record<string, Entry>) {
+function project(files: Record<string, Entry>, sessionRoot = '/p') {
   const listed: string[] = []
   const compiles = { count: 0 }
   const dirs = new Set(Object.keys(files).flatMap(path => path.split('/').slice(1, -1).map((_, i, all) => `/${all.slice(0, i + 1).join('/')}`)))
@@ -29,10 +29,11 @@ function project(files: Record<string, Entry>) {
     },
     list: async (path: string) => {
       listed.push(path)
-      return Object.keys(files).filter(one => one.startsWith(`${path}/`) && !one.slice(path.length + 1).includes('/')).map(one => ({ name: one.slice(path.length + 1), kind: 'file' }))
+      const below = Object.keys(files).filter(one => one.startsWith(`${path}/`)).map(one => one.slice(path.length + 1))
+      return [...new Set(below.map(one => one.split('/')[0]!))].map(name => ({ name, kind: below.includes(name) ? 'file' : 'dir' }))
     },
   }
-  const session = { root: async () => '/p', cwd: async () => '/p' }
+  const session = { root: async () => sessionRoot, cwd: async () => sessionRoot }
   const $ = new Proxy({ fs, session }, {
     get(target, name) {
       if (name in target) return (target as any)[name]
@@ -156,4 +157,45 @@ test('a model typed in another case, or as the path of its file, is found in the
   expect('graph' in (await localGraph($, 'Orders', null))).toBe(true)
   expect('graph' in (await localGraph($, 'models/orders.sql', null))).toBe(true)
   expect(compiles.count).toBe(0)
+})
+
+test('a versioned model is found by the path of its own file, though the node is named without the version', async () => {
+  const versions = Object.fromEntries([1, 2].map(v => [`model.shop.orders.v${v}`, model('orders', { unique_id: `model.shop.orders.v${v}`, version: v, latest_version: 2, original_file_path: `models/orders_v${v}.sql`, compiled_code: `select ${v} as v` })]))
+  const { $, compiles } = project({
+    '/p/dbt_project.yml': YML,
+    '/p/target/manifest.json': manifest(versions),
+    '/p/models/orders_v1.sql': { content: 'select 1', mtimeMs: 1000 },
+    '/p/models/orders_v2.sql': { content: 'select 1', mtimeMs: 1000 },
+  })
+  const result = await localGraph($, 'models/orders_v1.sql', '/p/models/orders_v1.sql')
+  expect('graph' in result && result.graph.nodes.map(node => node.nodeId)).toContain('model.shop.orders.v1')
+  expect(compiles.count).toBe(0)
+})
+
+test('an installed package\'s ephemeral model is checked in the folder packages-install-path names', async () => {
+  const { $, compiles } = project({
+    '/p/dbt_project.yml': { content: "name: 'shop'\npackages-install-path: vendor\n", mtimeMs: 100 },
+    '/p/target/manifest.json': manifest({
+      'model.shop.child': model('child', { depends_on: { nodes: ['model.pkg.eph'] } }),
+      'model.pkg.eph': { ...model('eph', { config: { materialized: 'ephemeral' }, depends_on: { nodes: [] } }), unique_id: 'model.pkg.eph', package_name: 'pkg' },
+    }),
+    '/p/target/compiled/shop/models/child.sql': { content: CHILD_SQL, mtimeMs: 2000 },
+    '/p/models/child.sql': { content: 'select 1', mtimeMs: 1000 },
+    '/p/vendor/pkg/models/eph.sql': { content: 'select 1 as id', mtimeMs: 3000 },
+  })
+  expect('message' in (await localGraph($, 'child', null))).toBe(true)
+  expect(compiles.count).toBeGreaterThan(0)
+})
+
+test('a bare model name that two projects below the folder both hold is not given the first one\'s graph', async () => {
+  const side = (name: string) => ({
+    [`/m/${name}/dbt_project.yml`]: { content: `name: '${name}'\n`, mtimeMs: 100 },
+    [`/m/${name}/target/manifest.json`]: manifest({ [`model.${name}.orders`]: model('orders', { unique_id: `model.${name}.orders`, package_name: name, compiled_code: 'select 1 as id' }) }),
+    [`/m/${name}/models/orders.sql`]: { content: 'select 1', mtimeMs: 1000 },
+  })
+  const { $, compiles } = project({ ...side('a'), ...side('b') }, '/m')
+  expect(await localGraph($, 'orders', null)).toEqual({ message: expect.stringContaining('more than one project') })
+  expect(compiles.count).toBe(0)
+  const chosen = await localGraph($, 'orders', '/m/b/models/orders.sql')
+  expect(chosen).toEqual({ graph: expect.anything(), root: '/m/b' })
 })

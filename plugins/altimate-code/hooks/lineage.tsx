@@ -95,6 +95,8 @@ const isGone = (node: { type: string; path: string | null } | undefined) => !nod
 
 // The last u or d walk: u/d re-centre the pane one step up or down, b goes back to where the walk began.
 const walkAtom = atom({ plugin: 'altimate-code', key: 'lineageWalk' } as const, null as Walk | null)
+// The newest u or d press: an older press whose follow lost the pane must not end the walk a newer one began.
+let walkSeq = 0
 const expandedAtom = atom({ plugin: 'altimate-code', key: 'lineageExpanded' } as const, { up: false, down: false })
 // How the pane draws the graph: boxes and arrows, only its ends, folders, or the text lists.
 const viewAtom = atom({ plugin: 'altimate-code', key: 'lineageView' } as const, 'graph' as ViewKind | 'list')
@@ -1997,8 +1999,10 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         const next = nextWalk(g, now.model, dir, live)
         if (!next) return
         const walk: Walk = { origin: live?.origin ?? now.model, originName: live?.originName ?? g.nodes[now.model]?.name ?? now.model, dir, anchor: next.anchor, model: next.target.id, siblings: next.siblings }
+        const mine = ++walkSeq
         await update($, walkAtom, () => walk)
-        if (!(await follow($, { model: next.target.id, walk: true }))) await update($, walkAtom, prev => (prev && prev.model === walk.model && prev.anchor === walk.anchor && prev.dir === walk.dir ? null : prev))
+        // A press that lost the pane to a newer press leaves that press's walk alone.
+        if (!(await follow($, { model: next.target.id, walk: true }))) await update($, walkAtom, prev => (mine === walkSeq && prev && prev.model === walk.model && prev.anchor === walk.anchor && prev.dir === walk.dir ? null : prev))
       })
     const backTo = walkLive && walkLive.origin !== focus.model ? { name: walkLive.originName } : null
     const goBack = () =>

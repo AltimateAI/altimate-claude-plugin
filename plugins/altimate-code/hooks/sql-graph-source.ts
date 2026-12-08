@@ -1,6 +1,6 @@
 // Where /sql-graph finds a model's compiled SQL and what the manifest calls each table it reads: the project's own
-// files, never a service. A compile (dbt, on the person's machine) is run only when the model has no compiled SQL
-// or its file changed after the last one.
+// files, never a service. A compile (dbt, on the person's machine) is run only when the model has no compiled SQL,
+// or when its file, an ephemeral model it reads, a macro or dbt_project.yml changed after the last one.
 import type { EngineInterface } from 'claude-code'
 
 import type { SqlGraphView } from '../types'
@@ -50,7 +50,7 @@ async function load($: EngineInterface, manifest: string): Promise<Loaded | 'lar
 }
 
 /** The dbt project folders to look in: the file Claude last touched, then the session's own. */
-async function roots($: EngineInterface, file: string | null): Promise<string[]> {
+async function roots($: EngineInterface, file: string | null): Promise<{ found: string[]; searched: boolean }> {
   const found: string[] = []
   const push = (root: string | null) => {
     if (root && !found.includes(normalize(root))) found.push(normalize(root))
@@ -59,20 +59,24 @@ async function roots($: EngineInterface, file: string | null): Promise<string[]>
   const session = await $.session.root().catch(() => null)
   const cwd = await $.session.cwd().catch(() => null)
   for (const start of [session, cwd]) if (start) push(await projectRoot($, start, false).catch(() => null))
-  if (found.length === 0) for (const start of [session, cwd]) if (start) for (const below of await projectsBelow($, start).catch(() => [])) push(below)
-  return found
+  // `searched`: no project holds the session's folder, so these are the ones below it, any of which may be the one meant.
+  const searched = found.length === 0
+  if (searched) for (const start of [session, cwd]) if (start) for (const below of await projectsBelow($, start).catch(() => [])) push(below)
+  return { found, searched }
 }
 
 /** The model's manifest node: the one named `model` (models and snapshots), the project's own first. */
 function modelNode(loaded: Loaded, model: string, pkg: string | null, file: string | null): RawNode | null {
   // A path names a model by its file; case never tells two models apart.
-  const wanted = (/\.sql$/i.test(model) ? model.replace(/\\/g, '/').split('/').pop()!.replace(/\.sql$/i, '') : model).toLowerCase()
-  const named = loaded.nodes.filter(node => (node.resource_type === 'model' || node.resource_type === 'snapshot') && String(node.name).toLowerCase() === wanted)
+  const isPath = /\.sql$/i.test(model)
+  const wanted = (isPath ? model.replace(/\\/g, '/').split('/').pop()!.replace(/\.sql$/i, '') : model).toLowerCase()
+  const at = file ? normalize(file) : ''
+  // A versioned model's file (orders_v2.sql) is not its name (orders): the manifest's path for the file says which it is.
+  const named = loaded.nodes.filter(node => (node.resource_type === 'model' || node.resource_type === 'snapshot') && (String(node.name).toLowerCase() === wanted || (isPath && !!node.original_file_path && at.endsWith(`/${node.original_file_path}`))))
   const own = pkg ? named.filter(node => node.package_name === pkg) : []
   const pool = own.length ? own : named
   if (pool.length <= 1) return pool[0] ?? null
   // Versions and same-named models of other packages: the one in the file Claude read.
-  const at = file ? normalize(file) : ''
   const there = pool.filter(node => node.original_file_path && at.endsWith(`/${node.original_file_path}`))
   // Versions that share one file: the declared latest one.
   return there.find(node => node.version != null && node.latest_version != null && String(node.version) === String(node.latest_version)) ?? there[0] ?? null
@@ -130,7 +134,14 @@ function ephemeralParents(loaded: Loaded, node: RawNode): RawNode[] {
 }
 
 /** The folder a node's `original_file_path` is relative to: the project's own, or the installed package's. */
-const sourceRoot = (root: string, own: string | null, node: RawNode) => (own && node.package_name && node.package_name !== own ? `${root}/dbt_packages/${node.package_name}` : root)
+const sourceRoot = (root: string, own: string | null, installed: string, node: RawNode) => (own && node.package_name && node.package_name !== own ? `${installed}/${node.package_name}` : root)
+
+/** The folder dbt installs packages in: `packages-install-path` of dbt_project.yml, `dbt_packages` when absent or a Jinja value. */
+async function installPath($: EngineInterface, root: string): Promise<string> {
+  const configured = /^packages-install-path:\s*['"]?([^'"#\s]+)/m.exec(String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')))?.[1]
+  const given = configured && !configured.includes('{{') ? configured : 'dbt_packages'
+  return normalize(/^(?:\/|[A-Za-z]:)/.test(given) ? given : `${root}/${given}`)
+}
 
 /** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or a file it was built from is newer. `inputs` is when the project's settings and macros last changed. */
 async function compiledOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, node: RawNode, inputs: () => Promise<number>): Promise<string | null> {
@@ -138,7 +149,8 @@ async function compiledOf($: EngineInterface, loaded: Loaded, root: string, own:
   if (!relative) return null
   // The model's own file and those of the ephemeral models inlined into it.
   let source = 0
-  for (const one of [node, ...ephemeralParents(loaded, node)]) if (one.original_file_path) source = Math.max(source, (await $.fs.stat(`${sourceRoot(root, own, one)}/${one.original_file_path}`).catch(() => null))?.mtimeMs ?? 0)
+  const installed = await installPath($, root)
+  for (const one of [node, ...ephemeralParents(loaded, node)]) if (one.original_file_path) source = Math.max(source, (await $.fs.stat(`${sourceRoot(root, own, installed, one)}/${one.original_file_path}`).catch(() => null))?.mtimeMs ?? 0)
   const file = `${dirname(loaded.manifest)}/compiled/${node.package_name ?? ''}/${relative}`
   const stat = await $.fs.stat(file).catch(() => null)
   if (stat && stat.kind === 'file') {
@@ -173,8 +185,17 @@ export type LocalGraph = { graph: SqlGraphView; root: string } | { message: stri
 /** The model's SQL graph from its compiled SQL; a message that says what is missing otherwise. */
 /** `compile: false` never runs dbt: a model with no current compiled SQL is then said so, not compiled. */
 export async function localGraph($: EngineInterface, model: string, file: string | null, options: { compile?: boolean } = {}): Promise<LocalGraph> {
-  const folders = await roots($, file)
+  const { found: folders, searched } = await roots($, file)
   if (folders.length === 0) return { message: `No dbt project found for ${model}: open the project's folder, or read the model's file first.` }
+  // With no file to say which project, a name that several of the projects below hold is not one of theirs to pick.
+  if (searched && !file && folders.length > 1) {
+    let holding = 0
+    for (const root of folders) {
+      const read = await load($, await manifestOf($, root))
+      if (read && read !== 'large' && modelNode(read, model, await projectName($, root), null)) holding++
+    }
+    if (holding > 1) return { message: `${model} is in more than one project here: read its file first, or open one project's folder.` }
+  }
   let compiled = false
   let sawModel = false
   let tooLarge: string | null = null

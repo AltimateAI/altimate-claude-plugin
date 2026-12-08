@@ -20,7 +20,7 @@ const PANE = {
   props: { title: 'Raw SQL to dbt model', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
-type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; shell?: { at: string } }
+type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdSecondBash?: Promise<void>; shell?: { at: string } }
 
 /** A session with a CLI that answers dbt_map_relations, a file at /repo/q.sql, and the prompts the mod submits. */
 async function start($: any, on: any, setup: Setup = {}) {
@@ -63,8 +63,10 @@ async function start($: any, on: any, setup: Setup = {}) {
     throw new Error('ENOENT')
   })
   if (setup.shell) on('session.cwd', () => ({ value: setup.shell!.at }))
+  let bashCalls = 0
   on('tool.call', async (_: unknown, e: any) => {
     if (e.tool === 'Bash' && setup.holdBash) await setup.holdBash
+    if (e.tool === 'Bash' && ++bashCalls === 2 && setup.holdSecondBash) await setup.holdSecondBash
     return e.tool === 'Bash' && setup.bash ? { result: { stdout: setup.bash.stdout, stderr: '', interrupted: !!setup.bash.interrupted }, ...(setup.bash.isError ? { isError: true, text: setup.bash.stdout } : {}) } : { result: { ok: true } }
   })
   on('command.run', async () => {
@@ -443,7 +445,8 @@ test('a /clear after /to-model returned and before its instruction is sent keeps
 
 const MODEL_FILE = `${ROOT}/models/marts/order_totals.sql`
 const MODEL_TEXT = "select o.order_id, p.amount, o.status, p.method, 1 as n\nfrom {{ ref('raw_orders') }} o\njoin {{ ref('raw_payments') }} p on p.order_id = o.order_id\n"
-const COMPILED = '09:00:00  Running with dbt=1.8.0\n09:00:01  Compiled node order_totals\n09:00:01  Done.'
+const COMPILED = "09:00:00  Running with dbt=1.8.0\n09:00:01  Found 3 models, 1 source, 400 macros\n09:00:02  Concurrency: 1 threads (target='dev')\n09:00:02  Compiled node 'order_totals' is:\nselect 1 as id"
+
 const FAILED = "09:00:00  Running with dbt=1.8.0\n09:00:01  Compilation Error in model order_totals (models/marts/order_totals.sql)\n  'raw_ordrs' was not found\n"
 const CLEAN = [
   { raw: 'main.raw_orders', replaceWith: "{{ ref('raw_orders') }}", match: 'partial', candidates: [{ replaceWith: "{{ ref('raw_orders') }}", kind: 'model', name: 'raw_orders', relationName: 'db.main.raw_orders', match: 'partial' }] },
@@ -499,7 +502,7 @@ test('after Claude writes the model and it compiles, the pane shows Created with
 test('the scratch line is left out when the SQL file is gone or was a selection', async ($, on) => {
   const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
   await written($, clock)
-  await $.tool.call({ tool: 'Bash', command: 'dbt build -s order_totals' })
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /✓ Created/ })).toBeDefined()
@@ -955,7 +958,7 @@ for (const [label, stdout, command] of [
   ['help text', 'Usage: dbt compile [OPTIONS]\n  Generates executable SQL from source, model, test, and analysis files.', 'dbt compile -s order_totals --help'],
   ['a run that selected nothing', '09:00:00  Running with dbt=1.8.0\n09:00:01  The selection criterion \'order_totals\' does not match any enabled nodes\n09:00:01  Nothing to do.', 'dbt compile -s order_totals'],
   ['a run cut off after its START line', '09:00:00  Running with dbt=1.8.0\n09:00:01  1 of 1 START sql table model main.order_totals ............. [RUN]', 'dbt build -s order_totals | head -3'],
-  ['a run of other models', '09:00:00  Running with dbt=1.8.0\n09:00:01  Compiled node raw_orders\n09:00:01  Done.', 'dbt compile'],
+  ['a run of other models', "09:00:00  Running with dbt=1.8.0\n09:00:01  Compiled node 'raw_orders' is:\nselect 1 as id", 'dbt compile -s raw_orders'],
 ] as const) {
   test(`a call that does not show the model ran does not complete it: ${label}`, async ($, on) => {
     const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout } })
@@ -1020,6 +1023,59 @@ test('a compile that began before an edit of the model does not complete the edi
   await pending
   await clock.settle()
   expect((await paneText($)).created).toBe(false)
+})
+
+for (const selector of ['order_totals+', '+order_totals', '@order_totals', '1+order_totals+1']) {
+  test(`a build that failed in a model downstream of the selected one does not fail this one: ${selector}`, async ($, on) => {
+    const out = '09:00:00  Running with dbt=1.8.0\n09:00:01  1 of 2 OK created sql table model main.order_totals ... [OK]\n09:00:01  Database Error in model fct_x (models/fct_x.sql)\n  bad column\n'
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: out, isError: true } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s ${selector}` })
+    await clock.settle()
+    expect((await paneText($)).failed).toBe(false)
+  })
+}
+
+test('a build that fails in the model itself still fails it when selected with its children', async ($, on) => {
+  const out = '09:00:00  Running with dbt=1.8.0\n09:00:01  Database Error in model order_totals (models/marts/order_totals.sql)\n  bad column\n'
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: out, isError: true } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s order_totals+' })
+  await clock.settle()
+  expect((await paneText($)).failed).toBe(true)
+})
+
+for (const id of [true, false]) {
+  test(`two identical compiles that overlap an edit: the earlier result does not complete the edited file (${id ? 'by call id' : 'by command'})`, async ($, on) => {
+    let release = () => {}
+    const holdSecondBash = new Promise<void>(resolve => (release = resolve))
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, holdSecondBash, bash: { stdout: COMPILED } })
+    await written($, clock)
+    const call = (n: number) => $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals', ...(id ? { tool_use_id: `call-${n}` } : {}) })
+    // The first compile began before the edit; the second began after it and is still running when the first returns.
+    const first = call(1)
+    await $.tool.call({ tool: 'Edit', file_path: MODEL_FILE, old_string: 'a', new_string: 'b' })
+    const second = call(2)
+    await first
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+    release()
+    await second
+    await clock.settle()
+    expect((await paneText($)).created).toBe(true)
+  })
+}
+
+test('a relative path of another project is not the conversion\'s file', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Write', file_path: '../other/models/marts/order_totals.sql', content: MODEL_TEXT })
+  await $.tool.call({ tool: 'Bash', command: 'cp /tmp/order_totals.sql ../other/models/marts/order_totals.sql' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /Wrote/ })).toBeUndefined()
+  await ui.unmount()
 })
 
 test('an interrupted run does not complete the model', async ($, on) => {

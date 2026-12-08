@@ -549,6 +549,16 @@ test('terminal: with the model file read, a CTE shows its own lines with real li
   await ui.unmount()
 })
 
+test('terminal: a typed path no folder holds still shows the graph, and the header names the file once', async ($, on) => {
+  const { clock } = await start($, on, { sql: 'with paid as (select 1 as id) select * from paid' })
+  await $.command.run({ command: 'sql-graph', args: 'nowhere/fct_orders.sql', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^fct_orders\.sql · / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\.sql\.sql/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('terminal: a model file outside the project the graph came from gives no lines of its own', async ($, on) => {
   const sql = ['with', '  paid as (', '    select order_id', '  )', 'select * from paid'].join('\n')
   const { clock } = await start($, on, { sql })

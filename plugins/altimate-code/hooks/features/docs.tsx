@@ -577,6 +577,9 @@ export function sentGroups(groups: DocsGroup[], skipped: string[]): DocsGroup[] 
   return groups.filter(group => group.candidates.some(one => !skipped.includes(candidateKey(group, one))))
 }
 
+/** A group whose source is told apart from a model of the same name in another package or version by its unique id. */
+type SourcedGroup = DocsGroup & { id?: string }
+
 /** The request the pane's Apply sends: the files and columns to edit, for Claude to make the edits. */
 export function applyPrompt(groups: DocsGroup[], skipped: string[]): string | null {
   // Names come from the project, so each is written as a quoted string: data, not instructions.
@@ -586,7 +589,7 @@ export function applyPrompt(groups: DocsGroup[], skipped: string[]): string | nu
     const picked = group.candidates.filter(one => !skipped.includes(candidateKey(group, one)))
     blocks.push(
       [
-        `Take the description of ${name(group.model, group.column)} as it is written in ${JSON.stringify(group.file)} (dbt project at ${JSON.stringify(group.manifest.replace(/\/target\/manifest\.json$/, ''))}), and put it on:`,
+        `Take the description of ${name(group.model, group.column)}${(group as SourcedGroup).id ? ` (${JSON.stringify((group as SourcedGroup).id)})` : ''} as it is written in ${JSON.stringify(group.file)} (dbt project at ${JSON.stringify(group.manifest.replace(/\/target\/manifest\.json$/, ''))}), and put it on:`,
         ...picked.map(one => `- ${name(one.model, one.column)}${one.id ? ` (${JSON.stringify(one.id)})` : ''}, ${chosen.has(candidateKey(group, one)) ? 'the person chose this copy: put the description on it even if it has another now' : one.lens === 'Alias' ? 'renamed from it' : one.lens === UNSURE ? 'ticked by the person, though the lineage could not confirm it: read its SQL first and copy only if the column carries the value unchanged' : 'carried as is'}`),
       ].join('\n'),
     )
@@ -741,7 +744,7 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   const traced = await trace(changed, (await $.clock.now()) + ROUND_MS)
 
   // The groups and context lines the answers make; a description that is no longer the file's is left out.
-  const build = async (answers: typeof traced) => {
+  const build = async (answers: typeof traced, fresh: (one: { model: string; column: string }) => boolean) => {
     // The answers can be late: only a description that is still the file's is offered.
     const now = columnDescriptions((await $.fs.read(file.path).catch(() => null)) ?? '')
     const groups: DocsGroup[] = []
@@ -775,20 +778,21 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       if (!candidates.length) {
         const why = said.length ? said.join('; ') : unrated ? '' : 'no downstream column carries it'
         if (why) {
-          note = `${one.model}.${one.column}: ${why}.`
+          if (fresh(one)) note = `${one.model}.${one.column}: ${why}.`
           lines.push(`◆ docs · ${one.model}.${one.column}: ${why}`)
         }
         continue
       }
-      note = null
+      if (fresh(one)) note = null
       shownText.set(`${project.manifest}|${one.description}`, clip(plainText(wanted.text, MAX_SHOWN) + docNote(wanted.docs), MAX_SHOWN))
       groups.push({ model: one.model, column: one.column, description: one.description, manifest: project.manifest, file: tidy(file.path), candidates })
       if (said.length) lines.push(`◆ docs · ${one.model}.${one.column}: ${said.join('; ')}`)
     }
     return { groups, lines }
   }
-  const stillMine = (list: typeof changed) => heldIn === conversation && list.every(one => latestEdit.get(editKey(one)) === mine)
-  const publish = async (groups: DocsGroup[], fresh: () => boolean = () => true) => {
+  // A column's trace belongs to the edit that last wrote it: a /clear, or a later edit of that column, ends it.
+  const owns = (one: { model: string; column: string }) => heldIn === conversation && latestEdit.get(editKey(one)) === mine
+  const publish = async (groups: DocsGroup[], fresh: () => boolean = () => true, owned: (g: DocsGroup) => boolean = () => true) => {
     if (!groups.length) {
       // The reason nothing is offered is drawn in the pane.
       if (note && fresh()) await update($, docsAtom, prev => (prev ? { ...prev } : prev))
@@ -798,18 +802,20 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       const state = prev ?? empty()
       // Checked where the state is written, which may be after a wait or a retry.
       if (!fresh()) return prev
-      const replaced = new Set(groups.map(g => groupKey(g.manifest, g.model, g.column)))
+      const offered = groups.filter(owned)
+      if (!offered.length) return prev
+      const replaced = new Set(offered.map(g => groupKey(g.manifest, g.model, g.column)))
       const kept = state.groups.filter(g => !replaced.has(groupKey(g.manifest, g.model, g.column)))
-      const gone = releaseChosen(state.groups, groups)
-      const all = [...kept, ...groups].slice(-MAX_GROUPS)
+      const gone = releaseChosen(state.groups, offered)
+      const all = [...kept, ...offered].slice(-MAX_GROUPS)
       // A column the lineage could not confirm starts unticked: the person decides whether it is a copy.
-      const unsure = groups.flatMap(g => g.candidates.filter(one => one.lens === UNSURE).map(one => candidateKey(g, one)))
+      const unsure = offered.flatMap(g => g.candidates.filter(one => one.lens === UNSURE).map(one => candidateKey(g, one)))
       const skipped = [...new Set([...state.skipped.filter(key => !gone.includes(key)), ...unsure])]
       return { ...state, groups: all, skipped: skipped.filter(key => all.some(g => key.startsWith(groupPrefix(g)))) }
     })
     await showStatus($)
   }
-  const { groups, lines } = await build(traced)
+  const { groups, lines } = await build(traced, () => heldIn === conversation)
   await publish(groups)
   for (const group of groups) lines.push(propagationLine(group))
   // A trace that did not answer inside the edit's round (a cold start takes a few seconds) goes on in the background:
@@ -818,14 +824,14 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   if (late.length) {
     later($, async () => {
       const answers = await trace(late, (await $.clock.now()) + LATE_MS)
-      // A /clear or a later edit of the file since: this answer is about what is no longer there.
-      const own = () => stillMine(late)
-      if (!own()) return
-      const done = await build(answers)
-      if (!own()) return
+      // A /clear or a later edit of a column since: that answer is about what is no longer there; the others still hold.
+      const mineNow = answers.filter(answer => owns(answer.one))
+      if (!mineNow.length) return
+      const done = await build(mineNow, owns)
+      if (heldIn !== conversation) return
       // A refusal for credits is the one failure the person can act on: it is said here, as the round that asked is over.
       for (const line of done.lines) if (line.includes('has no credits left')) await $.ui.toast(line.replace(/^◆ docs · /, ''), { timeoutMs: 8000 }).catch(() => {})
-      await publish(done.groups, own)
+      await publish(done.groups, () => heldIn === conversation, owns)
     })
   }
   if (all.length > changed.length) lines.push(`◆ docs · ${plural(all.length - changed.length, 'more description')} written; only the first ${MAX_COLUMNS} were traced for downstream columns`)
@@ -1363,7 +1369,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       return { ...state, groups, skipped: state.skipped.filter(k => groups.some(g => k.startsWith(groupPrefix(g)))) }
     }).then(() => showStatus($))
   // Copies between a column and the column it comes from: each is chosen with its own button, never ticked on its own.
-  const offerChain = async (pairs: { source: { model: string; column: string; raw: string; file: string }; target: { model: string; column: string; id?: string } }[]) => {
+  const offerChain = async (pairs: { source: { model: string; column: string; raw: string; file: string; id?: string }; target: { model: string; column: string; id?: string } }[]) => {
     const made: DocsGroup[] = []
     // Recorded as chosen copies only once the offer is made, so a request that was replaced leaves nothing behind.
     const labels = new Map<string, string>()
@@ -1372,7 +1378,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       shownText.set(`${project.manifest}|${source.raw}`, clip(plainText(said.text, MAX_SHOWN) + docNote(said.docs), MAX_SHOWN))
       const one: DocsCandidate = { model: target.model, ...(target.id && { id: target.id }), column: target.column, lens: UNSURE }
       // Copies from one column to several are one offer: a group is told by its source.
-      const group = made.find(g => g.model === source.model && g.column === source.column) ?? { model: source.model, column: source.column, description: source.raw, manifest: project.manifest, file: source.file, candidates: [] as DocsCandidate[] }
+      const group: SourcedGroup = made.find(g => g.model === source.model && g.column === source.column && ((g as SourcedGroup).id ?? '') === (source.id ?? '')) ?? { model: source.model, column: source.column, ...(source.id && { id: source.id }), description: source.raw, manifest: project.manifest, file: source.file, candidates: [] as DocsCandidate[] }
       if (!made.includes(group)) made.push(group)
       group.candidates.push(one)
       labels.set(candidateKey(group, one), `Copy ${source.model}.${source.column}'s description to ${target.model}.${target.column}`)
@@ -1431,7 +1437,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
         const said = await resolveDescription($, project, manifest, one.raw)
         lines.push(`It comes from ${one.model}.${one.column}, which says "${plainText(said.text)}"${docNote(said.docs)}.`)
       }
-      await offerChain(above.map(one => ({ source: { model: one.model, column: one.column, raw: one.raw, file: one.file }, target: { model: ownName, column: column2, id: node.unique_id } })))
+      await offerChain(above.map(one => ({ source: { model: one.model, column: one.column, raw: one.raw, file: one.file, id: one.candidate.id }, target: { model: ownName, column: column2, id: node.unique_id } })))
       return [...lines, 'Open the pane to copy it here.'].join('\n')
     }
     const doubt = unsure.length ? ` I can't tell which model ${column2} comes from (${unsure.join(' or ')}), so nothing is offered.` : ''
@@ -1486,8 +1492,8 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
           continue
         }
         lines.push(`${label} is the end of its chain: it comes from ${name}, which ${theirs ? `says "${plainText(theirs.text)}"${docNote(theirs.docs)}` : 'has no description'}. Nothing below it.`)
-        if (theirs) pairs.push({ source: { model: one.model, column: one.column, raw: one.raw, file: one.file }, target: here })
-        pairs.push({ source: { model: ownName, column: column2, raw, file: tidy(patch ?? project.manifest) }, target: { model: one.model, column: one.column, id: one.candidate.id } })
+        if (theirs) pairs.push({ source: { model: one.model, column: one.column, raw: one.raw, file: one.file, id: one.candidate.id }, target: here })
+        pairs.push({ source: { model: ownName, column: column2, raw, file: tidy(patch ?? project.manifest), id: node.unique_id }, target: { model: one.model, column: one.column, id: one.candidate.id } })
       }
       if (pairs.length) {
         await offerChain(pairs)

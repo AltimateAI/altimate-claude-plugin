@@ -15,7 +15,7 @@ MODE="$(altimate_data_mode)"
 
 # Both modes: copy the linked Altimate workspace's skills into the project's
 # `.claude/skills/` (see sync-workspace-skills.py) so they load as Claude Code
-# skills. this copy of the snapshot on disk runs before Claude's first reply; the
+# skills. This copy of the snapshot on disk runs before Claude's first reply; the
 # background refresh is disabled (see disabled-workspace/). Set ALTIMATE_CLAUDE_SKILL_SYNC=0 to turn all of this off; the copies
 # made earlier are then removed.
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"

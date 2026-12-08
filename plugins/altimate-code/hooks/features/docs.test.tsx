@@ -5,7 +5,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
-import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, modelPaths, plainText, sentGroups } from './docs'
+import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, modelPaths, plainText, sentGroups } from './docs'
 import { nothingToReport } from '../inert-features'
 import { playsClear, statusRowShows } from '../clear-state.testkit'
 
@@ -157,6 +157,13 @@ test('model folders come from dbt_project.yml, in either list style, else models
   expect(modelPaths('name: shop\n')).toEqual(['models'])
 })
 
+test('doc folders come from dbt_project.yml docs-paths, in either list style, else the model folders', () => {
+  expect(docsPaths("name: shop\ndocs-paths: ['docs', \"more/docs\"]\n")).toEqual(['docs', 'more/docs'])
+  expect(docsPaths('name: shop\ndocs-paths:\n  - blocks\n  - "other" # kept\ntest-paths: ["t"]\n')).toEqual(['blocks', 'other'])
+  expect(docsPaths("name: shop\nmodel-paths: ['sql']\n")).toEqual(['sql'])
+  expect(docsPaths('name: shop\n')).toEqual(['models'])
+})
+
 test('Original and Alias columns are candidates, and so is one the lineage is not sure of; a calculation is not', () => {
   const { candidates, unrated } = candidatesFrom(REACH)
   expect(candidates).toEqual([
@@ -230,6 +237,8 @@ type Options = {
   unplaced?: boolean
   /** The first impact trace fails, as one that runs out of its round does. */
   reachFailsOnce?: boolean
+  /** The first this many impact traces fail, as ones that run out of their round do. */
+  reachFails?: number
   /** The first trace runs out of time and the background retry is refused for credits. */
   reachRefusedLate?: boolean
   refuse?: boolean
@@ -263,6 +272,8 @@ type Options = {
   holdLineage?: Promise<void>
   /** The first read of the manifest waits for this (the request is still finding its project). */
   holdManifest?: Promise<void>
+  /** The third read of the manifest waits for this (a background trace is building its offer). */
+  holdLaterManifest?: Promise<void>
   /** A model file written after the project's manifest: dbt has not run since the edit. */
   editNewer?: boolean
   /** The edit's check (the dbt helpers): what its dbt show previews, the manifest it writes, and the coverage read from that manifest. */
@@ -333,6 +344,8 @@ async function start($: any, on: any, options: Options = {}) {
   let checkManifestAt = 1
   on('fs.stat', (_: unknown, e: { path: string }) => ({ value: { kind: 'file', size: 100, mtimeMs: options.compiledStale && e.path.includes('/target/compiled/') ? 0 : options.editNewer && e.path.endsWith('.sql') ? 2 : e.path.includes('.altimate-plugin') ? checkManifestAt : 1, isLink: false } }))
   let heldManifest = options.holdManifest
+  let heldLater = options.holdLaterManifest
+  let manifestReads = 0
   on('fs.read', (_: unknown, e: { path: string }) => {
     const given = options.files?.[e.path]
     if (given !== undefined) return { value: given }
@@ -344,6 +357,11 @@ async function start($: any, on: any, options: Options = {}) {
     }
     if (e.path.includes('/target/compiled/') && options.compiledOf) for (const [file, sql] of Object.entries(options.compiledOf)) if (e.path.endsWith(`/${file}`)) return { value: sql }
     if (e.path.includes('/target/compiled/')) return { value: options.compiledSql ?? defaultCompiledSql(options.manifest) }
+    if (e.path === MANIFEST_PATH && options.manifest && heldLater && manifestReads++ > 1) {
+      const wait = heldLater
+      heldLater = undefined
+      return wait.then(() => ({ value: JSON.stringify({ nodes: options.manifest }) }))
+    }
     if (e.path === MANIFEST_PATH && options.manifest && heldManifest) {
       const wait = heldManifest
       heldManifest = undefined
@@ -432,6 +450,7 @@ async function start($: any, on: any, options: Options = {}) {
       return { value: { exitCode: options.coverage === null ? 1 : 0, stdout: JSON.stringify(body), stderr: '' } }
     }
     if (options.reachFailsOnce && reachTries++ === 0) throw new Error('out of time')
+    if (options.reachFails && reachTries++ < options.reachFails) throw new Error('out of time')
     if (options.reachRefusedLate && reachTries++ === 0) throw new Error('out of time')
     if (options.reachRefusedLate) return { value: { exitCode: 1, stdout: JSON.stringify({ status: 'error', output: 'API POST /dbt/v3/sql_lineage failed with status 402', metadata: {} }), stderr: '' } }
     return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: options.reach ?? REACH }), stderr: '' } }
@@ -1304,7 +1323,7 @@ test('/propagate at the end of a chain with another upstream description offers 
   await pane.unmount()
   expect(submitted).toHaveLength(1)
   expect(submitted[0]).toContain('"orders.status"')
-  expect(submitted[0]).not.toContain('"stg_orders.status" (')
+  expect(submitted[0]).not.toContain('- "stg_orders.status"')
   expect(submitted[0]).toContain('the person chose this copy')
 })
 
@@ -1677,7 +1696,7 @@ test('desktop: the button of one copy sends that copy and leaves the ticks of th
   await pane.press({ key: `docs-copy-${MANIFEST_PATH}|stg_orders.status>model.shop.orders.status` })
   await clock.settle()
   expect(submitted).toHaveLength(1)
-  expect(submitted[0]).not.toContain('"stg_orders.status" (')
+  expect(submitted[0]).not.toContain('- "stg_orders.status"')
   expect(await pane.find({ type: 'Button', text: '\u2611' })).toBeDefined()
   await pane.unmount()
 })
@@ -1762,6 +1781,45 @@ test('the reason nothing is offered is not written by a /propagate that a /clear
   await pane.unmount()
 })
 
+test('the reason a background trace found nothing to offer is not written once a /clear has replaced the conversation', async ($, on) => {
+  const clear = playsClear($, on)
+  let release: () => void = () => undefined
+  const holdLaterManifest = new Promise<void>(resolve => { release = resolve })
+  const { clock } = await start($, on, { reach: NO_REACH, reachFailsOnce: true, manifest: NODES('', ''), holdLaterManifest })
+  await $.tool.call(EDIT)
+  await clock.settle()
+  await clear()
+  release()
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /no downstream column carries it/ })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('a later edit of one column leaves the background trace of the other column of the same edit be', async ($, on) => {
+  const schema = (a: string, b: string) => `models:\n  - name: stg_orders\n    columns:\n      - name: customer_id\n        description: ${a}\n      - name: order_id\n        description: ${b}\n`
+  const first = schema('The customer key.', 'The order key.')
+  let reads = 0
+  // The file before the first edit, as it leaves it, then as the second edit changes only customer_id.
+  const files: Record<string, string> = {
+    get [SCHEMA]() {
+      const at = reads++
+      return at === 0 ? schema('""', '""') : at < 4 ? first : schema('The key of a customer.', 'The order key.')
+    },
+  }
+  const { clock, submitted } = await start($, on, { reachFails: 2, manifest: NODES('', ''), files })
+  await $.tool.call(EDIT)
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'docs-apply' })
+  await clock.settle()
+  await pane.unmount()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('"stg_orders.order_id"')
+  expect(submitted[0]).toContain('"stg_orders.customer_id"')
+})
+
 test('an edit of another project\'s schema file leaves the chosen copies of this project be', async ($, on) => {
   const other = '/other/models/schema.yml'
   const written = "models:\n  - name: stg_orders\n    columns:\n      - name: status\n        description: Another project's text.\n"
@@ -1794,6 +1852,8 @@ test('a copy from a parent of another package names the manifest as the place it
   expect(submitted).toHaveLength(1)
   expect(submitted[0]).toContain(MANIFEST_PATH)
   expect(submitted[0]).not.toContain('stg_orders.sql')
+  // The request names the source model by its unique id, so a model of the same name in another package is not taken for it.
+  expect(submitted[0]).toContain('Take the description of "stg_orders.status" ("model.shop.stg_orders")')
 })
 
 test('/propagate says a manifest it could not read is unreadable, not missing', async ($, on) => {

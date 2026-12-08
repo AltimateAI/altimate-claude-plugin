@@ -84,6 +84,7 @@ async function start($: any, on: any, answer: (args: Record<string, unknown>) =>
     filled.push(e.text)
     return { isFilled: true }
   })
+  on('ui.focus', () => ({ value: {} }))
   on('ui.open', () => ({ value: options.unplaced ? { isPlaced: false, reason: 'no room for a pane' } : {} }))
   // A call takes time: the guard against overlapping calls must not take a call for its own overlap.
   on('tool.call', async (_: unknown, e: { tool_use_id?: string }) => {
@@ -1037,6 +1038,19 @@ test('desktop: a run\'s detail has one results table with failures first, the se
   expect(filled).toEqual(['Run this command:\n```\ncd /repo && uv run dbt build -s orders\n```'])
   await ui.press({ key: 'runs-back' })
   expect(await ui.find({ key: 'run-inv-9' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: the arrow keys moving the focus ring over the rows select the row, and a key that is no row changes nothing', async ($, on) => {
+  await start($, on, () => view('inv-f', FAILED_RUN()))
+  await $.tool.call({ tool: 'Bash', command: 'uv run dbt build -s orders' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'run-inv-f' })
+  expect(await ui.find({ type: 'Text', text: /Got 3 results/ })).toBeDefined()
+  await $.ui.focus({ requestId: 'altimate-runs', key: 'runs-back' } as any)
+  expect(await ui.find({ type: 'Text', text: /Got 3 results/ })).toBeDefined()
+  await $.ui.focus({ requestId: 'altimate-runs', key: 'row-1' } as any)
+  expect(await ui.find({ type: 'Text', text: /Got 3 results/ })).toBeUndefined()
   await ui.unmount()
 })
 

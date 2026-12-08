@@ -299,7 +299,7 @@ function retryButton($: EngineInterface, ui: { Box: any; Button: any }, shown: N
 const INCOMPLETE = 'Some parts of this SQL could not be read; the graph may be incomplete'
 
 /** The model's file name for the header, else the model. */
-const fileName = (shown: NonNullable<SqlGraphState['shown']>) => (shown.file ? shortPath(shown.file).split('/').pop()! : `${plain(shown.model)}.sql`)
+const fileName = (shown: NonNullable<SqlGraphState['shown']>) => (shown.file ? shortPath(shown.file).split('/').pop()! : /\.sql$/i.test(shown.model) ? plain(shown.model).split(/[\\/]/).pop()! : `${plain(shown.model)}.sql`)
 
 /** The terminal pane: the flow and its table, the chosen node's columns, and its SQL in a window; the whole pane never exceeds `height` lines, and the keys that work sit in the footer. */
 function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any; Code: any }, shown: NonNullable<SqlGraphState['shown']>, columns: number, height: number, scroll: SqlScroll | null) {

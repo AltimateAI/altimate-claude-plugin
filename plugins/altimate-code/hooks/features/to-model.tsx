@@ -238,7 +238,9 @@ let conversation = 0
  */
 let epoch = 0
 // Where the shell was, and which model state stood, when a command began, by command: Claude's shell keeps its `cd`s between calls.
-const shellStart = new Map<string, { cwd: string | null; epoch: number }>()
+const shellStart = new Map<string, { cwd: string | null; epoch: number }[]>()
+/** A call is told apart by its id; one without an id by its command, the oldest start of it first. */
+const startKey = (e: BashCall) => e.tool_use_id ?? e.command
 
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
@@ -568,8 +570,8 @@ export async function bashGate($: EngineInterface, e: BashCall): Promise<{ deny:
   // Only a command of this conversion's project needs to know where it began.
   if (!(await read($, stateAtom))) return null
   const cwd = await $.session.cwd().catch(() => null)
-  if (shellStart.size > 50) shellStart.clear()
-  shellStart.set(e.command, { cwd, epoch })
+  while (shellStart.size > 50) shellStart.delete(shellStart.keys().next().value as string)
+  shellStart.set(startKey(e), [...(shellStart.get(startKey(e)) ?? []), { cwd, epoch }])
   return null
 }
 
@@ -610,12 +612,12 @@ async function runsHere($: EngineInterface, view: ToModelState, one: ReturnType<
 
 /** Whether a path written for the model is the conversion's own: under the project's models folder of this session, not a same-named file of another project. */
 async function ownFile($: EngineInterface, view: ToModelState, path: string): Promise<boolean> {
-  if (!isAbsolute(path)) return true
   const root = await $.session.root().catch(() => null)
   if (!root) return true
   const models = (view.modelsDir ?? '').replace(/^\.\/?$/, '')
   const base = canonical(isAbsolute(models) ? models : `${root}/${models}`)
-  return canonical(path).startsWith(`${base === '/' ? '' : base}/`)
+  // A relative path is the session root's: `../other/models/x.sql` leaves the project.
+  return canonical(isAbsolute(path) ? path : `${root}/${path}`).startsWith(`${base === '/' ? '' : base}/`)
 }
 
 const DBT_ERROR = /(Compilation|Database|Runtime|Parsing) Error/
@@ -626,8 +628,10 @@ const DBT_ERROR = /(Compilation|Database|Runtime|Parsing) Error/
  * nothing in it failed. A call that cannot say leaves the pane as it was.
  */
 export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCallResult): Promise<ContextLines> {
-  const began = shellStart.get(e.command)
-  shellStart.delete(e.command)
+  const started = shellStart.get(startKey(e))
+  const began = started?.[0]
+  if (started && started.length > 1) shellStart.set(startKey(e), started.slice(1))
+  else shellStart.delete(startKey(e))
   // What stood when the command began: an edit while it ran makes its output about the earlier file.
   let mine = began?.epoch ?? epoch
   let view = await read($, stateAtom)
@@ -659,6 +663,11 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // Only a command that asks for this model (or the whole project) says anything about it.
   const parts = (one: (typeof runs)[number]) => one.select.flatMap(sel => sel.split(/[\s,]+/).filter(Boolean).map(part => part.replace(/^(?:\d*\+|@)|\+\d*$/g, '').replace(/^.*[\\/]/, '').replace(/\.sql$/, '')))
   const names = (one: (typeof runs)[number]) => parts(one).includes(view.name)
+  // A selection of one model by its own name: a graph operator (`name+`, `+name`, `@name`) selects others with it.
+  const alone = (one: (typeof runs)[number]) => {
+    const words = one.select.flatMap(sel => sel.split(/[\s,]+/).filter(Boolean))
+    return words.length === 1 && !/^(?:\d*\+|@)|\+\d*$/.test(words[0]!) && names(one)
+  }
   const asks = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one))
   // A run in another project, or where the shell was not known, says nothing about this model.
   const base = began?.cwd ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'
@@ -672,14 +681,16 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   if (!failed && (excluded || !asks)) return
   // A failure of a command that does not select the model is its own only when an error line of the output names it.
   // A selection of several models fails this one only when an error line names it.
-  if (failed && !runs.some(one => parts(one).length === 1 && names(one)) && !failsModel(output, view.name)) return
+  if (failed && !runs.some(alone) && !failsModel(output, view.name)) return
   if (failed) {
     await apply(prev => ({ ...prev, phase: 'failed', error: errorLine(scrubDbt(output), view!.name) }))
     return
   }
   // Success is proved by dbt having run and its output naming the model: help text, a selection that matched nothing and an interrupted run do not.
-  // A run cut off after its progress lines names the model too: it needs dbt's own summary or its Done line.
-  if (!/Running with dbt=/.test(clean) || !named(clean, view.name) || (raw as { interrupted?: unknown } | undefined)?.interrupted || !(settled || /\bDone\./.test(clean))) return
+  // A run cut off after its progress lines names the model too: it needs dbt's summary, or for a compile (which has none) the model's own
+  // `Compiled node '<name>'` line, or a Done line.
+  const compiled = new RegExp(`Compiled node '?${view.name}'?(?:\\s+is:|\\s*$)`, 'm').test(clean)
+  if (!/Running with dbt=/.test(clean) || !named(clean, view.name) || (raw as { interrupted?: unknown } | undefined)?.interrupted || !(settled || compiled || /\bDone\./.test(clean))) return
   const text = await $.fs.read(await fullPath($, view.file)).catch(() => '')
   const reads = [...new Set([...text.matchAll(/\bref\(\s*(?:'([^']+)'|"([^"]+)")\s*(?:,\s*(?:'([^']+)'|"([^"]+)")\s*)?\)/g)].map(m => (m[3] ?? m[4] ?? m[1] ?? m[2])!))]
   const sources = [...text.matchAll(/\bsource\(\s*(?:'([^']+)'|"([^"]+)")\s*,\s*(?:'([^']+)'|"([^"]+)")\s*\)/g)].map(m => `${m[1] ?? m[2]}.${m[3] ?? m[4]}`)

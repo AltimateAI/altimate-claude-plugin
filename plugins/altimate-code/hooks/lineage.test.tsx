@@ -888,6 +888,22 @@ test('a may_carry that is not a list gives a note without reasons, and nothing t
   expect(note).not.toContain('by reason')
 })
 
+test('the terminal column card counts certain dashboards once and lists the ones on models that may read it on their own line', async ($, on) => {
+  const uncertain_exposures = [{ name: 'ops_board', label: 'Ops Board', type: 'dashboard' }]
+  const { clock } = await start($, on, { reach: { ...REACH, column_reach: { ...REACH.column_reach, uncertain_exposures } } })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'lineage-column' })
+  await clock.settle()
+  await ui.press({ key: 'lineage-column' })
+  await clock.settle()
+  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts).toContain('read by 2 models · 1 dashboard')
+  expect(await ui.find({ type: 'Text', text: /\+ 1 dashboard on models that may read it: Ops Board/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('[c] picks a column and shows its reach; ] unfolds downstream; a model in the graph is followed on press', async ($, on) => {
   const { clock, calls } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
@@ -3254,6 +3270,7 @@ test('desktop: Try again after an unreadable manifest keeps the .column the comm
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /No dbt model matches/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /fct_orders/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^revenue · used by/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -3416,6 +3433,26 @@ test('[ and ] fold the side that has more than four models, and fold it back', a
   expect(await label('lineage-fold-down')).toMatch(/fold downstream/)
   await press('lineage-fold-down')
   expect(await ui.find({ type: 'Button', text: /\+3 more/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('two presses of the same walk key before the pane moves leave the walk live', async ($, on) => {
+  let armed = false
+  let release!: () => void
+  const gate = new Promise<void>(resolve => (release = resolve))
+  const { clock } = await start($, on, { sqlFiles: WALK_FILES, holdExists: () => (armed ? gate : undefined) })
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/models/stg_orders.sql` })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  armed = true
+  await ui.press({ key: 'lineage-down' })
+  await ui.press({ key: 'lineage-down' })
+  const settled = clock.settle()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  release()
+  await settled
+  await clock.settle()
+  expect((await ui.find({ key: 'lineage-back' }))?.text).toMatch(/back to stg_orders/)
   await ui.unmount()
 })
 

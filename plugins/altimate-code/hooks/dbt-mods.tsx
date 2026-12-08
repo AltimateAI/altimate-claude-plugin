@@ -910,8 +910,8 @@ async function setCheck($: EngineInterface, view: CheckView, current: () => bool
 let turnNo = 0
 // Keyed by what the view says (an atom read hands back a copy), so the key is the band kind, its time and its subject.
 const bandTurn = new Map<string, number>()
-// The models the current turn has edited (file names without extension).
-const editedModels = new Set<string>()
+// The models the current turn has edited (file names without extension), by the dbt project they are in.
+const editedModels = new Map<string, Set<string>>()
 const modelOfPath = (path: string) => basename(path).replace(/\.[^.]+$/, '')
 const bandIsStale = (key: string) => {
   const born = bandTurn.get(key)
@@ -1936,11 +1936,11 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
     // The terminal's bands belong to the task that made them: a later turn hides them, and a failure of
     // models this turn did not edit goes when it edits others.
     if (check && bandIsStale(`check:${check.at}:${check.model}`) && check.status !== 'running') check = null
-    if (failure && bandIsStale(`failure:${failure.at}:${failure.command}`) && editedModels.size && !failure.failures.some(one => failureTouches(one, editedModels, modelOfPath))) failure = null
+    if (failure && bandIsStale(`failure:${failure.at}:${failure.command}`) && editedModels.size && !failure.failures.some(one => failureTouches(one, editedModels.get(failure!.root) ?? new Set(), modelOfPath))) failure = null
     // A check from before a failed run no longer says the model is fine.
     if (failure && check && check.status !== 'running' && check.at < failure.at) check = null
     // Never two bands about different models: the newer one stays.
-    if (failure && check && !failure.failures.some(one => one.name === check!.model || one.model?.split('.')[0] === check!.model)) {
+    if (failure && check && (failure.root !== check.root || !failure.failures.some(one => one.name === check!.model || one.model?.split('.')[0] === check!.model))) {
       if (failure.at >= check.at) check = null
       else failure = null
     }
@@ -2361,7 +2361,8 @@ export async function dbtModsEditAfter($: EngineInterface, e: { tool: string; ag
   const asked = takeStart(startKey(e, path))?.asked ?? generation
   const agentId = agentOf(e)
   if (/\.sql$/i.test(path)) {
-    editedModels.add(modelOfPath(path))
+    const project = (await projectRoot($, path, true)) ?? ''
+    editedModels.set(project, (editedModels.get(project) ?? new Set()).add(modelOfPath(path)))
     const lines = await checkModel($, path, asked, agentId)
     if (lines) return lines
   }
