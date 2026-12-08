@@ -936,6 +936,11 @@ for (const [label, rule, kept] of [
   })
 }
 
+test("a block exclude list ends where the version's next column begins, and takes compact items at the key's column", () => {
+  expect(columnDescriptions(INHERITED + '        columns:\n          - include: all\n            exclude:\n              - b\n          - name: b\n            description: Own.\n').get('orders.b')).toBe('Own.')
+  expect(columnDescriptions(INHERITED + '        columns:\n          - include: all\n            exclude:\n            - b\n').get('orders.b')).toBeUndefined()
+})
+
 test("a version's own description of an excluded column still applies", () => {
   expect(columnDescriptions(INHERITED + '        columns:\n          - include: all\n            exclude: [b]\n          - name: b\n            description: Own.\n').get('orders.b')).toBe('Own.')
 })

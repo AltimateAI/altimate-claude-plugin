@@ -324,7 +324,8 @@ function scanColumns(yaml: string, pick?: VersionPick): { described: { model: st
           for (let j = i + 1; j < lines.length; j++) {
             const row = lines[j]!.trim()
             if (row === '' || row.startsWith('#')) continue
-            if (!row.startsWith('-')) break
+            // An item of this list is indented under the key, or at the key's own column (YAML's compact form); a shallower dash is the next column.
+            if (!row.startsWith('-') || lines[j]!.length - lines[j]!.trimStart().length < at) break
             names.push(inlineValue(row.replace(/^-\s*/, '').replace(/\s+#.*$/, '')))
             i = j
           }
