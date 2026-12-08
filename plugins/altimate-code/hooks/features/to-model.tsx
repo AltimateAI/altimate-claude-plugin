@@ -489,7 +489,7 @@ function columnNames(sql: string): string[] | null {
   const text = stripComments(sql)
   // One plain select: a CTE, a subquery, a set operation or a star leaves the names unknown.
   const bare = text.replace(/'[^']*'/g, "''")
-  if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(bare) || /(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\*/i.test(bare)) return null
+  if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(bare) || /(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\s*\*/i.test(bare)) return null
   const start = /\bselect\b(?:\s+(?:distinct|all)\b)?/i.exec(text)
   if (!start) return null
   const items: string[] = []
@@ -697,7 +697,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // model's when its run selects it alone, or an error line of that run names it (a whole-project or multi-model run).
   // The command's exit status speaks for dbt only when dbt ran last: a piped command hides it, and a later command's failure is not dbt's.
   const pieces = dbtPieces(output, invocations.length)
-  const lastIsDbt = parseDbtCommand(splitCommand(command).filter(part => part.trim()).at(-1) ?? '').length > 0
+  const lastIsDbt = parseDbtCommand(splitCommand(command).filter(part => withoutComment(part).trim()).at(-1) ?? '').length > 0
   const readings = pieces
     ? invocations.flatMap((one, i) => {
         if (!['compile', 'build', 'run'].includes(one.subcommand ?? '')) return []
@@ -766,9 +766,11 @@ export function selectsModel(word: string, name: string, at: SelectorTarget, onl
   const kind = method ? method[1]! : /[\\/]/.test(body) ? 'path' : /\.(?:sql|py|csv)$/i.test(body) ? 'file' : 'fqn'
   if (kind === 'path') {
     const wanted = canonical(body.replace(/^(?:\.[\\/])+/, '')).replace(/\/+$/, '')
-    if (wanted && at.file.endsWith(wanted)) return true
+    // The project root holds every model of the project: it contains this one, but is not this model alone.
+    if (!wanted) return !only
+    if (at.file.endsWith(wanted)) return true
     // A folder selects every resource beneath it (in this model's own project): that is not this model alone.
-    if (only || !wanted) return false
+    if (only) return false
     const inside = at.owner && at.file.startsWith(`${at.owner}/`) ? at.file.slice(at.owner.length + 1) : null
     return inside !== null && inside.startsWith(`${wanted.replace(/^\//, "")}/`)
   }
@@ -811,7 +813,10 @@ function splitAt(command: string): { text: string; from: number }[] {
       else if (ch === (quote === ANSI ? "'" : quote)) quote = ''
     } else if (ch === '\\') i++
     else if (ch === "'" || ch === '"') quote = ch === "'" && command[i - 1] === '$' ? ANSI : ch
-    else if (/[;|\n]/.test(ch) || (ch === '&' && command[i + 1] === '&')) {
+    // A comment runs to the end of its line: its quotes and separators are text, and the newline still ends the part.
+    else if (ch === '#' && (i === from || /[\s;|&]/.test(command[i - 1]!))) {
+      while (i + 1 < command.length && command[i + 1] !== '\n') i++
+    } else if (/[;|\n]/.test(ch) || (ch === '&' && command[i + 1] === '&')) {
       parts.push({ text: command.slice(from, i), from })
       if (ch === '&' || (ch === '|' && command[i + 1] === '|')) i++
       from = i + 1
@@ -892,15 +897,17 @@ export function shellWrite(command: string, name: string, modelsDir?: string, st
     // An unquoted word with a redirection stuck to it (`cat>f`, `x 2>log`) is split at the operator.
     const tokens = (segment.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []).flatMap(t =>
       (t.match(/'[^']*'|"[^"]*"|[^'"]+/g) ?? [])
-        .map(p => (/^['"]/.test(p) ? p.slice(1, -1).replace(/\s/g, '\u0001') : p.replace(/(\d?>>?|&>>?)/g, ' $1 ')))
+        .map(p => (/^['"]/.test(p) ? p.slice(1, -1).replace(/\s/g, '\u0001').replace(/>/g, '\u0002') : p.replace(/(\d?>>?|&>>?)/g, ' $1 ')))
         .join('')
         .split(/\s+/)
         .filter(Boolean)
         .map(w => w.replace(/\u0001/g, ' ')),
     )
-    const head = tokens.find(t => !/^\w+=/.test(t) && t !== 'sudo') ?? ''
+    // A `>` inside quotes was kept apart as \u0002 so it is not read as a redirection; it is a plain character in a path.
+    const plain = (word: string) => word.replace(/\u0002/g, '>')
+    const head = plain(tokens.find(t => !/^\w+=/.test(t) && t !== 'sudo') ?? '')
     if (head === 'cd' && tokens.length > 1) {
-      const to = tokens[tokens.indexOf('cd') + 1]!
+      const to = plain(tokens[tokens.indexOf('cd') + 1]!)
       cwd = isAbsolute(to) ? to : cwd ? `${cwd.replace(/\/$/, '')}/${to}` : to
       continue
     }
@@ -917,11 +924,11 @@ export function shellWrite(command: string, name: string, modelsDir?: string, st
     const copies = /^(cp|mv|install)$/.test(head)
     for (let i = 0; i < tokens.length; i++) {
       const redirect = /^\d?>>?\|?/.exec(tokens[i]!)
-      const path = tokens[i]!.replace(/^\d?>>?\|?/, '').replace(/^of=/, '')
+      const path = plain(tokens[i]!.replace(/^\d?>>?\|?/, '').replace(/^of=/, ''))
       const after = /^\d?>>?\|?$/.test(tokens[i - 1] ?? '')
       // `cp /tmp/<name>.sql models/marts/`: the destination is a folder the file lands in.
-      if (copies && i < last && (path === file || path.endsWith(`/${file}`)) && !tokens[last]!.endsWith('.sql')) {
-        const landed = `${tokens[last]!.replace(/[\\/]$/, '')}/${file}`
+      if (copies && i < last && (path === file || path.endsWith(`/${file}`)) && !plain(tokens[last]!).endsWith('.sql')) {
+        const landed = `${plain(tokens[last]!).replace(/[\\/]$/, '')}/${file}`
         if (inside(at(landed))) return at(landed)
       }
       if (path !== file && !path.endsWith(`/${file}`)) continue

@@ -366,3 +366,34 @@ test('a nested array literal keeps its brackets balanced inside a call', () => {
   expect(analyse('select f([[1,2]], b) as v from t').items!.map(item => item.name)).toEqual(['v'])
   expect(analyse('select [[1,2],[3,4]] as x, y from t').items!.map(item => item.name)).toEqual(['x', 'y'])
 })
+
+test('whitespace before an array subscript keeps its nested select a dependency', () => {
+  const reads = (sql: string) => analyse(sql).reads.map(read => read.parts.join('.')).sort()
+  expect(reads('select arr[(select max(i) from indices)] as v from t')).toEqual(['indices', 't'])
+  expect(reads('select arr [(select max(i) from indices)] as v from t')).toEqual(['indices', 't'])
+  expect(reads('select a\n  [(select max(i) from indices)] as v from t')).toEqual(['indices', 't'])
+  expect(reads('select [my col] from t')).toEqual(['t'])
+  expect(analyse('select [a b] as x, y from t').items!.map(item => item.name)).toEqual(['x', 'y'])
+})
+
+test('a nested array literal followed by a subscript leaves the select list whole', () => {
+  const parsed = analyse('select [[1,2]] as x, a[1] as y from t')
+  expect(parsed.items!.map(item => item.name)).toEqual(['x', 'y'])
+  expect(parsed.reads.map(read => [read.parts.join('.'), read.depth])).toEqual([['t', 0]])
+})
+
+test('an operand keyword suffix is no output alias', () => {
+  const names = (sql: string) => analyse(sql).items!.map(item => item.name)
+  expect(names('select name collate nocase from t')).toEqual(['name collate nocase'])
+  expect(names('select name collate "C" from t')).toEqual(['name collate "C"'])
+  expect(names('select ts at time zone tz from t')).toEqual(['ts at time zone tz'])
+  expect(names('select a similar to pattern from t')).toEqual(['a similar to pattern'])
+  expect(names("select a like b escape esc from t")).toEqual(['a like b escape esc'])
+  expect(names('select name collate nocase as n, name nick from t')).toEqual(['n', 'nick'])
+})
+
+test('a collation does not become a column that stars carry downstream', async () => {
+  const graph = (await buildGraph('with x as (select name collate nocase from people) select * from x', 'm', undefined, catalog))!
+  const cols = graph.nodes.flatMap(node => node.columns.map(column => column.name))
+  expect(cols).not.toContain('nocase')
+})

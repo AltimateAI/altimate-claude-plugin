@@ -38,7 +38,7 @@ const PART_ONLY = new RegExp(`(${PART})`, 'g')
 // A word before `from` that makes it part of an expression, not a table: extract(year from d), trim(both from s), x is distinct from y.
 const EXPRESSION_FROM = new Set(['extract', 'substring', 'trim', 'overlay', 'position'])
 const NOT_ALIAS = new Set(['end', 'null', 'true', 'false', 'over', 'filter', 'then', 'else', 'when', 'case', 'and', 'or', 'not', 'is', 'in', 'like', 'ilike', 'between', 'distinct', 'interval', 'asc', 'desc', 'nulls', 'first', 'last', 'respect', 'ignore'])
-const NEEDS_OPERAND = /(?:[-+*/%|=<>!,(&^~:]|\b(?:and|or|not|is|in|like|ilike|between|then|else|when|case|distinct|interval|cast|as|over|filter|within|group|by|order)\s*)$/i
+const NEEDS_OPERAND = /(?:[-+*/%|=<>!,(&^~:]|\b(?:and|or|not|is|in|like|ilike|between|then|else|when|case|distinct|interval|cast|as|over|filter|within|group|by|order|collate|zone|to|escape)\s*)$/i
 
 const unquote = (part: string) => {
   const inner = part[0] === '"' ? part.slice(1, -1).replace(/""/g, '"') : part[0] === '`' ? part.slice(1, -1).replace(/``/g, '`') : part[0] === '[' ? part.slice(1, -1).replace(/\]\]/g, ']') : part

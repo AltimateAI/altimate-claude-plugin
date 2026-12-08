@@ -235,8 +235,8 @@ export function tableLines(rows: readonly FlowRow[], selected: string | null, co
   }
 }
 
-/** A bracket-quoted name as regex source: `[` opens one unless it directly follows a name, `)`, `]` or a quote, where it is an array subscript and its contents stay SQL. A `[` directly after the opening one is a nested array literal, not a name. */
-export const BRACKET_NAME = '(?<![\\w)\\]"`])\\[(?!\\[)(?:[^\\]\\n]|\\]\\])*\\]'
+/** A bracket-quoted name as regex source: `[` opens one unless it follows a name, `)`, `]` or a quote (with or without whitespace between), where it is an array subscript and its contents stay SQL. A keyword before the whitespace (`select [a b]`) leaves it a name. A `[` directly after another `[` is part of a nested array literal, not a name. */
+export const BRACKET_NAME = String.raw`(?<![\w)\]"\`\[])(?<![)\]"\`]\s+)(?<!\b(?!(?:select|distinct|all|from|join|as|on|using|by|and|or|not|in|is|then|else|when|case|where|having|union|intersect|except|with|recursive|limit|offset|set|values|returning|over|partition|lateral)\b)\w+\s+)\[(?!\[)(?:[^\]\n]|\]\])*\]`
 
 const BLANK_TOKENS = new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`|${BRACKET_NAME}|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|\$(\w*)\$[\s\S]*?\$\1\$`, 'g')
 

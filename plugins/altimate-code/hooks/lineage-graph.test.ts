@@ -519,3 +519,7 @@ test('the downstream walk visits siblings in the order the graph draws them, not
   } as any
   expect(walkTargets(graph, 'm', 'down').map(node => node.name)).toEqual(['zebra', 'alpha'])
 })
+
+test('a collation or time zone operand is no implicit alias of a select item', () => {
+  expect([...selectItems('select name collate nocase, ts at time zone tz, nick n from t').keys()]).toEqual(['n'])
+})

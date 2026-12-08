@@ -107,6 +107,8 @@ export const redactionValues = (): string[] => [...new Set([...redactions.values
 
 /** Text that was cut to length, without a trailing fragment (6 or more characters) that is the start of a value held: the cut ran through it. */
 export function withoutValueFragment(text: string): string {
+  // A producer that cut the text marks it with a trailing …: the fragment is what stands before the mark.
+  if (text.endsWith('…')) return `${withoutValueFragment(text.slice(0, -1))}…`
   let longest = 0
   for (const form of new Set(redactionValues().flatMap(redactionForms))) {
     for (let length = Math.min(form.length - 1, text.length); length >= Math.max(6, longest + 1); length--) {

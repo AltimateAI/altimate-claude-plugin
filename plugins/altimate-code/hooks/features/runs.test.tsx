@@ -1370,6 +1370,35 @@ test('a value the CLI cut at its message limit leaves no start of it in the run'
   }
 })
 
+test('a value cut by the CLI and marked with its ellipsis leaves no start of it in the run or in Explain', () => {
+  const value = Array.from({ length: 3010 }, (_, i) => String.fromCharCode(97 + (i * 7) % 26)).join('')
+  setRedactions('/profile', [value])
+  try {
+    // The CLI's exact output: the first 2000 characters and a trailing mark.
+    const sent = `${`Database Error: token ${value}`.slice(0, 2000)}…`
+    const run = toRecord(view('inv-cut-mark', [['model.shop.orders', 'error', sent]]) as any, { commandLine: 'dbt build', retryLine: null }, true)!
+    expect(run.rows[0]!.message).not.toContain(value.slice(0, 20))
+    expect(run.rows[0]!.message).toContain('Database Error')
+    // A run stored before: cut at 300 characters with the mark.
+    const legacy = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: `${`Database Error: token ${value}`.slice(0, 300)}…` }]
+    expect(explainPrompt('dbt build', legacy)).not.toContain(value.slice(0, 20))
+  } finally {
+    clearRedactions()
+  }
+})
+
+test('Explain does not send a profile value that sits in the command line', () => {
+  const value = ['profile', 'sentinel', '77'].join('-')
+  setRedactions('/profile', [value])
+  try {
+    const prompt = explainPrompt(`VALUE=${value} dbt build`, [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }])
+    expect(prompt).not.toContain(value)
+    expect(prompt).toContain('dbt build')
+  } finally {
+    clearRedactions()
+  }
+})
+
 test('a run longer than the rows the CLI sends does not read as a clean pass when warnings could be among the rest', () => {
   const rows: Row[] = Array.from({ length: MAX_ROWS }, (_, i) => [`model.shop.ok${i}`, 'success', null])
   const full = view('inv-cut', rows) as any

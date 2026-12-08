@@ -6215,6 +6215,48 @@ test('with a script that exits cleanly but did not parse the profile /runs keeps
   expect(recorded(store)).not.toContain('Database Error')
 })
 
+test('values the script found without finishing are still held, so the other consumers of dbt text clean with them', async ($, on) => {
+  clearRedactions()
+  try {
+    const now = clockOf()
+    const { clock, setBash, store } = await start($, on, { redact: [SECRET], profileNotReady: true, runResultsAt: 1, now, runView: runViewAt(now) })
+    setBash({ stdout: 'Database Error', isError: true })
+    await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+    await clock.settle()
+    expect(recorded(store)).not.toContain('Database Error')
+    expect(scrubDbt(`Database Error: authentication rejected ${SECRET}`)).not.toContain(SECRET)
+  } finally {
+    clearRedactions()
+  }
+})
+
+kitTest('the redaction script run without PyYAML still returns the env_var values it found, and says it is not ready', async () => {
+  const cp = await import('node:child_process').catch(() => null)
+  const fs = await import('node:fs').catch(() => null)
+  const os = await import('node:os').catch(() => null)
+  const path = await import('node:path').catch(() => null)
+  if (!cp || !fs || !os || !path) return
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redact-'))
+  try {
+    const stub = path.join(dir, 'stub')
+    fs.mkdirSync(stub)
+    // A yaml module that cannot be imported: the script's fallback is what runs.
+    fs.writeFileSync(path.join(stub, 'yaml.py'), 'raise ImportError("none")\n')
+    fs.writeFileSync(path.join(dir, 'profiles.yml'), "shop:\n  outputs:\n    dev:\n      password: \"{{ env_var('SHOP_PASSWORD') }}\"\n")
+    const run = cp.spawnSync('python3', ['-c', PROFILE_REDACT, path.join(dir, 'dbt_project.yml'), path.join(dir, 'profiles.yml')], {
+      input: JSON.stringify({ env: { SHOP_PASSWORD: SECRET } }),
+      env: { ...process.env, PYTHONPATH: stub },
+      encoding: 'utf8',
+    })
+    if (run.error || run.status !== 0) return
+    const answer = JSON.parse(run.stdout)
+    expect(answer.ready).toBe(false)
+    expect(answer.redact).toContain(SECRET)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 kitTest('the redaction script says whether the profile was parsed: not without PyYAML or after a parse error', () => {
   expect(PROFILE_REDACT).toContain('ready = yaml is not None')
   expect(PROFILE_REDACT).toContain("if unread:\n    ready = False")

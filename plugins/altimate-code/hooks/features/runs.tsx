@@ -12,7 +12,7 @@ import { mustBePlaced, openTracked } from '../usage'
 import { parseDbtCommand, type DbtInvocation } from '../dbt-command'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { desktopTable, type Cell } from '../desktop-table'
-import { appOnly, causeLine, launcherMoves, projectDirOf, scrubDbt, testLabelFromId, testParts, whenText, withoutValueFragment } from '../dbt-mods-core'
+import { appOnly, causeLine, launcherMoves, projectDirOf, redactValues, scrubDbt, testLabelFromId, testParts, whenText, withoutValueFragment } from '../dbt-mods-core'
 import { dbtModsScrubReady } from '../dbt-mods'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import type { BandUi, FeatureContext } from './index'
@@ -437,7 +437,7 @@ export function nodeLabel(row: RunRow, models: readonly string[], max: number): 
 
 /** What Explain sends: the failed nodes of a run with their messages, cleaned of profile values first. */
 export function explainPrompt(commandLine: string, failedRows: readonly RunRow[]): string {
-  return `The dbt command \`${commandLine}\` had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(scrubDbt(row.message ?? ''), 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.`
+  return `The dbt command \`${redactValues(commandLine)}\` had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(withoutValueFragment(scrubDbt(row.message ?? '')), 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.`
 }
 
 /** The prompt a Re-run fills: the command in a fence. */

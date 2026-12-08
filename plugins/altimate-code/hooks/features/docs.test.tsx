@@ -886,6 +886,38 @@ test('a versioned model is described by its newest version only, whatever the or
   expect(listedColumns(yaml).map(one => one.column)).toEqual(['status', 'status', 'note'])
 })
 
+for (const [label, yaml] of [
+  ['v after the columns in both versions, newest first', "models:\n  - name: orders\n    versions:\n      - columns:\n          - name: status\n            description: New.\n        v: 2\n      - columns:\n          - name: status\n            description: Old.\n        v: 1\n"],
+  ['v after the columns in both versions, oldest first', "models:\n  - name: orders\n    versions:\n      - columns:\n          - name: status\n            description: Old.\n        v: 1\n      - columns:\n          - name: status\n            description: New.\n        v: 2\n"],
+  ['v after the columns, then v before them', "models:\n  - name: orders\n    versions:\n      - columns:\n          - name: status\n            description: Old.\n        v: 1\n      - v: 2\n        columns:\n          - name: status\n            description: New.\n"],
+  ['v before the columns, then v after them', "models:\n  - name: orders\n    versions:\n      - v: 1\n        columns:\n          - name: status\n            description: Old.\n      - columns:\n          - name: status\n            description: New.\n        v: 2\n"],
+] as const) {
+  test(`a version item starts its own version: ${label}`, () => {
+    expect(columnDescriptions(yaml).get('orders.status')).toBe('New.')
+    expect(columnDescriptions(yaml.replace('v: 2', 'v: 0')).get('orders.status')).toBe('Old.')
+  })
+}
+
+test('the version a schema file is read for is the one asked for, else the declared latest, else the newest', () => {
+  const yaml = (latest: string) => `models:\n  - name: orders\n${latest}    versions:\n      - v: 1\n        columns:\n          - name: status\n            description: Live.\n      - v: 2\n        columns:\n          - name: status\n            description: Future.\n`
+  expect(columnDescriptions(yaml('')).get('orders.status')).toBe('Future.')
+  expect(columnDescriptions(yaml('    latest_version: 1\n')).get('orders.status')).toBe('Live.')
+})
+
+test('the newest version without a description for a column leaves the column without one, not the older text', () => {
+  const none = "models:\n  - name: orders\n    versions:\n      - v: 1\n        columns:\n          - name: status\n            description: Old.\n      - v: 2\n        columns:\n          - name: status\n"
+  const empty = "models:\n  - name: orders\n    versions:\n      - v: 1\n        columns:\n          - name: status\n            description: Old.\n      - v: 2\n        columns:\n          - name: status\n            description: ''\n"
+  expect(columnDescriptions(none).has('orders.status')).toBe(false)
+  expect(columnDescriptions(empty).has('orders.status')).toBe(false)
+  expect(listedColumns(none).map(one => one.column)).toEqual(['status', 'status'])
+})
+
+test("a version's own description of a column replaces the model's, and a column it does not list keeps the model's", () => {
+  const yaml = "models:\n  - name: orders\n    columns:\n      - name: status\n        description: Common.\n      - name: id\n        description: Key.\n    versions:\n      - v: 1\n        columns:\n          - name: status\n            description: New.\n"
+  expect(columnDescriptions(yaml).get('orders.status')).toBe('New.')
+  expect(columnDescriptions(yaml).get('orders.id')).toBe('Key.')
+})
+
 test('a schema file the call creates offers every description it writes', async ($, on) => {
   const { clock, calls } = await start($, on, { newFile: true })
   const result: any = await $.tool.call({ tool: 'Write', file_path: SCHEMA, content: AFTER })
@@ -1714,6 +1746,53 @@ test('/propagate takes the latest version of a versioned model, not the first on
   expect(out.text).toContain('orders.status: "New."')
 })
 
+const VERSIONED_FILE = (latest: string, v1: string, v2: string, column = 'status') =>
+  `models:\n  - name: orders\n    latest_version: ${latest}\n    versions:\n      - v: 1\n        columns:\n          - name: ${column}\n${v1}      - columns:\n          - name: ${column}\n${v2}        v: 2\n`
+const VERSIONED = (latest: number, files: Record<string, string>) => ({
+  manifest: {
+    'model.shop.orders.v1': node('orders', { status: 'Manifest.' }, { unique_id: 'model.shop.orders.v1', version: 1, latest_version: latest, patch_path: 'shop://models/orders.yml' }),
+    'model.shop.orders.v2': node('orders', { status: 'Manifest.' }, { unique_id: 'model.shop.orders.v2', version: 2, latest_version: latest, patch_path: 'shop://models/orders.yml' }),
+  },
+  files,
+})
+const described = (text: string) => `            description: ${text}\n`
+
+test('/propagate reads the description of the version the manifest names latest, not the highest numbered one', async ($, on) => {
+  const { manifest, files } = VERSIONED(1, { [`${ROOT}/models/orders.yml`]: VERSIONED_FILE('1', described('Current.'), described('Prerelease.')) })
+  await start($, on, { reach: NO_REACH, manifest, files })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('orders.status: "Current."')
+  expect(out.text).not.toContain('Prerelease.')
+})
+
+for (const [label, newest] of [['an empty description', '            description: ""\n'], ['no description', '']] as const) {
+  test(`/propagate does not offer the older version's text for a newest version with ${label}`, async ($, on) => {
+    const { manifest, files } = VERSIONED(2, { [`${ROOT}/models/orders.yml`]: VERSIONED_FILE('2', described('Old.'), newest) })
+    await start($, on, { reach: NO_REACH, manifest, files })
+    const out: any = await propagate($, 'orders.status')
+    expect(out.text).toContain('orders.status has no description to copy')
+    expect(out.text).not.toContain('Old.')
+  })
+}
+
+test('/propagate reads a version-reordered schema file for the version it traces', async ($, on) => {
+  const reordered = "models:\n  - name: orders\n    versions:\n      - columns:\n          - name: status\n            description: Old.\n        v: 1\n      - v: 2\n        columns:\n          - name: status\n            description: New.\n"
+  const { manifest, files } = VERSIONED(2, { [`${ROOT}/models/orders.yml`]: reordered })
+  await start($, on, { reach: NO_REACH, manifest, files })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('orders.status: "New."')
+})
+
+test('a downstream column that names one version is classified by that version description', async ($, on) => {
+  const { manifest: versions, files } = VERSIONED(2, { [`${ROOT}/models/orders.yml`]: VERSIONED_FILE('2', described('The key of a customer.'), described('Newer.'), 'customer_id') })
+  const manifest = { ...NODES('', ''), ...versions }
+  const reach = { column_reach: { models: [], untraced: [{ name: 'orders', unique_id: 'model.shop.orders.v1' }], exposures: [] } }
+  await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest, files })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(out.text).toContain('orders.customer_id already uses the same description')
+  expect(out.text).not.toContain('different description')
+})
+
 test('untraced models of one name in two packages are both offered', async ($, on) => {
   const manifest = {
     ...NODES('The key of a customer.', 'The key of a customer.'),
@@ -2144,9 +2223,11 @@ for (const [label, entry] of [['an empty description', "      - name: customer_i
     const reach = { column_reach: { models: [], untraced: [{ name: 'down', unique_id: 'model.shop.down' }], exposures: [] } }
     await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest, files, listing })
     const out: any = await propagate($, 'stg_orders.customer_id')
+    expect(out.text).toContain('- down.customer_id: no description')
     expect(out.text).not.toContain('Old manifest text.')
     expect(out.text).not.toContain('different description')
     const own: any = await propagate($, 'down.customer_id')
+    expect(own.text).toContain('down.customer_id has no description')
     expect(own.text).not.toContain('Old manifest text.')
   })
 }
@@ -2159,6 +2240,8 @@ test('an upstream column the current schema file lists without a description doe
   manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], patch_path: 'shop://models/staging/old.yml', columns: { status: { name: 'status', description: 'Old manifest text.' } } }
   await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE(), manifest, compiledSql: 'select status from "db"."main"."stg_orders"', files, listing })
   const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('orders.status has no description to copy')
+  expect(out.text).not.toContain('Open the pane to copy it here')
   expect(out.text).not.toContain('Old manifest text.')
 })
 

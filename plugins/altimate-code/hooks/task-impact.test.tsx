@@ -1397,7 +1397,7 @@ test('desktop: a plan going up for approval reads "Before you approve" with one 
   await clock.settle()
   const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(await band.find({ type: 'Text', text: 'Before you approve: this plan touches 2 dbt models' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no dashboards' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no dashboards declared' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: /model level|nothing has changed/ })).toBeUndefined()
   expect(await band.find({ key: 'lineage-report-open' })).toBeUndefined()
   await band.unmount()

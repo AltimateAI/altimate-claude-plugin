@@ -1646,9 +1646,11 @@ async function ensureRedactions($: EngineInterface, root: string, from?: Profile
         const run = await $.process.run([await pythonFor($, root), '-c', PROFILE_REDACT, `${root}/dbt_project.yml`, path, ...(from?.profile ? [from.profile] : [])], { cwd: root, timeoutMs: 30_000, stdin: JSON.stringify({ env }) })
         if (run.exitCode !== 0) return false
         const answer = JSON.parse(run.stdout) as { redact?: unknown; ready?: unknown }
-        if (!Array.isArray(answer.redact) || answer.ready !== true) return false
+        if (!Array.isArray(answer.redact)) return false
+        // What the script did find is kept even when it could not finish (no PyYAML: the env_var values still come out): every
+        // consumer that cleans text uses it. Only a caller that needs the whole profile reads the false.
         setRedactions(key, answer.redact.filter((one): one is string => typeof one === 'string'))
-        return true
+        return answer.ready === true
       })().catch(() => false)
       const entry = { mtimeMs: stat?.mtimeMs ?? 0, at: now, done }
       redactionLoaded.set(key, entry)

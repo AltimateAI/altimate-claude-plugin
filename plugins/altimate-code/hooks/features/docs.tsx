@@ -169,19 +169,24 @@ export function columnDescriptions(yaml: string): Map<string, string> {
 }
 
 /** The same descriptions with the model and the column kept apart, as a name may itself hold a dot. */
-function describedColumns(yaml: string): { model: string; column: string; description: string }[] {
-  return scanColumns(yaml).described
+function describedColumns(yaml: string, pick?: VersionPick): { model: string; column: string; description: string }[] {
+  return scanColumns(yaml, pick).described
 }
+
+/** The version of a model a caller resolved (from its manifest node): the description read is that version's, not the file's newest. */
+type VersionPick = { model: string; version?: string | number | null }
+const pickOf = (node: { name?: string; version?: string | number | null } | undefined): VersionPick | undefined => (node?.name ? { model: node.name, version: node.version } : undefined)
 
 /** Every column a schema file lists under a model, described or not, by the same reading of the layout as describedColumns. */
 export function listedColumns(yaml: string): { model: string; column: string }[] {
   return scanColumns(yaml).listed
 }
 
-function scanColumns(yaml: string): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[] } {
-  const out: { model: string; column: string; description: string; v: number | null }[] = []
-  const listed: { model: string; column: string }[] = []
-  let listedFrom = 0
+function scanColumns(yaml: string, pick?: VersionPick): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[] } {
+  // Every column a model lists, with the version whose list it is in (null for the model's own list) and its description ('' for none).
+  const out: { model: string; column: string; description: string; v: string | null }[] = []
+  const models: { model: string; latest: string | null; versions: Set<string> }[] = []
+  let modelRec: (typeof models)[number] | null = null
   const lines = yaml.replace(/\r\n?/g, '\n').split('\n')
   let inModels = false
   let modelDash = -1
@@ -191,13 +196,14 @@ function scanColumns(yaml: string): { described: { model: string; column: string
   let modelFrom = 0
   let inColumns = false
   let inVersions = false
-  // The version a column list belongs to, and where its descriptions start in `out`.
-  let pendingV: number | null = null
-  let columnsV: number | null = null
+  // The version item in hand, and where its columns start in `out`.
+  let versionDash = -1
+  let versionKey = -1
+  let versionV: string | null = null
   let versionFrom = 0
   let columnDash = -1
   let columnOpen = false
-  let column: string | null = null
+  let column: (typeof out)[number] | null = null
   let columnKey = -1
   let described: string | null = null
   const nameOf = inlineValue
@@ -231,10 +237,22 @@ function scanColumns(yaml: string): { described: { model: string; column: string
       modelOpen = true
       model = null
       modelFrom = out.length
-      listedFrom = listed.length
+      modelRec = { model: '', latest: null, versions: new Set() }
+      models.push(modelRec)
       inColumns = false
       inVersions = false
-      pendingV = columnsV = null
+      versionDash = -1
+      versionV = null
+      columnOpen = false
+      column = null
+      described = null
+    } else if (dash && modelOpen && inVersions && indent > modelDash && (versionDash < 0 || indent === versionDash)) {
+      // Each item of `versions` is its own version: nothing of the one before carries into it.
+      versionDash = indent
+      versionKey = at
+      versionV = null
+      versionFrom = out.length
+      inColumns = false
       columnOpen = false
       column = null
       described = null
@@ -252,7 +270,9 @@ function scanColumns(yaml: string): { described: { model: string; column: string
         // The name can come after the columns: what was read for this model so far takes it.
         model = nameOf(key[2]!)
         for (let j = modelFrom; j < out.length; j++) out[j]!.model = model
-        for (let j = listedFrom; j < listed.length; j++) listed[j]!.model = model
+        if (modelRec) modelRec.model = model
+      } else if (key[1] === 'latest_version') {
+        if (modelRec) modelRec.latest = inlineValue(key[2]!)
       } else {
         // A key of the model itself: `columns:` opens the column list; any other ends the column in hand.
         columnOpen = false
@@ -260,46 +280,50 @@ function scanColumns(yaml: string): { described: { model: string; column: string
         described = null
         inColumns = key[1] === 'columns'
         inVersions = key[1] === 'versions'
+        versionV = null
+        versionDash = -1
         if (inColumns) columnDash = -1
       }
-    } else if (inVersions && at > modelKey && key[1] === 'columns') {
+    } else if (inVersions && at === versionKey && key[1] === 'columns') {
       // A versioned model lists its columns under each version, still on the same model.
       columnOpen = false
       column = null
       described = null
       inColumns = true
       columnDash = -1
-      columnsV = pendingV
-      pendingV = null
-      versionFrom = out.length
-    } else if (inVersions && at > modelKey && key[1] === 'v' && !(inColumns && at === columnKey)) {
-      const n = Number(inlineValue(key[2]!))
-      if (Number.isFinite(n)) {
-        // `v` may come after the item's columns: what was read since they opened takes it.
-        if (columnsV === null && inColumns) for (let j = versionFrom; j < out.length; j++) out[j]!.v = n
-        else pendingV = n
+    } else if (inVersions && at === versionKey && key[1] === 'v') {
+      const n = inlineValue(key[2]!)
+      if (n) {
+        // `v` may come after the item's columns: what was read in this item so far takes it.
+        versionV = n
+        modelRec?.versions.add(n)
+        for (let j = versionFrom; j < out.length; j++) out[j]!.v = n
       }
     } else if (inColumns && columnOpen && at === columnKey) {
       if (key[1] === 'name') {
-        column = nameOf(key[2]!)
-        listed.push({ model: model ?? '', column })
-        if (described) out.push({ model: model ?? '', column, description: described, v: columnsV })
+        column = { model: model ?? '', column: nameOf(key[2]!), description: described ?? '', v: versionV }
+        out.push(column)
         described = null
       } else if (key[1] === 'description') {
         const { value, last } = valueAt(lines, i, at, key[2]!)
-        if (value) {
-          if (column !== null) out.push({ model: model ?? '', column, description: value, v: columnsV })
-          else described = value
-        }
+        if (column !== null) column.description = value
+        else described = value || null
         i = last
       }
     }
   }
-  // A versioned model is described by its newest version: an older version's text is not what the model says now.
-  const newest = new Map<string, number>()
-  for (const one of out) if (one.v !== null) newest.set(one.model, Math.max(newest.get(one.model) ?? -Infinity, one.v))
-  const current = out.filter(one => one.model !== '' && (one.v === null || one.v === newest.get(one.model))).map(({ v: _v, ...rest }) => rest)
-  return { described: current, listed: listed.filter(one => one.model !== '') }
+  // A versioned model is described by one version: the one the caller resolved, else the model's declared latest, else its highest.
+  // That version's own list of a column replaces the model's (its description may be none); a column it does not list keeps the model's.
+  const chosen = new Map<string, string | null>()
+  for (const rec of models) {
+    const seen = new Set([...rec.versions, ...out.filter(one => one.model === rec.model && one.v !== null).map(one => one.v!)])
+    const wanted = pick && sameName(pick.model, rec.model) && pick.version != null ? String(pick.version) : null
+    const number = (v: string) => Number.parseFloat(v) || 0
+    chosen.set(rec.model, wanted ?? (rec.latest !== null && seen.has(rec.latest) ? rec.latest : ([...seen].sort((x, y) => number(y) - number(x))[0] ?? null)))
+  }
+  const own = new Set(out.filter(one => one.v !== null && one.v === chosen.get(one.model)).map(one => `${one.model}\0${one.column}`))
+  const current = out.filter(one => one.model !== '' && (one.v === null ? !own.has(`${one.model}\0${one.column}`) : one.v === chosen.get(one.model)) && one.description)
+  return { described: current.map(({ v: _v, ...rest }) => rest), listed: out.filter(one => one.model !== '').map(one => ({ model: one.model, column: one.column })) }
 }
 
 /** The descriptions `after` writes that `before` did not (new or changed), `before` being null for a file that did not exist. */
@@ -398,11 +422,11 @@ async function loadManifest($: EngineInterface, path: string): Promise<LoadedMan
 }
 
 /** What one walk of the model folders has found, kept across the lookups of one operation: the yml files listed, and each file read once. */
-type SchemaScan = { paths: string[] | null; read: Map<string, { text: string; columns: ReturnType<typeof describedColumns> } | null> }
+type SchemaScan = { paths: string[] | null; read: Map<string, { text: string } | null> }
 const newScan = (): SchemaScan => ({ paths: null, read: new Map() })
 
 /** The schema file in the model folders that describes the column, for a model whose manifest has no patch_path or an out-of-date one. */
-async function schemaFileWith($: EngineInterface, project: Project, model: string, column: string, scan: SchemaScan = newScan()): Promise<{ path: string; text: string } | null> {
+async function schemaFileWith($: EngineInterface, project: Project, model: string, column: string, scan: SchemaScan = newScan(), version?: string | number | null): Promise<{ path: string; text: string } | null> {
   if (!scan.paths) {
     scan.paths = []
     const queue = project.models.map(folder => `${project.root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
@@ -425,11 +449,11 @@ async function schemaFileWith($: EngineInterface, project: Project, model: strin
   for (const path of scan.paths) {
     if (!scan.read.has(path)) {
       const text = await $.fs.read(path).catch(() => null)
-      scan.read.set(path, text ? { text: String(text), columns: describedColumns(String(text)) } : null)
+      scan.read.set(path, text ? { text: String(text) } : null)
     }
     const file = scan.read.get(path)
     if (!file) continue
-    if (file.columns.some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: file.text }
+    if (describedColumns(file.text, { model, version }).some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: file.text }
     if (!listed && listsColumn(file.text, model, column)) listed = { path, text: file.text }
   }
   return listed
@@ -553,28 +577,28 @@ type Sorted = { todo: DocsCandidate[]; same: DocsCandidate[]; different: { one: 
 async function sortByDescription($: EngineInterface, project: { root: string; models: string[]; docs?: string[]; package?: string }, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[]): Promise<Sorted> {
   const out: Sorted = { todo: [], same: [], different: [] }
   // The schema file as it is now beats the manifest, which is as old as the last dbt compile.
-  const files = new Map<string, ReturnType<typeof describedColumns> | null>()
+  const files = new Map<string, string | null>()
   const scan = newScan()
   const fromFile = async (node: RawNode | undefined, model: string, column: string): Promise<string | null> => {
     const path = patchFileOf(project, node)
-    const find = (list: ReturnType<typeof describedColumns>) => list.find(one => sameName(one.model, model) && sameName(one.column, column))
+    const find = (text: string) => describedColumns(text, { model, version: node?.version }).find(one => sameName(one.model, model) && sameName(one.column, column))
     let readFine = false
     if (path) {
       if (!files.has(path)) {
         const text = await $.fs.read(path).catch(() => null)
-        files.set(path, text == null ? null : describedColumns(String(text)))
+        files.set(path, text == null ? null : String(text))
       }
       const list = files.get(path) ?? null
       readFine = list != null
-      const own = list ? find(list) : undefined
+      const own = list != null ? find(list) : undefined
       if (own) return own.description
     }
     // The recorded schema file is missing, unreadable or no longer describes this column (a file written, renamed or
     // moved since the last compile): found in the model folders. A model of another package is not looked for there:
     // a model of the same name in this project is another model.
     if (inProject(project, node)) {
-      const found = await schemaFileWith($, project, model, column, scan)
-      const own = found ? find(describedColumns(found.text)) : undefined
+      const found = await schemaFileWith($, project, model, column, scan, node?.version)
+      const own = found ? find(found.text) : undefined
       if (found) return own?.description ?? ''
     }
     // The schema file read fine: a column it does not describe has no description, whatever the older manifest says.
@@ -1356,15 +1380,15 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
     const patch = patchFileOf(project, parent)
     const text = patch ? await $.fs.read(patch).catch(() => null) : null
     let yaml = text != null ? String(text) : null
-    let written = yaml != null ? describedColumns(yaml).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
+    let written = yaml != null ? describedColumns(yaml, pickOf(parent)).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
     let file = patch
     if (!written && inProject(project, parent)) {
       // A description added to a schema file after the last compile: the manifest does not know the file yet.
-      const found = await schemaFileWith($, project, parent.name!, wanted)
+      const found = await schemaFileWith($, project, parent.name!, wanted, undefined, parent.version)
       if (found) {
         file = found.path
         yaml = found.text
-        written = describedColumns(found.text).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted))
+        written = describedColumns(found.text, pickOf(parent)).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted))
       }
     }
     const known = columnOf(parent, wanted)
@@ -1480,19 +1504,19 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const ownName = node.name!
   let patch = patchFileOf(project, node)
   let yamlText = patch ? await $.fs.read(patch).catch(() => null) : null
-  let written = yamlText ? describedColumns(yamlText).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
+  let written = yamlText ? describedColumns(yamlText, pickOf(node)).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
   if (!written) {
     // A description added to a schema file after the last compile: the manifest does not know the file yet.
-    const found = await schemaFileWith($, project, ownName, column)
+    const found = await schemaFileWith($, project, ownName, column, undefined, node.version)
     if (found) {
       patch = found.path
       yamlText = found.text
-      written = describedColumns(found.text).find(one => sameName(one.model, ownName) && sameName(one.column, column))
+      written = describedColumns(found.text, pickOf(node)).find(one => sameName(one.model, ownName) && sameName(one.column, column))
     }
   }
   const known = columnOf(node, column)
   const code = node.raw_code ?? node.raw_sql ?? ''
-  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\.)?\*\s*(?:,|\bfrom\b|$)/im.test(code)) {
+  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\s*\.\s*)?\*\s*(?:,|\bfrom\b|$)/im.test(code)) {
     const names = [...Object.values(node.columns ?? {}).map(one => one.name ?? ''), ...(yamlText ? describedColumns(yamlText).filter(one => sameName(one.model, ownName)).map(one => one.column) : [])].filter(Boolean)
     const near = closest(column, names)
     return `No column ${ownName}.${column}${near ? `; did you mean ${ownName}.${near}?` : ''}`
@@ -1539,7 +1563,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   if (yamlText != null && patch) {
     const now = await $.fs.read(patch).catch(() => null)
     // A file that is gone or cannot be read is a changed source too: what was traced is no longer there to copy.
-    if (now == null || describedColumns(String(now)).find(one => sameName(one.model, ownName) && sameName(one.column, column2))?.description !== raw) {
+    if (now == null || describedColumns(String(now), pickOf(node)).find(one => sameName(one.model, ownName) && sameName(one.column, column2))?.description !== raw) {
       const changed = `${label} was changed while it was traced: run /propagate again.`
       if (current()) note = changed
       await dropGroup(ownName, column2, project.manifest)

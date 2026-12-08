@@ -943,6 +943,49 @@ test('a selector for the project root is not this model alone', () => {
   expect(selectsModel('path:./', 'order_totals', at, true)).toBe(false)
 })
 
+test('a selector for the project root still contains the model when it is not the only one asked for', () => {
+  const at = { file: 'models/marts/order_totals.sql', fqn: ['shop', 'marts', 'order_totals'], owner: null }
+  expect(selectsModel('path:.', 'order_totals', at)).toBe(true)
+  expect(selectsModel('path:./', 'order_totals', at)).toBe(true)
+})
+
+test('a compile of the project root that names the model completes the conversion', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s path:.' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+})
+
+test('a comment holding a quote does not hide the rewrite on the next line from the compile check', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: "dbt compile -s order_totals # don't change this step\nprintf 'select broken_column as id' > models/marts/order_totals.sql" })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(false)
+})
+
+test('a separator inside a comment is not a command: the write after it never ran', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+  await $.tool.call({ tool: 'Bash', command: 'echo ok # old command; cp /tmp/draft.sql models/marts/order_totals.sql' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+})
+
+test('a redirect sign inside quotes is text printed, not a write to the model', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  await $.tool.call({ tool: 'Bash', command: 'echo ">" models/marts/order_totals.sql' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+})
+
 test('shellWrite: what counts as writing models/**/<name>.sql from the shell, and what does not', () => {
   const w = (command: string) => shellWrite(command, 'order_totals')
   const same = (command: string, want: string | null) => {
@@ -964,6 +1007,16 @@ test('shellWrite: what counts as writing models/**/<name>.sql from the shell, an
   same("sed -i 's/ #x/y/' models/marts/order_totals.sql", 'models/marts/order_totals.sql')
   same('echo "a\\"" # > models/marts/order_totals.sql', null)
   same('cat > models/marts/order_totals.sql # done "quoted"', 'models/marts/order_totals.sql')
+  // A comment's quotes and separators are text: the next line is a command, and a write inside the comment never ran.
+  same("echo ok # don't\ncat > models/marts/order_totals.sql", 'models/marts/order_totals.sql')
+  same('echo ok # old; cp /tmp/draft.sql models/marts/order_totals.sql', null)
+  same('echo ok # a && cat > models/marts/order_totals.sql', null)
+  same('echo ok # a | tee models/marts/order_totals.sql', null)
+  // A redirect sign inside quotes is an argument, not a redirection.
+  same('echo ">" models/marts/order_totals.sql', null)
+  same("echo '>>' models/marts/order_totals.sql", null)
+  same('echo ">models/marts/order_totals.sql"', null)
+  same('echo "a" > "models/marts/order_totals.sql"', 'models/marts/order_totals.sql')
   same("python3 -c \"open('models/marts/order_totals.sql', 'w').write('select 1')\"", 'models/marts/order_totals.sql')
   same("python3 -c \"from pathlib import Path; Path('models/marts/order_totals.sql').write_text('select 1')\"", 'models/marts/order_totals.sql')
   same("sed -i 's/foo/bar/g; s/baz/qux/g' models/marts/order_totals.sql", 'models/marts/order_totals.sql')

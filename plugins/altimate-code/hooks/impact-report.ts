@@ -335,7 +335,7 @@ export function outputColumnCount(sql: string): number | null {
   const plain = sql.replace(UNREAD, '')
   if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(plain)) return null
   // A star is a run of columns the names do not count.
-  if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\*/i.test(plain)) return null
+  if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\s*\*/i.test(plain)) return null
   return selectListLength(sql)
 }
 
