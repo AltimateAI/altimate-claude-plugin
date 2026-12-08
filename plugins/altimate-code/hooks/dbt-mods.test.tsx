@@ -1001,7 +1001,7 @@ test('a package repo whose target is linked to the one of the project that insta
     '✓ Connection duckdb connection test passed',
   ])
   // The savings check also asks `altimate --version` at session start; the dbt run is the one launched by the runner's dbt.
-  const dbtVersion = runs.findIndex(argv => argv[1] === '--version' && argv[0].endsWith('/dbt'))
+  const dbtVersion = runs.findIndex(argv => argv[1] === '--version' && argv[0]?.endsWith('/dbt'))
   expect(cwds[dbtVersion]).toBe(`${ROOT}/integration_tests`)
   expect(runs[dbtVersion]?.[0]).toBe(`${ROOT}/integration_tests/.venv/bin/dbt`)
   expect(cwds[runs.findIndex(argv => argv[1] === 'debug')]).toBe(`${ROOT}/integration_tests`)

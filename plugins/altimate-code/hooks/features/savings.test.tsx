@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { SavingsWarehouseRef } from '../../types'
 
 import { SNOWFLAKE_CAPTURE } from './savings-snowflake-capture.test-data'
 import { skippedChecks } from '../savings-checks'
