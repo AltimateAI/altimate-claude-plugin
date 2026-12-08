@@ -1445,6 +1445,41 @@ test('desktop: two simultaneous presses of Run dbt compile run the command once'
   await band.unmount()
 })
 
+async function compileInFlight($: any, on: any) {
+  let release = () => {}
+  let held = false
+  const gate = new Promise<void>(resolve => (release = resolve))
+  const dbtHold = () => (held ? gate : undefined)
+  const env = await start($, on, { openers: { dbt: 0 }, dbtHold, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
+  await env.turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  held = true
+  const pressed = band.press({ key: 'lineage-summary-compile' })
+  await env.clock.settle()
+  return { ...env, band, finish: async () => (release(), await pressed, await env.clock.settle()) }
+}
+
+test('desktop: a compile that finishes after the next prompt does not bring the previous summary back, and still saves the fresh manifests', async ($, on) => {
+  const { writes, band, finish } = await compileInFlight($, on)
+  await $.turn.start({ text: 'next', turnId: 't2' })
+  await finish()
+  expect(await band.find({ type: 'Text', text: /1 model changed/ })).toBeUndefined()
+  expect(JSON.parse(writes.get(TASK_FILE)!).manifests[ROOT]).toBeNull()
+  await band.unmount()
+})
+
+test('desktop: a compile that finishes after Dismiss does not draw or save the dismissed summary', async ($, on) => {
+  const { writes, band, finish, clock } = await compileInFlight($, on)
+  await band.press({ key: 'lineage-summary-dismiss' })
+  await clock.settle()
+  await finish()
+  expect(JSON.parse(writes.get(TASK_FILE)!).view).toBeUndefined()
+  expect(JSON.parse(writes.get(TASK_FILE)!).manifests[ROOT]).toBeNull()
+  await band.unmount()
+})
+
 test('the summary is said once: the band when it was drawn, the transcript line only when no band was drawn for it', async ($, on) => {
   const { turn, logs, clock } = await start($, on)
   await turn('t1', async () => {

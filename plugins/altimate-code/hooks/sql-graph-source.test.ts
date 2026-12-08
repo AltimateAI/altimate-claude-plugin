@@ -299,3 +299,20 @@ test('a table a.b is not the table named "a.b": names are matched part by part',
   expect(nodes.filter(node => node.nodeId === 'model.shop.dotted')).toHaveLength(1)
   expect(nodes.filter(node => node.id.startsWith('rel:'))).toHaveLength(2)
 })
+
+test('a name written quoted in another case is not the manifest table; unquoted, or quoted exactly, it is', async () => {
+  const bound = async (read: string) => {
+    const { $ } = project({
+      '/p/dbt_project.yml': YML,
+      '/p/target/manifest.json': manifest({ 'model.shop.orders': model('orders'), 'model.shop.child': model('child', { depends_on: { nodes: [] } }) }),
+      '/p/target/compiled/shop/models/child.sql': { content: `select * from ${read}`, mtimeMs: 2000 },
+      '/p/models/child.sql': { content: 'select 1', mtimeMs: 1000 },
+      '/p/models/orders.sql': { content: 'select 1', mtimeMs: 1000 },
+    })
+    const result = await localGraph($, 'child', '/p/models/child.sql')
+    return ('graph' in result ? result.graph.nodes : []).some(node => node.nodeId === 'model.shop.orders')
+  }
+  expect(await bound('"db"."main"."ORDERS"')).toBe(false)
+  expect(await bound('db.main.ORDERS')).toBe(true)
+  expect(await bound('"db"."main"."orders"')).toBe(true)
+})

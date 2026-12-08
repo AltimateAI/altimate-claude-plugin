@@ -20,7 +20,8 @@ export type ManifestNode = {
 /** The project the model is in, as the builder asks about it. */
 export interface Catalog {
   /** The manifest node a table name written in the SQL points at, or null when none does (or more than one does). */
-  find(parts: string[]): ManifestNode | null
+  /** `quoted[i]`: the part was written quoted, so it keeps its case and must match the manifest's part exactly. */
+  find(parts: string[], quoted?: boolean[]): ManifestNode | null
   /** A node's compiled SQL, or null when it is missing or older than the model's file. */
   compiled(node: ManifestNode): Promise<string | null>
 }
@@ -61,6 +62,8 @@ const unquote = (part: string) => {
 const isQuoted = (part: string) => /^["`[]/.test(part)
 // A path in one pair of backticks (BigQuery's `project.dataset.table`) is the parts it holds.
 const partsOf = (target: string) => [...target.matchAll(PART_ONLY)].flatMap(one => (one[1]![0] === '`' ? unquote(one[1]!).split('.') : [unquote(one[1]!)]))
+// Which of those parts were written quoted, one flag per part `partsOf` gives.
+const quotedOf = (target: string) => [...target.matchAll(PART_ONLY)].flatMap(one => (one[1]![0] === '`' ? unquote(one[1]!).split('.').map(() => true) : [isQuoted(one[1]!)]))
 const anyQuoted = (target: string) => [...target.matchAll(PART_ONLY)].some(one => isQuoted(one[1]!))
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 
@@ -143,7 +146,7 @@ export function parseStatement(sql: string, brackets = false): Parsed | null {
   return final ? { ctes, final, ...(recursive ? { recursive } : {}) } : null
 }
 
-export type Read = { parts: string[]; quoted?: boolean; alias: string | null; join: string | null; depth: number; at: number }
+export type Read = { parts: string[]; quoted?: boolean; quotedParts?: boolean[]; alias: string | null; join: string | null; depth: number; at: number }
 type Item = { star: string | null; modified: boolean; name: string; expression: string | null }
 export type Analysis = { reads: Read[]; group: string | null; items: Item[] | null; derived: boolean; sets: boolean; uncertain: boolean }
 
@@ -204,7 +207,7 @@ export function analyse(source: string, brackets = false): Analysis {
         continue
       }
       const part = (group: number) => names.slice(i + next.indices![group]![0], i + next.indices![group]![1])
-      reads.push({ parts: partsOf(part(1)), ...(anyQuoted(part(1)) ? { quoted: true } : {}), alias: next[2] ? unquote(part(2)) : null, join: null, depth: level, at: i })
+      reads.push({ parts: partsOf(part(1)), ...(anyQuoted(part(1)) ? { quoted: true, quotedParts: quotedOf(part(1)) } : {}), alias: next[2] ? unquote(part(2)) : null, join: null, depth: level, at: i })
       i += next[0].length - 1
     }
   }
@@ -214,7 +217,7 @@ export function analyse(source: string, brackets = false): Analysis {
     if (m[3] && (EXPRESSION_FROM.has(enclosingFunction(bare, index)) || before === 'distinct')) continue
     const mods = flat(m[1] ?? '').toUpperCase()
     const text = (group: number) => names.slice(m.indices![group]![0], m.indices![group]![1])
-    reads.push({ parts: partsOf(text(4)), ...(anyQuoted(text(4)) ? { quoted: true } : {}), alias: m[5] ? unquote(text(5)) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]!, at: index })
+    reads.push({ parts: partsOf(text(4)), ...(anyQuoted(text(4)) ? { quoted: true, quotedParts: quotedOf(text(4)) } : {}), alias: m[5] ? unquote(text(5)) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]!, at: index })
     if (m[3]) commas(index + m[0].length, depth[index]!)
   }
   for (const m of bare.matchAll(FROM_FUNCTION)) {
@@ -343,7 +346,7 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
         if (read.join && /\b(?:semi|anti)\b/i.test(read.join)) continue
         const bound = bindCte(read, statement.ctes, name => known.cte.has(name), depth)
         const own = bound ? known.cte.get(bound.name.toLowerCase()) : undefined
-        const node = own === undefined ? catalog.find(read.parts) : null
+        const node = own === undefined ? catalog.find(read.parts, read.quotedParts) : null
         const columns = own !== undefined ? own : await tableColumns(node, depth)
         const label = relationLabel(node, read.parts)
         const entry = { key: (read.alias ?? read.parts[read.parts.length - 1]!).toLowerCase(), label, columns }
@@ -400,7 +403,7 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
         source = `cte:${bound.name}`
         label = bound.name
       } else {
-        const found = catalog.find(read.parts)
+        const found = catalog.find(read.parts, read.quotedParts)
         source = found?.unique_id ? `rel:${found.unique_id}` : relationId(read.parts)
         label = relationLabel(found, read.parts)
         const columns = await tableColumns(found, 0)

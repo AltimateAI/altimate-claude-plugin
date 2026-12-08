@@ -328,12 +328,13 @@ const PARTLY_READ = new Set(['unresolved', 'read_in_part', 'read_columns_unknown
 const ADDED_NOTE = 'new column · its reach was not checked'
 
 // What no keyword or star is read from: comments, strings and quoted names.
-const unread = (brackets: boolean) => new RegExp(String.raw`--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'|"[^"]*"|\`[^\`]*\`${brackets ? `|${BRACKET_NAME}` : ''}`, 'g')
+const unread = (brackets: boolean) => new RegExp(String.raw`--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|'[^']*'|"[^"]*"|\`[^\`]*\`${brackets ? `|${BRACKET_NAME}` : ''}`, 'g')
 const UNREAD = { names: unread(true), plain: unread(false) }
 
 /** The output columns of a model's SQL, when they can be counted from its one select; null with a CTE or subquery, whose inner selects would be counted too. */
 export function outputColumnCount(sql: string, brackets = false): number | null {
-  const plain = sql.replace(brackets ? UNREAD.names : UNREAD.plain, '')
+  // A space, not nothing: `select/**/distinct` must not join into one word.
+  const plain = sql.replace(brackets ? UNREAD.names : UNREAD.plain, ' ')
   if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(plain)) return null
   // A star is a run of columns the names do not count.
   if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\s*\*/i.test(plain)) return null

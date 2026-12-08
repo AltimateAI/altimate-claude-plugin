@@ -275,6 +275,23 @@ test('a failed CTE is shown as failed; the CTE after it keeps its total but clai
   await ui.unmount()
 })
 
+test('a credits refusal still being worded when the session restarts is not shown on the replacement run', async ($, on) => {
+  let release!: () => void
+  const wording = new Promise<void>(resolve => (release = resolve))
+  const { clock, run } = await start($, on, { fail: 'orders', failText: 'status 402 subscription limit' })
+  on('env.get', async () => (await wording, { value: undefined }))
+  await run('customers')
+  await clock.settle()
+  await $.session.end({ reason: 'clear' } as any)
+  await clock.settle()
+  release()
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /no credits left/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /session ended before this finished/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('a refusal ends the run at the first CTE instead of repeating it for every one', async ($, on) => {
   const { clock, calls, run } = await start($, on, { refuse: true })
   await run('customers')

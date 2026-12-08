@@ -100,6 +100,8 @@ type Finished = {
 let task: Task | null = null
 let finished: Finished | null = null
 let finishSeq = 0
+/** Bumped when the drawn summary is replaced, cleared or dismissed: a compile that started before it must not publish. */
+let bandGeneration = 0
 /** How long the plan's impact stays over the approval dialog. */
 const PLAN_TOAST_MS = 30_000
 let planSeq = 0
@@ -457,6 +459,7 @@ async function compileTaskProjects($: EngineInterface) {
     $.ui.toast('No dbt project to compile for this task.', { timeoutMs: 6000 })
     return
   }
+  const generation = bandGeneration
   let compiled = false
   for (const root of roots) {
     if (await runDbtSubcommand($, root, 'compile')) {
@@ -470,11 +473,14 @@ async function compileTaskProjects($: EngineInterface) {
   const traces = await (done.downs = traceDown($, done))
   if (finished !== done) return
   const view = summaryOf(done.changes, traces, null)
-  await update($, summaryAtom, () => view)
+  const shown = () => bandGeneration === generation
+  if (shown()) await update($, summaryAtom, () => view)
   const found = await readSaved($)
   const mark = await conversationMark($)
   const current = () => finished === done
-  if (current() && found && found.saved.finishedAt === done.finishedAt) await saveTask($, found.root, { ...found.saved, manifests: done.manifests, view, ...mark }, current)
+  if (current() && found && found.saved.finishedAt === done.finishedAt) {
+    await saveTask($, found.root, { ...found.saved, manifests: done.manifests, ...(shown() ? { view, ...mark } : {}) }, current)
+  }
 }
 
 export type ReportAction = 'summary_shown' | 'open_pressed' | 'command_run' | 'built' | 'build_failed' | 'no_browser'
@@ -555,6 +561,7 @@ async function restoreBand($: EngineInterface) {
 
 /** Dismissed, the band stays gone when the conversation comes back. */
 async function forgetBand($: EngineInterface) {
+  bandGeneration++
   const found = await readSaved($)
   if (found?.saved.view) await saveTask($, found.root, { version: 1, finishedAt: found.saved.finishedAt, changes: found.saved.changes, manifests: found.saved.manifests })
 }
@@ -775,6 +782,7 @@ async function openColumnReport($: EngineInterface, model: string, column: strin
 
 /** Registers /lineage-report; called from the plugin's one session.start hook. */
 export async function startTaskImpact($: EngineInterface) {
+  bandGeneration++
   task = null
   finished = null
   await update($, summaryAtom, () => null)
@@ -843,6 +851,7 @@ export async function taskBand($: EngineInterface, ui: Ui, surface?: string): Pr
 
 /** A main-loop turn is one task: its start copies the manifest and notes what git already sees changed. */
 export async function taskTurnStart($: EngineInterface) {
+  bandGeneration++
   const t = newTask()
   task = t
   await update($, summaryAtom, () => null)

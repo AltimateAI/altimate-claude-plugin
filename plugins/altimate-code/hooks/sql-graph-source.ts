@@ -187,9 +187,14 @@ function inputsOnce($: EngineInterface, root: string): () => Promise<number> {
 
 function catalogOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, inputs: () => Promise<number>): Catalog {
   return {
-    find(parts) {
+    find(parts, quoted) {
       const hits = loaded.byRelation.get(key(parts)) ?? []
-      return hits.length === 1 ? hits[0]! : null
+      if (hits.length !== 1) return null
+      const hit = hits[0]!
+      if (!quoted?.some(Boolean)) return hit
+      // A quoted part is its exact spelling: matching only in another case is a different table, left to read as external.
+      const written = relationParts(hit.relation_name ?? '').slice(-parts.length)
+      return parts.every((part, at) => !quoted[at] || part === written[at]) ? hit : null
     },
     compiled: node => compiledOf($, loaded, root, own, node as RawNode, inputs),
   }

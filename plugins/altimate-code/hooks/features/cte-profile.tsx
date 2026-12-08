@@ -213,6 +213,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
     if (!listed.ok || !list) {
       // An altimate-code too old for `tool run` prints nothing at all.
       const refusal = missingTool(listed.text) ? '' : await shownFailure($, listed.text, listed.metadata)
+      if (!current()) return
       await say($, missingTool(listed.text) ? NEEDS_NEWER : refusal !== listed.text ? refusal : listed.text.trim() === '' ? NO_ANSWER : listed.text)
       return
     }
@@ -261,6 +262,7 @@ async function profile($: EngineInterface, model: string, generation: number) {
       // No usable answer (the tool's query timed out, the call hit its deadline, or altimate-code failed): the query may still be running, and every later CTE would only add to it.
       const unanswered = queryMs === undefined && !missingTool(timed.text) && (timed.metadata?.timedOut === true || typeof timed.metadata?.success !== 'boolean')
       const failure = queryMs === undefined && !missingTool(timed.text) ? await shownFailure($, timed.text, timed.metadata) : ''
+      if (!current()) return
       await setState($, prev => ({
         ...prev,
         rows: withTiers(
@@ -286,7 +288,10 @@ async function profile($: EngineInterface, model: string, generation: number) {
       }
     }
   } catch (error) {
-    if (current()) await say($, `Profiling stopped: ${await shownFailure($, String(error), null)}`).catch(() => {})
+    if (current()) {
+      const shown = await shownFailure($, String(error), null)
+      if (current()) await say($, `Profiling stopped: ${shown}`).catch(() => {})
+    }
     return
   } finally {
     // The run's own end: clear what it showed, and leave a state no press can mistake for a running one.
