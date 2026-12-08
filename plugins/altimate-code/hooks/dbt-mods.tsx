@@ -49,7 +49,7 @@ import {
   scrubDbt,
   redactValues,
   redactionValues,
-  setRedactions,
+  heldRedactions, setRedactions,
   flagOf,
   profilesDirOf,
   projectDirOf,
@@ -1649,7 +1649,10 @@ async function ensureRedactions($: EngineInterface, root: string, from?: Profile
         if (!Array.isArray(answer.redact)) return 'failed' as const
         // What the script did find is kept even when it could not finish (no PyYAML: the env_var values still come out): every
         // consumer that cleans text uses it. Only a caller that needs the whole profile reads the false.
-        setRedactions(key, answer.redact.filter((one): one is string => typeof one === 'string'))
+        const found = answer.redact.filter((one): one is string => typeof one === 'string')
+        // A profile read only in part (a YAML error mid-edit, no PyYAML) keeps every value an earlier full read found: dropping
+        // them would let dbt's next error print a password that is still in use.
+        setRedactions(key, answer.ready === true ? found : [...new Set([...heldRedactions(key), ...found])])
         return answer.ready === true ? ('ready' as const) : ('partial' as const)
       })().catch(() => 'failed' as const)
       const entry = { mtimeMs: stat?.mtimeMs ?? 0, at: now, done }

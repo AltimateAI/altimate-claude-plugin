@@ -1434,7 +1434,7 @@ test('environment values are masked after a cd into a folder whose quoted name h
   const value = 'synthetic-env-value-5678'
   clearRedactions()
   const rows = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
-  for (const line of [`cd '/repo/John'\\''s project' && VALUE=${value} dbt build`, `cd /a\\ b; VALUE=${value} dbt build`, `env VALUE=${value} dbt build`, `export VALUE=${value} && dbt build`]) {
+  for (const line of [`cd '/repo/John'\\''s project' && VALUE=${value} dbt build`, `cd /a\\ b; VALUE=${value} dbt build`, `env VALUE=${value} dbt build`, `export VALUE=${value} && dbt build`, `time VALUE=${value} dbt build`, `time -p VALUE=${value} dbt build`]) {
     expect(explainPrompt(line, rows)).not.toContain(value)
   }
 })

@@ -101,6 +101,9 @@ export function setRedactions(root: string, values: string[]): void {
 
 export const clearRedactions = (): void => redactions.clear()
 
+/** The values held for one profile load, for a partial reload that must keep what a full one found. */
+export const heldRedactions = (root: string): string[] => redactions.get(root) ?? []
+
 
 /** Every value held, for a script that must cut them out of text before it truncates it. */
 export const redactionValues = (): string[] => [...new Set([...redactions.values()].flat())]
