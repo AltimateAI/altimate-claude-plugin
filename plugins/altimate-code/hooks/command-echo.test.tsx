@@ -14,7 +14,7 @@ const GROUPS = [
 // Claude Code records a typed command with no arguments when a hook answers it without the engine's own run, so
 // `/lineage orders` reads as `/lineage` in the history. A hook that goes through `next` keeps them.
 for (const [index, commands] of GROUPS.entries()) {
-  test(`commands ${index + 1} of ${GROUPS.length} go through the engine run once, with the arguments as typed`, async ($, on) => {
+  test(`commands ${index + 1} of ${GROUPS.length} go through the engine run once, with the arguments as typed`, { options: { workspaceMods: true } }, async ($, on) => {
     const clock = mock.clock(on)
     const reached: string[] = []
     on('command.register', () => ({ value: { command: 'x' } }))

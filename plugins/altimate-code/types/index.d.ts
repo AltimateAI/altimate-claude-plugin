@@ -200,6 +200,8 @@ export type DbtFailure = {
   label?: string
   /** The model (or seed, snapshot) a failed test is attached to, when the manifest says. */
   model?: string
+  /** The file of that model, when the manifest says. */
+  modelPath?: string
 }
 
 /** The last failed dbt command Claude ran, offered for Explain and Fix. */
@@ -414,6 +416,8 @@ export type RunRecord = {
   failed: number
   /** Nodes dbt skipped. */
   skipped: number
+  /** How many nodes warned, counted before the rows were cut. */
+  warned?: number
   /** The rows kept: failures first, then the rest, at most as many as the plugin holds. */
   rows: RunRow[]
 }

@@ -357,10 +357,10 @@ test('a second /profile-ctes while one runs starts nothing', async ($, on) => {
 
 test('a pane that will not open ends the command cleanly and the next command can run', async ($, on) => {
   const { clock, calls, run } = await start($, on, { openFails: true })
-  expect((await run('customers')).text).toContain('Could not open Profile CTEs')
+  expect((await run('customers')).text).toContain('Could not open the CTEs pane')
   await clock.settle()
   expect(calls).toEqual([])
-  expect((await run('customers')).text).toContain('Could not open Profile CTEs')
+  expect((await run('customers')).text).toContain('Could not open the CTEs pane')
 })
 
 test('a run left at running by an earlier session is stopped when the next session starts', async ($, on) => {
@@ -522,6 +522,7 @@ test('desktop: a model with no CTEs says so, and before any run the pane says wh
   const idle = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await idle.find({ type: 'Text', text: 'CTE timings' })).toBeDefined()
   expect(await idle.find({ type: 'Text', text: 'Nothing timed yet' })).toBeDefined()
+  expect(await idle.find({ type: 'Text', text: /^Run \/profile-ctes <model> to time/ })).toBeDefined()
   await idle.unmount()
   await run('customers')
   await clock.settle()
@@ -936,4 +937,16 @@ test('the folders of one level of the model search are listed together, not one 
 
 test('a path typed with a model name that is not on disk is no file, so the hint is shown', async ($, on) => {
   await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/staging/customers.sql': CUSTOMERS } }, '/proj/models/customers.sql')
+})
+
+test('a failure reason of several lines is one line in both panes', async ($, on) => {
+  const { clock, run } = await start($, on, { fail: 'payments', failText: 'Catalog Error: no table\n  LINE 1: select\u0007 x' })
+  await run('customers')
+  await clock.settle()
+  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await desktop.find({ type: 'Text', text: 'payments: Catalog Error: no table   LINE 1: select  x' })).toBeDefined()
+  await desktop.unmount()
+  const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await terminal.find({ type: 'Text', text: /^[▸ …] +payments .*✗ failed +Catalog Error: no table +LINE 1: select +x/ })).toBeDefined()
+  await terminal.unmount()
 })

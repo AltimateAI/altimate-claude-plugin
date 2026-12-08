@@ -15,7 +15,7 @@ import { appOnly } from '../dbt-mods-core'
 import { projectRoot } from '../bash-edits'
 import { analyse } from '../sql-graph-local'
 import { localGraph } from '../sql-graph-source'
-import { blanked } from '../sql-graph-view'
+import { blanked, plain } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import { nextCheckOf, type CheckLanded } from '../dbt-mods'
@@ -301,7 +301,7 @@ function pathsOf(projectYaml: string, key: RegExp, fallback: string[]): string[]
 
 /**
  * The columns downstream of a traced column that can take its description: those the lineage engine
- * rates Original or Alias along the whole path. `unrated` is true when the reach carried columns but
+ * rates Original or Alias along the whole path, and those it rates Not sure, which the person decides. `unrated` is true when the reach carried columns but
  * no ratings at all, which is what an altimate-code from before the ratings sends.
  */
 export function candidatesFrom(metadata: any): { candidates: DocsCandidate[]; unrated: boolean } {
@@ -429,7 +429,7 @@ export async function resolveDescription($: EngineInterface, project: { root: st
 const clip = (text: string, size = 80) => (text.length > size ? `${text.slice(0, size - 1)}…` : text)
 /** What a description says in one line: its first plain sentence, without the table rows or markdown marks a doc block may hold. */
 export function plainText(text: string, size = 80): string {
-  const flat = collapse(text)
+  const flat = collapse(plain(text))
   const bar = flat.indexOf('|')
   // Plain text is shown as written; a doc block's markdown (a table, emphasis, code, a heading) is read down to its first sentence.
   if (bar < 0 && !/\*|`|\[[^\]]*\]\([^)]*\)|(?:^|\s)#{1,6}\s/.test(flat)) return clip(flat, size)
@@ -548,6 +548,14 @@ function closest(wanted: string, names: string[]): string | null {
 const groupPrefix = (group: { manifest: string; model: string; column: string }) => `${groupKey(group.manifest, group.model, group.column)}>`
 const candidateKey = (group: { manifest: string; model: string; column: string }, one: { model: string; id?: string; column: string }) => `${groupPrefix(group)}${one.id ?? one.model}.${one.column}`
 
+/** The chosen copies of the offers `made` replaces: a copy belongs to the offer it was made for, so a replacement starts without them. */
+const releaseChosen = (groups: DocsGroup[], made: DocsGroup[]) => {
+  const mine = new Set(made.map(g => groupKey(g.manifest, g.model, g.column)))
+  const gone: string[] = []
+  for (const g of groups) if (mine.has(groupKey(g.manifest, g.model, g.column))) for (const one of g.candidates) if (chosen.delete(candidateKey(g, one))) gone.push(candidateKey(g, one))
+  return gone
+}
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 // A copy the person picks between a column and the one it comes from is not a downstream column.
@@ -623,11 +631,7 @@ async function modelRef($: EngineInterface, project: Project, model: string, byF
     }
     const named = own.filter(([, node]) => node.name === model)
     if (named.length <= 1) return named[0]?.[0] ?? built
-    const latest = named.find(([, node]) => node.latest_version != null && String(node.version) === String(node.latest_version))
-    if (latest) return latest[0]
-    const number = (node: ManifestModel) => (typeof node.version === 'number' ? node.version : Number.parseFloat(String(node.version)))
-    const [top] = [...named].sort((x, y) => (number(y[1]) || 0) - (number(x[1]) || 0) || (x[0] < y[0] ? 1 : -1))
-    return top![0]
+    return newestOf(named.map(([id, node]) => ({ ...node, unique_id: id })))!.unique_id!
   } catch {
     return built
   }
@@ -682,7 +686,7 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
     await update($, docsAtom, prev => {
       if (!prev) return prev
       const touches = (m: string, c: string) => fresh.some(f => sameName(f.model, m) && sameName(f.column, c))
-      const groups = prev.groups.filter(g => !(g.candidates.every(one => chosen.has(candidateKey(g, one))) && (touches(g.model, g.column) || g.candidates.some(one => touches(one.model, one.column)))))
+      const groups = prev.groups.filter(g => !(g.manifest === project.manifest && g.candidates.every(one => chosen.has(candidateKey(g, one))) && (touches(g.model, g.column) || g.candidates.some(one => touches(one.model, one.column)))))
       return { ...prev, groups, skipped: prev.skipped.filter(k => groups.some(g => k.startsWith(groupPrefix(g)))) }
     })
   // Writing the description Apply asked for is the copy being made, not a new description to offer;
@@ -796,10 +800,11 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       if (!fresh()) return prev
       const replaced = new Set(groups.map(g => groupKey(g.manifest, g.model, g.column)))
       const kept = state.groups.filter(g => !replaced.has(groupKey(g.manifest, g.model, g.column)))
+      const gone = releaseChosen(state.groups, groups)
       const all = [...kept, ...groups].slice(-MAX_GROUPS)
       // A column the lineage could not confirm starts unticked: the person decides whether it is a copy.
       const unsure = groups.flatMap(g => g.candidates.filter(one => one.lens === UNSURE).map(one => candidateKey(g, one)))
-      const skipped = [...new Set([...state.skipped, ...unsure])]
+      const skipped = [...new Set([...state.skipped.filter(key => !gone.includes(key)), ...unsure])]
       return { ...state, groups: all, skipped: skipped.filter(key => all.some(g => key.startsWith(groupPrefix(g)))) }
     })
     await showStatus($)
@@ -1038,7 +1043,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       key: 'docs-header',
       title: 'Copy column descriptions',
       status: total
-        ? { text: only ? `${plural(total, columnWord(only))} ${canTake(groups)} use ${only.model}.${only.column}'s description` : `${plural(total, allChosen(groups) ? 'column' : 'downstream column')} ${canTake(groups)} use the ${allChosen(groups) ? 'descriptions shown' : 'descriptions Claude wrote'}`, tone: 'neutral' }
+        ? { text: only ? `${plural(total, columnWord(only))} ${canTake(groups)} use ${only.model}.${only.column}'s description` : `${plural(total, allChosen(groups) ? 'column' : 'downstream column')} ${canTake(groups)} use the descriptions shown`, tone: 'neutral' }
         : undefined,
       actions: total
         ? [
@@ -1076,7 +1081,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
           count: group.candidates.length,
           children: (
             <Box flexDirection="column">
-              <Text dimColor>{shownText.get(`${group.manifest}|${group.description}`) ?? group.description}</Text>
+              <Text dimColor>{shownText.get(`${group.manifest}|${group.description}`) ?? plainText(group.description, MAX_SHOWN)}</Text>
               {desktopTable(
                 { Box, Text },
                 {
@@ -1286,7 +1291,7 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
     if (!known && !written && !(text != null && parent.name && new RegExp(`^\\s*-\\s+name:\\s*['\"]?${escapeRe(wanted)}['\"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(String(text), parent.name))) ) return null
     const raw = written ? written.description : text != null ? '' : collapse(known?.description ?? '')
     const name = written?.column ?? known?.name ?? wanted
-    return { node: parent, model: parent.name!, column: name, raw, file: tidy(file ?? `${project.root}/${parent.original_file_path ?? ''}`), candidate: { model: parent.name!, id: parent.unique_id ?? '', column: name, lens: UNSURE } }
+    return { node: parent, model: parent.name!, column: name, raw, file: tidy(file ?? project.manifest), candidate: { model: parent.name!, id: parent.unique_id ?? '', column: name, lens: UNSURE } }
   }
   // The parser's lineage names the parent column; otherwise nothing is offered and the models that have a column of that name are only listed.
   if (traced) {
@@ -1318,9 +1323,10 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   let missing = ''
   for (const root of roots) {
     const path = `${root}/target/manifest.json`
-    const loaded = (await $.fs.exists(path).catch(() => false)) ? await loadManifest($, path) : null
+    const there = await $.fs.exists(path).catch(() => false)
+    const loaded = there ? await loadManifest($, path) : null
     if (!loaded) {
-      missing = `${root}/target/manifest.json is missing: run \`dbt compile\` so the models can be found.`
+      missing = there ? `${path} could not be read: it is not valid JSON, or larger than altimate-code reads.` : `${path} is missing: run \`dbt compile\` so the models can be found.`
       continue
     }
     const yaml = String((await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')) ?? '')
@@ -1376,12 +1382,13 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       if (!current()) return prev
       const state = prev ?? empty()
       const mine = new Set(made.map(g => groupKey(g.manifest, g.model, g.column)))
+      const gone = releaseChosen(state.groups, made)
       const groups = [...state.groups.filter(g => !mine.has(groupKey(g.manifest, g.model, g.column))), ...made].slice(-MAX_GROUPS)
       const unticked = made.flatMap(g => g.candidates.map(one => candidateKey(g, one)))
       for (const [key, label] of labels) chosen.set(key, label)
-      return { ...state, groups, skipped: [...new Set([...state.skipped.filter(key => groups.some(g => key.startsWith(groupPrefix(g)))), ...unticked])] }
+      return { ...state, groups, skipped: [...new Set([...state.skipped.filter(key => !gone.includes(key) && groups.some(g => key.startsWith(groupPrefix(g)))), ...unticked])] }
     })
-    note = null
+    if (current()) note = null
     await showStatus($)
   }
   const models = Object.values(manifest.nodes).filter(node => node.resource_type === 'model' && (!project.package || node.package_name === project.package))
@@ -1428,7 +1435,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       return [...lines, 'Open the pane to copy it here.'].join('\n')
     }
     const doubt = unsure.length ? ` I can't tell which model ${column2} comes from (${unsure.join(' or ')}), so nothing is offered.` : ''
-    note = `${ownName}.${column2} has no description to copy.${doubt}`
+    if (current()) note = `${ownName}.${column2} has no description to copy.${doubt}`
     await dropGroup(ownName, column2, project.manifest)
     return `${ownName}.${column2} has no description to copy.${doubt}`
   }
@@ -1461,7 +1468,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     if (!above.length && unsure.length) {
       const doubt = `${label} is the end of its chain, but I can't tell which model ${column2} comes from (${unsure.join(' or ')}), so nothing is offered.`
       for (const name of unsure) await dropChosen(name, column2)
-      note = doubt
+      if (current()) note = doubt
       await dropGroup(ownName, column2, project.manifest)
       return [head, doubt, ...tail].join('\n')
     }
@@ -1480,39 +1487,40 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
         }
         lines.push(`${label} is the end of its chain: it comes from ${name}, which ${theirs ? `says "${plainText(theirs.text)}"${docNote(theirs.docs)}` : 'has no description'}. Nothing below it.`)
         if (theirs) pairs.push({ source: { model: one.model, column: one.column, raw: one.raw, file: one.file }, target: here })
-        pairs.push({ source: { model: ownName, column: column2, raw, file: patch ? tidy(patch) : tidy(`${project.root}/${node.original_file_path ?? ''}`) }, target: { model: one.model, column: one.column, id: one.candidate.id } })
+        pairs.push({ source: { model: ownName, column: column2, raw, file: tidy(patch ?? project.manifest) }, target: { model: one.model, column: one.column, id: one.candidate.id } })
       }
       if (pairs.length) {
         await offerChain(pairs)
         return [head, ...lines, ...pairs.map(pair => `[ Copy ${pair.source.model}.${pair.source.column}'s description to ${pair.target.model}.${pair.target.column} ] in the pane.`), ...tail].join('\n')
       }
-      note = `${lines[0]}`
+      if (current()) note = `${lines[0]}`
       await dropGroup(ownName, column2, project.manifest)
       return [head, ...lines, ...tail].join('\n')
     }
-    note = `No column below ${label} uses it.${tail.length ? ` ${tail[0]}` : ''}`
+    if (current()) note = `No column below ${label} uses it.${tail.length ? ` ${tail[0]}` : ''}`
     await dropGroup(ownName, column2, project.manifest)
     return [head, `No column below ${label} uses it.`, ...tail].join('\n')
   }
   if (!todo.length) {
-    note = `${label}: ${leftOver({ model: ownName, column: column2 }, sorted, wanted.docs, stuck).join('; ')}.`
+    if (current()) note = `${label}: ${leftOver({ model: ownName, column: column2 }, sorted, wanted.docs, stuck).join('; ')}.`
     await dropGroup(ownName, column2, project.manifest)
     return [head, `Nothing to copy: ${leftOver({ model: ownName, column: column2 }, sorted, wanted.docs, []).join('; ')}.`, ...rows, ...tail].join('\n')
   }
-  note = null
+  if (current()) note = null
   shownText.set(`${project.manifest}|${raw}`, clip(plainText(wanted.text, MAX_SHOWN) + docNote(wanted.docs), MAX_SHOWN))
-  const group: DocsGroup = { model: ownName, column: column2, description: raw, manifest: project.manifest, file: patch ? tidy(patch) : tidy(`${project.root}/${node.original_file_path ?? ''}`), candidates: todo }
+  const group: DocsGroup = { model: ownName, column: column2, description: raw, manifest: project.manifest, file: tidy(patch ?? project.manifest), candidates: todo }
   if (!current()) return `${head}\n${stale}`
   await update($, docsAtom, prev => {
     if (!current()) return prev
     const state = prev ?? empty()
     const same = (g: DocsGroup) => groupKey(g.manifest, g.model, g.column) === groupKey(group.manifest, group.model, group.column)
+    const gone = releaseChosen(state.groups, [group])
     const groups = [...state.groups.filter(g => !same(g)), group].slice(-MAX_GROUPS)
     const unsure = todo.filter(one => one.lens === UNSURE).map(one => candidateKey(group, one))
-    return { ...state, groups, skipped: [...new Set([...state.skipped.filter(key => groups.some(g => key.startsWith(groupPrefix(g)))), ...unsure])] }
+    return { ...state, groups, skipped: [...new Set([...state.skipped.filter(key => !gone.includes(key) && groups.some(g => key.startsWith(groupPrefix(g)))), ...unsure])] }
   })
   await showStatus($)
-  return [head, `${plural(todo.length, 'downstream column')} can take it:`, ...rows, ...tail, 'Open the pane to apply.'].join('\n')
+  return [head, `${plural(todo.length, 'downstream column')} ${canTake([group])} take it:`, ...rows, ...tail, 'Open the pane to apply.'].join('\n')
 }
 
 /** Adds this feature's own hooks. */
@@ -1567,7 +1575,7 @@ export function register(on: On, context: FeatureContext) {
               <Text bold>
                 {group.model}.{group.column}
               </Text>
-              <Text dimColor> · {shownText.get(`${group.manifest}|${group.description}`) ?? group.description}</Text>
+              <Text dimColor> · {shownText.get(`${group.manifest}|${group.description}`) ?? plainText(group.description, MAX_SHOWN)}</Text>
             </Text>
             {group.candidates.map(one => {
               const key = candidateKey(group, one)

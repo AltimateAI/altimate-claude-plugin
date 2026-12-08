@@ -45,7 +45,7 @@ const OTHER_FEATURES: Record<string, unknown> = {
 }
 
 /** The session beneath the plugin: a store in memory, and the CLI answering `dbt_run_results` with `answer(args)`. */
-async function start($: any, on: any, answer: (args: Record<string, unknown>) => unknown, options: { mcp?: boolean; cwd?: string; denied?: string; refused?: string; moved?: string; slow?: string; slowMs?: number; rootDelay?: number; duringRead?: () => Promise<unknown>; surfaces?: string[] } = {}) {
+async function start($: any, on: any, answer: (args: Record<string, unknown>) => unknown, options: { mcp?: boolean; cwd?: string; denied?: string; refused?: string; moved?: string; slow?: string; slowMs?: number; rootDelay?: number; duringRead?: () => Promise<unknown>; surfaces?: string[]; unplaced?: boolean } = {}) {
   const clock = mock.clock(on, { now: T0 })
   const stored = new Map<string, unknown>()
   const filled: string[] = []
@@ -84,7 +84,7 @@ async function start($: any, on: any, answer: (args: Record<string, unknown>) =>
     filled.push(e.text)
     return { isFilled: true }
   })
-  on('ui.open', () => ({ value: {} }))
+  on('ui.open', () => ({ value: options.unplaced ? { isPlaced: false, reason: 'no room for a pane' } : {} }))
   // A call takes time: the guard against overlapping calls must not take a call for its own overlap.
   on('tool.call', async (_: unknown, e: { tool_use_id?: string }) => {
     await clock.advance(e.tool_use_id !== undefined && e.tool_use_id === options.slow ? (options.slowMs ?? 600) : 100)
@@ -1293,4 +1293,22 @@ test('terminal: every retained run is a row that opens, however many there are',
   const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await term.findAll({ type: 'Button' })).filter((one: any) => /dbt build/.test(String(one.props.label)))).toHaveLength(10)
   await term.unmount()
+})
+
+test('terminal: two runs of one command with the same counts are two rows, each opening its own nodes', async ($, on) => {
+  let n = 0
+  await start($, on, () => view(`inv-same${n}`, [[`model.shop.node_${n}`, 'warn', `warned ${n}`], ['model.shop.b', 'success', null]]))
+  for (n = 1; n <= 2; n++) await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const rows = (await term.findAll({ type: 'Button' })).filter((one: any) => /dbt build/.test(String(one.props.label)))
+  expect(rows).toHaveLength(2)
+  await term.press({ key: 'run-inv-same1' })
+  expect(await term.find({ type: 'Text', text: /node_1/ })).toBeDefined()
+  await term.unmount()
+})
+
+test('/runs does not say the pane is open when Claude Code could not place it', async ($, on) => {
+  await start($, on, () => view('inv-1'), { unplaced: true })
+  const reply: any = await $.command.run({ command: 'runs' })
+  expect(reply.text).toBe('Could not open the dbt runs: Error: no room for a pane')
 })

@@ -21,6 +21,10 @@ assert not any("workspace-rules" in c or "refresh-skills" in c for c in cmds), c
 assert "UserPromptSubmit" not in d["hooks"] and "Stop" not in d["hooks"]
 PY
 grep -q 'refresh-skills\|workspace-rules' "$PLUGIN/hooks-handlers/session-start.sh" && fail "session-start.sh still runs a disabled script"
+python3 -I - "$PLUGIN/.claude-plugin/plugin.json" <<'PY' || fail "plugin.json still promises the disabled team rules"
+import json, sys
+assert "team rules" not in json.load(open(sys.argv[1]))["description"].lower()
+PY
 bash -n "$PLUGIN/hooks-handlers/session-start.sh" || fail "session-start.sh does not parse"
 [ "$FAILURES" -eq 0 ] && echo "workspace-commands-hidden: all checks passed"
 exit "$FAILURES"

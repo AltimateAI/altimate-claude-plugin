@@ -906,6 +906,21 @@ test('/integrations restore brings a dismissed offer back without opening the pa
   await shown.unmount()
 })
 
+test('/integrations restore says why when the status could not be read, not that it is still looking', async ($, on) => {
+  const clock = mock.clock(on)
+  on('command.register', () => ({ value: { command: 'integrations' } }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'altimate broke\n' } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const reply: any = await $.command.run({ command: 'integrations', args: 'restore', origin: { kind: 'composer' } } as any)
+  await clock.settle()
+  expect(reply.text).not.toMatch(/Still looking/)
+  expect(reply.text).toMatch(/altimate broke/)
+})
+
 test('a dismissed provider found in another place or account is a new offer', async ($, on) => {
   const kept = new Map<string, unknown>([['integrations-band-dismissed', { github: 'detected|gh|' }]])
   const { start } = await offerSession($, on, [provider('github', 'GitHub', 'detected', { source: { kind: 'env', label: 'GITHUB_TOKEN' } }), provider('jira', 'Jira', 'not_found')], kept)

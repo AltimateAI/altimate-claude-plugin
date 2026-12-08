@@ -32,6 +32,8 @@ const READ = new RegExp(`\\b(?:((?:(?:natural|left|right|full|inner|cross|outer|
 const READ_AT = new RegExp(READ.source, 'gid')
 const LIST = new RegExp(`^\\s*,\\s*(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'id')
 const FUNCTION_ITEM = new RegExp(`^\\s*,\\s*${TARGET}\\s*\\(`, 'i')
+// `from unnest(...)`, `join flatten(...)`: a function in the place of a table.
+const FROM_FUNCTION = new RegExp(`\\b(?:from|join)\\s+(${TARGET})\\s*\\(`, 'gi')
 const PART_ONLY = new RegExp(`(${PART})`, 'g')
 // A word before `from` that makes it part of an expression, not a table: extract(year from d), trim(both from s), x is distinct from y.
 const EXPRESSION_FROM = new Set(['extract', 'substring', 'trim', 'overlay', 'position'])
@@ -191,6 +193,17 @@ export function analyse(source: string): Analysis {
     const text = (group: number) => names.slice(m.indices![group]![0], m.indices![group]![1])
     reads.push({ parts: partsOf(text(4)), alias: m[5] ? unquote(text(5)) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]!, at: index })
     if (m[3]) commas(index + m[0].length, depth[index]!)
+  }
+  for (const m of bare.matchAll(FROM_FUNCTION)) {
+    const before = /([A-Za-z_]\w*)\s*$/.exec(bare.slice(0, m.index!))?.[1]?.toLowerCase()
+    if (EXPRESSION_FROM.has(enclosingFunction(bare, m.index!)) || before === 'distinct' || m[1]!.toLowerCase() === 'lateral') continue
+    tableFunction = true
+    // `from unnest(...) u, b`: the relations that follow the function.
+    if (/^from/i.test(m[0])) {
+      let close = m.index! + m[0].length
+      while (close < bare.length && depth[close]! > depth[m.index!]!) close++
+      commas(close, depth[m.index!]!)
+    }
   }
   // A derived table first: `from (select ...) s, b`.
   for (const m of bare.matchAll(/\bfrom\s*(?=\()/gi)) {

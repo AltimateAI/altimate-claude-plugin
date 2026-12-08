@@ -237,8 +237,8 @@ let conversation = 0
  * before a change and applied after it belongs to what was there then, so it is dropped.
  */
 let epoch = 0
-// Where the shell was when a command began, by command: Claude's shell keeps its `cd`s between calls.
-const shellStart = new Map<string, string>()
+// Where the shell was, and which model state stood, when a command began, by command: Claude's shell keeps its `cd`s between calls.
+const shellStart = new Map<string, { cwd: string | null; epoch: number }>()
 
 export function register(on: On, context: FeatureContext) {
   on('command.run', { command: COMMAND }, async ($, e, next) => {
@@ -568,10 +568,8 @@ export async function bashGate($: EngineInterface, e: BashCall): Promise<{ deny:
   // Only a command of this conversion's project needs to know where it began.
   if (!(await read($, stateAtom))) return null
   const cwd = await $.session.cwd().catch(() => null)
-  if (cwd) {
-    if (shellStart.size > 50) shellStart.clear()
-    shellStart.set(e.command, cwd)
-  }
+  if (shellStart.size > 50) shellStart.clear()
+  shellStart.set(e.command, { cwd, epoch })
   return null
 }
 
@@ -601,8 +599,13 @@ const canonical = (path: string) => {
 async function runsHere($: EngineInterface, view: ToModelState, one: ReturnType<typeof parseDbtCommand>[number], base: string): Promise<boolean> {
   const dir = runDir(one, base)
   if (dir === null || !view.file) return false
-  const project = (await projectRoot($, canonical(dir), false)) ?? canonical(dir)
-  return canonical(await fullPath($, view.file)).startsWith(`${project === '/' ? '' : project}/`)
+  const found = await projectRoot($, canonical(dir), false)
+  const project = found ?? canonical(dir)
+  const file = canonical(await fullPath($, view.file))
+  // A project nested in the run's own is another project: the file belongs to the closest one.
+  const owner = await projectRoot($, file, true)
+  if (found && owner && owner !== found) return false
+  return file.startsWith(`${project === '/' ? '' : project}/`)
 }
 
 /** Whether a path written for the model is the conversion's own: under the project's models folder of this session, not a same-named file of another project. */
@@ -625,7 +628,8 @@ const DBT_ERROR = /(Compilation|Database|Runtime|Parsing) Error/
 export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCallResult): Promise<ContextLines> {
   const began = shellStart.get(e.command)
   shellStart.delete(e.command)
-  let mine = epoch
+  // What stood when the command began: an edit while it ran makes its output about the earlier file.
+  let mine = began?.epoch ?? epoch
   let view = await read($, stateAtom)
   if (!view) return
   // What is applied to the state is dropped when the model changed (or another conversion began) while this call read files.
@@ -633,7 +637,10 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const raw = (result as { result?: { stdout?: unknown; stderr?: unknown } }).result
   const output = typeof raw?.stdout === 'string' ? `${raw.stdout}\n${typeof raw.stderr === 'string' ? raw.stderr : ''}` : String((result as { text?: unknown }).text ?? '')
   // A model written from the shell (a redirect, tee, cp, mv, sed -i) is a written model like a Write or an Edit.
-  const written = shellWrite(e.command, view.name, view.modelsDir)
+  const root = await $.session.root().catch(() => null)
+  // Relative paths of a shell that an earlier call moved are read from where it stood, kept relative to the session root when under it.
+  const start = !began?.cwd || began.cwd === root ? '' : root && began.cwd.startsWith(`${root.replace(/[\\/]$/, '')}/`) ? began.cwd.slice(root.replace(/[\\/]$/, '').length + 1) : began.cwd
+  const written = shellWrite(e.command, view.name, view.modelsDir, start)
   // A command that failed wrote the model only when the output shows dbt ran (a failed compile after a good write) and the file is there; a failed cp wrote nothing.
   const dbtRan = /Running with dbt=/.test(output) || dbtVerdict(output, parseDbtCommand(withoutHeredocs(e.command)).map(one => one.subcommand ?? '')).failed
   if (written && (await ownFile($, view, written)) && (!result.isError || (dbtRan && (await $.fs.exists(await fullPath($, written)).catch(() => false))))) {
@@ -650,10 +657,11 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const runs = parseDbtCommand(command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
   if (runs.length === 0) return
   // Only a command that asks for this model (or the whole project) says anything about it.
-  const names = (one: (typeof runs)[number]) => one.select.some(sel => sel.split(/[\s,]+/).some(part => part.replace(/^(?:\d*\+|@)|\+\d*$/g, '').replace(/^.*[\\/]/, '').replace(/\.sql$/, '') === view.name))
+  const parts = (one: (typeof runs)[number]) => one.select.flatMap(sel => sel.split(/[\s,]+/).filter(Boolean).map(part => part.replace(/^(?:\d*\+|@)|\+\d*$/g, '').replace(/^.*[\\/]/, '').replace(/\.sql$/, '')))
+  const names = (one: (typeof runs)[number]) => parts(one).includes(view.name)
   const asks = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one))
   // A run in another project, or where the shell was not known, says nothing about this model.
-  const base = began ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'
+  const base = began?.cwd ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'
   if (!(await Promise.all(runs.map(one => runsHere($, view!, one, base)))).every(Boolean)) return
   const verdict = dbtVerdict(output, parseDbtCommand(command).map(one => one.subcommand ?? ''))
   const clean = stripAnsi(output)
@@ -663,18 +671,19 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // A command that leaves models out can fail the model, but its success proves nothing about it.
   if (!failed && (excluded || !asks)) return
   // A failure of a command that does not select the model is its own only when an error line of the output names it.
-  if (failed && !runs.some(one => names(one)) && !failsModel(output, view.name)) return
+  // A selection of several models fails this one only when an error line names it.
+  if (failed && !runs.some(one => parts(one).length === 1 && names(one)) && !failsModel(output, view.name)) return
   if (failed) {
     await apply(prev => ({ ...prev, phase: 'failed', error: errorLine(scrubDbt(output), view!.name) }))
     return
   }
   // Success is proved by dbt having run and its output naming the model: help text, a selection that matched nothing and an interrupted run do not.
-  if (!/Running with dbt=/.test(clean) || !named(clean, view.name)) return
+  // A run cut off after its progress lines names the model too: it needs dbt's own summary or its Done line.
+  if (!/Running with dbt=/.test(clean) || !named(clean, view.name) || (raw as { interrupted?: unknown } | undefined)?.interrupted || !(settled || /\bDone\./.test(clean))) return
   const text = await $.fs.read(await fullPath($, view.file)).catch(() => '')
   const reads = [...new Set([...text.matchAll(/\bref\(\s*(?:'([^']+)'|"([^"]+)")\s*(?:,\s*(?:'([^']+)'|"([^"]+)")\s*)?\)/g)].map(m => (m[3] ?? m[4] ?? m[1] ?? m[2])!))]
   const sources = [...text.matchAll(/\bsource\(\s*(?:'([^']+)'|"([^"]+)")\s*,\s*(?:'([^']+)'|"([^"]+)")\s*\)/g)].map(m => `${m[1] ?? m[2]}.${m[3] ?? m[4]}`)
   const columns = outputColumnCount(text) ?? 0
-  const root = await $.session.root().catch(() => null)
   const kept = view.sourceKept && view.source !== 'selection' ? await $.fs.exists(isAbsolute(view.source) || !root ? view.source : `${root.replace(/[\\/]$/, '')}/${view.source}`).catch(() => false) : false
   await apply(prev => ({ ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]] }, sourceKept: kept }))
 }
@@ -712,11 +721,11 @@ function scriptWrite(segment: string, name: string): string | null {
 }
 
 /** The path a shell command writes the model to (`models/.../<name>.sql`), or null. */
-export function shellWrite(command: string, name: string, modelsDir?: string): string | null {
+export function shellWrite(command: string, name: string, modelsDir?: string, startAt = ''): string | null {
   const folder = (modelsDir ?? 'models').replace(/^\.\/?$/, '')
   const file = `${name}.sql`
   const inside = (path: string) => !folder || `/${path}`.includes(`/${folder}/`)
-  let cwd = ''
+  let cwd = startAt
   for (const part of splitCommand(withoutHeredocs(command))) {
     // A trailing comment is not an argument.
     const segment = part.replace(/(^|\s)#.*$/, '')

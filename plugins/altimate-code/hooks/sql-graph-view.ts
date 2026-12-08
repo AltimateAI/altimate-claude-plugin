@@ -27,7 +27,7 @@ export const sourceText = (sql: string) => cutNote(sql, plainLines(sql))
 type Node = SqlGraphView['nodes'][number]
 
 const KNOWN = ['cte', 'model', 'source', 'seed', 'snapshot']
-const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer)\s+)*(?:join|group\s+by|order\s+by|where|having|qualify|union|limit|window)\b/i
+export const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer)\s+)*(?:join|group\s+by|order\s+by|where|having|qualify|union|limit|window)\b/i
 
 /** Control characters out, as one line. */
 const flat = (text: string) => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()
@@ -70,7 +70,7 @@ function headCells(chars: readonly string[], room: number): string {
 /** How many terminal cells a string takes. */
 export const cellWidth = (text: string): number => widthOf(graphemes(text))
 
-/** Whether a node is a clause of a CTE (a join, a group by, a filter) rather than a relation or a CTE. */
+/** Whether a node is a clause of a CTE (a join or a group by) rather than a relation or a CTE. */
 const isClause = (node: Node) => !KNOWN.includes(node.type.toLowerCase()) && CLAUSE.test(node.name.trim())
 
 /** A clause as a short note: `group by order_id`, `left join orders`. */

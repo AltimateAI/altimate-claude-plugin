@@ -259,6 +259,8 @@ type Options = {
   listed?: boolean
   /** The first impact trace waits for this. */
   holdReach?: Promise<void>
+  /** The first read of a compiled model waits for this. */
+  holdLineage?: Promise<void>
   /** The first read of the manifest waits for this (the request is still finding its project). */
   holdManifest?: Promise<void>
   /** A model file written after the project's manifest: dbt has not run since the edit. */
@@ -327,13 +329,19 @@ async function start($: any, on: any, options: Options = {}) {
     if (options.refuse) return { drop: 'refused' }
     return { text: e.text }
   })
-  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path === `${ROOT}/dbt_project.yml` || ((e.path === SCHEMA && !options.newFile) || e.path === DOWNSTREAM) || (!options.noManifest && e.path === MANIFEST_PATH) }))
+  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path === `${ROOT}/dbt_project.yml` || ((e.path === SCHEMA && !options.newFile) || e.path === DOWNSTREAM) || (e.path.endsWith('/dbt_project.yml') && options.files?.[e.path] !== undefined) || (!options.noManifest && e.path === MANIFEST_PATH) }))
   let checkManifestAt = 1
   on('fs.stat', (_: unknown, e: { path: string }) => ({ value: { kind: 'file', size: 100, mtimeMs: options.compiledStale && e.path.includes('/target/compiled/') ? 0 : options.editNewer && e.path.endsWith('.sql') ? 2 : e.path.includes('.altimate-plugin') ? checkManifestAt : 1, isLink: false } }))
   let heldManifest = options.holdManifest
   on('fs.read', (_: unknown, e: { path: string }) => {
-    if (options.files?.[e.path] !== undefined) return { value: options.files[e.path] }
+    const given = options.files?.[e.path]
+    if (given !== undefined) return { value: given }
     if (e.path === `${ROOT}/dbt_project.yml`) return { value: "name: 'shop'\n" }
+    if (e.path.includes('/target/compiled/') && heldLineage) {
+      const wait = heldLineage
+      heldLineage = undefined
+      return wait.then(() => ({ value: options.compiledSql ?? defaultCompiledSql(options.manifest) }))
+    }
     if (e.path.includes('/target/compiled/') && options.compiledOf) for (const [file, sql] of Object.entries(options.compiledOf)) if (e.path.endsWith(`/${file}`)) return { value: sql }
     if (e.path.includes('/target/compiled/')) return { value: options.compiledSql ?? defaultCompiledSql(options.manifest) }
     if (e.path === MANIFEST_PATH && options.manifest && heldManifest) {
@@ -364,6 +372,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('tool.list', () => ({ value: [] }))
   on('mcp.connect', () => ({ value: { isConnected: true, server: 'plugin:altimate-code:altimate-code' } }))
   let held = options.holdReach
+  let heldLineage = options.holdLineage
   on('mcp.call', async (_: unknown, e: { tool: string; args?: Record<string, any> }) => {
     calls.push(`mcp:${e.tool}${e.args?.column ? `:${e.args.column}` : ''}`)
     if (e.tool === 'impact_analysis' && held) {
@@ -1135,7 +1144,7 @@ test('a doc description a downstream column already has is not offered again, an
   expect(result.context).not.toContain('can take this description')
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await pane.find({ type: 'Text', text: /already use the same description \(doc customer_key\)/ })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: /No description to copy/ })).toBeUndefined()
+  expect(await pane.find({ type: 'Text', text: /has no description to copy/ })).toBeUndefined()
   await pane.unmount()
   const out: any = await propagate($, '')
   expect(out.text).toContain('already use the same description (doc customer_key)')
@@ -1714,4 +1723,113 @@ test('/propagate over a model whose compiled SQL is older than its file never st
   const out: any = await propagate($, 'orders.status')
   expect(compiles).toEqual([])
   expect(out.text).not.toContain('it comes from')
+})
+
+test('a copy chosen between two columns is not chosen again when a later /propagate replaces its offer without Dismiss', async ($, on) => {
+  let reach: any = NO_REACH
+  let down = TABLE_DOC
+  const options: any = { docs: ORDERS_DOCS, lineage: STATUS_FROM_STG, get reach() { return reach }, get manifest() { return CHAIN('Status of the order.', down) } }
+  const { clock, submitted } = await start($, on, options)
+  await propagate($, 'orders.status')
+  await clock.settle()
+  down = ''
+  reach = { column_reach: { models: [{ name: 'orders', unique_id: 'model.shop.orders', columns: ['status'], lens_types: { status: 'Original' } }], untraced: [], exposures: [] } }
+  await propagate($, 'stg_orders.status')
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: "Copy stg_orders.status's description to orders.status" })).toBeUndefined()
+  await pane.press({ key: 'docs-apply' })
+  await clock.settle()
+  await pane.unmount()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('"orders.status"')
+  expect(submitted[0]).not.toContain('the person chose this copy')
+})
+
+test('the reason nothing is offered is not written by a /propagate that a /clear has replaced', async ($, on) => {
+  const clear = playsClear($, on)
+  let release: () => void = () => undefined
+  const holdLineage = new Promise<void>(resolve => { release = resolve })
+  const { clock } = await start($, on, { reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: CHAIN('', ''), holdLineage })
+  const older = propagate($, 'orders.status')
+  await clock.settle()
+  await clear()
+  release()
+  await older
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /has no description to copy/ })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('an edit of another project\'s schema file leaves the chosen copies of this project be', async ($, on) => {
+  const other = '/other/models/schema.yml'
+  const written = "models:\n  - name: stg_orders\n    columns:\n      - name: status\n        description: Another project's text.\n"
+  let reads = 0
+  // The file as it was before the write, then as the write left it.
+  const files: Record<string, string> = {
+    '/other/dbt_project.yml': "name: 'other'\n",
+    get [other]() { return reads++ === 0 ? 'models: []\n' : written },
+  }
+  const { clock } = await start($, on, { docs: ORDERS_DOCS, reach: NO_REACH, lineage: STATUS_FROM_STG, manifest: CHAIN('Status of the order.', TABLE_DOC), files })
+  await propagate($, 'orders.status')
+  await clock.settle()
+  await $.tool.call({ tool: 'Write', file_path: other, content: written })
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Button', text: "Copy stg_orders.status's description to orders.status" })).toBeDefined()
+  await pane.unmount()
+})
+
+test('a copy from a parent of another package names the manifest as the place its description is written', async ($, on) => {
+  const manifest: any = CHAIN('Vendor text.', '')
+  manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], package_name: 'vendor', patch_path: 'vendor://models/staging/schema.yml', original_file_path: 'models/staging/stg_orders.sql' }
+  const { clock, submitted } = await start($, on, { reach: NO_REACH, lineage: STATUS_FROM_STG, manifest })
+  await propagate($, 'orders.status')
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: `docs-copy-${MANIFEST_PATH}|stg_orders.status>model.shop.orders.status` })
+  await clock.settle()
+  await pane.unmount()
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain(MANIFEST_PATH)
+  expect(submitted[0]).not.toContain('stg_orders.sql')
+})
+
+test('/propagate says a manifest it could not read is unreadable, not missing', async ($, on) => {
+  await start($, on, { reach: NO_REACH, files: { [MANIFEST_PATH]: '{"nodes": ' } })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('could not be read')
+  expect(out.text).not.toContain('is missing')
+})
+
+test('/propagate says "may" for a summary of columns the lineage did not confirm', async ($, on) => {
+  const manifest = {
+    ...NODES('The key of a customer.', 'The key of a customer.'),
+    'model.a.shared': node('shared', { customer_id: '' }, { package_name: 'a', unique_id: 'model.a.shared' }),
+  }
+  const reach = { column_reach: { models: [], untraced: [{ name: 'shared', unique_id: 'model.a.shared' }], exposures: [] } }
+  await start($, on, { schemaText: ON_DEMAND, docs: DOCS, reach, manifest })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(out.text).toContain('1 downstream column may take it:')
+})
+
+test('a description from the repo reaches the terminal without its control characters', () => {
+  expect(plainText('Status \u001b[31mred\u001b[0m\u0007 of the order')).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f]/)
+})
+
+test('desktop: the header of several offers does not say Claude wrote their descriptions', async ($, on) => {
+  let reach: any = NO_REACH
+  let down = TABLE_DOC
+  const options: any = { docs: ORDERS_DOCS, surfaces: ['desktop'], lineage: STATUS_FROM_STG, get reach() { return reach }, get manifest() { return CHAIN('Status of the order.', down) } }
+  const { clock } = await start($, on, options)
+  await propagate($, 'orders.status')
+  await clock.settle()
+  down = ''
+  reach = { column_reach: { models: [{ name: 'orders', unique_id: 'model.shop.orders', columns: ['status'], lens_types: { status: 'Original' } }], untraced: [], exposures: [] } }
+  await propagate($, 'stg_orders.status')
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /Claude wrote/ })).toBeUndefined()
+  await pane.unmount()
 })

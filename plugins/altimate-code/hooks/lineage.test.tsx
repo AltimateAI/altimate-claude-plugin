@@ -3243,6 +3243,64 @@ test('desktop: a picked column opens a card with how many models and dashboards 
   await ui.unmount()
 })
 
+test('desktop: Try again after an unreadable manifest keeps the .column the command was given', async ($, on) => {
+  let broken = true
+  const { clock } = await start($, on, { holdRead: path => (broken && path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
+  await $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as any)
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  broken = false
+  await ui.press({ key: 'lineage-try-again' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /No dbt model matches/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /fct_orders/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: Try again in a new conversation does not look up the model the last one asked for', async ($, on) => {
+  let broken = true
+  const { clock } = await start($, on, { holdRead: path => (broken && path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as any)
+  await clock.settle()
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  broken = false
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'lineage-try-again' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /fct_orders/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('desktop: an empty or failed pane seated as a widget has nothing to press', async ($, on) => {
+  const { clock } = await start($, on, { holdRead: path => (path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as any)
+  await clock.settle()
+  const full: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await full.find({ key: 'lineage-try-again' })).toBeDefined()
+  await full.unmount()
+  const widget: any = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface: 'desktop' } as any)
+  expect(await widget.findAll({ type: 'Button' })).toHaveLength(0)
+  await widget.unmount()
+})
+
+const DASHBOARDS_UNREAD: [string, unknown[], RegExp][] = [
+  ['an empty list', [], /^revenue · used by 2 models · no dashboard for certain/],
+  ['a partial list', [{ name: 'exec_revenue', label: 'Exec Revenue', type: 'dashboard' }], /^revenue · used by 2 models · at least 1 dashboard/],
+]
+for (const [what, exposures, headline] of DASHBOARDS_UNREAD) {
+  test(`desktop: a column card with ${what} of dashboards that could not be read does not say there are none`, async ($, on) => {
+    const { clock } = await start($, on, { reach: { ...REACH, exposures_error: 'exposures: bad yaml', column_reach: { ...REACH.column_reach, exposures } } })
+    await $.tool.call({ tool: 'Read', file_path: FILE })
+    await clock.settle()
+    const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'col-revenue-pick' })
+    await clock.settle()
+    expect(await ui.find({ type: 'Text', text: headline })).toBeDefined()
+    await ui.unmount()
+  })
+}
+
 test('desktop: with no model in focus the pane says how to get one', async ($, on) => {
   await start($, on)
   const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })

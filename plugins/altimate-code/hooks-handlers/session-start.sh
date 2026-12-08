@@ -41,7 +41,7 @@ elif command -v python3 >/dev/null 2>&1; then
 
   if [ -d "$PROJECT_DIR/.altimate-code" ]; then
     # Claude Code watches only skill directories that exist when it starts, so
-    # create it now for copies the background refresh adds.
+    # create it now for skill copies added later.
     if [ ! -L "$PROJECT_DIR/.claude" ] && [ ! -d "$PROJECT_DIR/.claude/skills" ] && mkdir -p "$PROJECT_DIR/.claude/skills" 2>/dev/null; then
       RELOAD=',
     "reloadSkills": true'

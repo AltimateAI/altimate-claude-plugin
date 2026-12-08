@@ -268,3 +268,17 @@ test('a table function after a comma in FROM marks the block uncertain and not f
   expect(plainList.uncertain).toBe(false)
   expect(plainList.derived).toBe(false)
 })
+
+test('a table function as the first FROM item or after a JOIN marks the block uncertain, and a real table beside it is still read', () => {
+  const first = analyse('select * from unnest(array[1,2]) u')
+  expect(first.uncertain).toBe(true)
+  expect(first.derived).toBe(true)
+  const joined = analyse('select a.id from "db"."main"."stg_orders" a cross join unnest(a.arr) u')
+  expect(joined.uncertain).toBe(true)
+  expect(joined.derived).toBe(true)
+  const beside = analyse('select * from unnest(array[1,2]) u, "db"."main"."stg_orders" t')
+  expect(beside.uncertain).toBe(true)
+  expect(beside.reads.map(read => read.parts.join('.'))).toContain('db.main.stg_orders')
+  const expression = analyse('select extract(year from created_at) as y from "db"."main"."stg_orders"')
+  expect(expression.uncertain).toBe(false)
+})

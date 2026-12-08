@@ -12,7 +12,7 @@ import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
 // $.fs.read refuses files over 4 MiB: a larger manifest cannot be read here, and /sql-graph says so.
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
-type RawNode = ManifestNode & { alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
+type RawNode = ManifestNode & { version?: string | number | null; latest_version?: string | number | null; alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
 type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byRelation: Map<string, RawNode[]> }
 
 const cache = new Map<string, Loaded>()
@@ -65,13 +65,17 @@ async function roots($: EngineInterface, file: string | null): Promise<string[]>
 
 /** The model's manifest node: the one named `model` (models and snapshots), the project's own first. */
 function modelNode(loaded: Loaded, model: string, pkg: string | null, file: string | null): RawNode | null {
-  const named = loaded.nodes.filter(node => (node.resource_type === 'model' || node.resource_type === 'snapshot') && node.name === model)
+  // A path names a model by its file; case never tells two models apart.
+  const wanted = (/\.sql$/i.test(model) ? model.replace(/\\/g, '/').split('/').pop()!.replace(/\.sql$/i, '') : model).toLowerCase()
+  const named = loaded.nodes.filter(node => (node.resource_type === 'model' || node.resource_type === 'snapshot') && String(node.name).toLowerCase() === wanted)
   const own = pkg ? named.filter(node => node.package_name === pkg) : []
   const pool = own.length ? own : named
   if (pool.length <= 1) return pool[0] ?? null
   // Versions and same-named models of other packages: the one in the file Claude read.
   const at = file ? normalize(file) : ''
-  return pool.find(node => node.original_file_path && at.endsWith(`/${node.original_file_path}`)) ?? null
+  const there = pool.filter(node => node.original_file_path && at.endsWith(`/${node.original_file_path}`))
+  // Versions that share one file: the declared latest one.
+  return there.find(node => node.version != null && node.latest_version != null && String(node.version) === String(node.latest_version)) ?? there[0] ?? null
 }
 
 /** When the project's own inputs to a compile last changed: its settings and its macros (their files, as far as the first 300 entries go). */
@@ -125,13 +129,16 @@ function ephemeralParents(loaded: Loaded, node: RawNode): RawNode[] {
   return found
 }
 
+/** The folder a node's `original_file_path` is relative to: the project's own, or the installed package's. */
+const sourceRoot = (root: string, own: string | null, node: RawNode) => (own && node.package_name && node.package_name !== own ? `${root}/dbt_packages/${node.package_name}` : root)
+
 /** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or a file it was built from is newer. `inputs` is when the project's settings and macros last changed. */
-async function compiledOf($: EngineInterface, loaded: Loaded, root: string, node: RawNode, inputs: () => Promise<number>): Promise<string | null> {
+async function compiledOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, node: RawNode, inputs: () => Promise<number>): Promise<string | null> {
   const relative = node.original_file_path
   if (!relative) return null
   // The model's own file and those of the ephemeral models inlined into it.
   let source = 0
-  for (const one of [node, ...ephemeralParents(loaded, node)]) if (one.original_file_path) source = Math.max(source, (await $.fs.stat(`${root}/${one.original_file_path}`).catch(() => null))?.mtimeMs ?? 0)
+  for (const one of [node, ...ephemeralParents(loaded, node)]) if (one.original_file_path) source = Math.max(source, (await $.fs.stat(`${sourceRoot(root, own, one)}/${one.original_file_path}`).catch(() => null))?.mtimeMs ?? 0)
   const file = `${dirname(loaded.manifest)}/compiled/${node.package_name ?? ''}/${relative}`
   const stat = await $.fs.stat(file).catch(() => null)
   if (stat && stat.kind === 'file') {
@@ -150,13 +157,13 @@ function inputsOnce($: EngineInterface, root: string): () => Promise<number> {
   return () => (walked ??= inputsChanged($, root))
 }
 
-function catalogOf($: EngineInterface, loaded: Loaded, root: string, inputs: () => Promise<number>): Catalog {
+function catalogOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, inputs: () => Promise<number>): Catalog {
   return {
     find(parts) {
       const hits = loaded.byRelation.get(key(parts)) ?? []
       return hits.length === 1 ? hits[0]! : null
     },
-    compiled: node => compiledOf($, loaded, root, node as RawNode, inputs),
+    compiled: node => compiledOf($, loaded, root, own, node as RawNode, inputs),
   }
 }
 
@@ -184,9 +191,9 @@ export async function localGraph($: EngineInterface, model: string, file: string
       const loaded = read
       const node = loaded ? modelNode(loaded, model, pkg, file) : null
       const inputs = inputsOnce($, root)
-      const sql = loaded && node ? await compiledOf($, loaded, root, node, inputs) : null
+      const sql = loaded && node ? await compiledOf($, loaded, root, pkg, node, inputs) : null
       if (loaded && node && sql) {
-        const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root, inputs))
+        const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root, pkg, inputs))
         return graph ? { graph, root } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
       }
       if (node) sawModel = true

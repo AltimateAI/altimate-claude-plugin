@@ -159,6 +159,7 @@ const newConversation = () => {
   projectSeen = false
   forgetProjects()
   askedFor = null
+  lastAsked = null
   // A follow started in the last conversation refuses at its claim: the new one owns the pane.
   conversationSeq = claimedSeq = ++startedSeq
 }
@@ -167,7 +168,7 @@ const VIEWS: (ViewKind | 'list')[] = ['graph', 'ends', 'folders', 'list']
 const VIEW_TITLE: Record<ViewKind | 'list', string> = { graph: 'GRAPH', ends: 'SOURCES AND SELECTED', folders: 'FOLDERS', list: 'LIST' }
 // Narrower than this, boxes do not fit and the text lists stand in.
 const MIN_GRAPH_COLUMNS = 48
-// Boxes per layer before the rest fold into "+N more"; u/d raise it to UNFOLDED, which still bounds
+// Boxes per layer before the rest fold into "+N more"; the ] key raises it to UNFOLDED, which still bounds
 // the rows a very wide layer draws.
 const BOX_CAP = 4
 const UNFOLDED = 40
@@ -1355,7 +1356,7 @@ function drawRow(ui: Ui, $: EngineInterface, graph: LineageGraph, segments: Segm
   return (
     <Box key={key} flexDirection="row">
       {segments.map((one, i) =>
-        // A "+N more" box unfolds its side, as u and d do.
+        // A "+N more" box unfolds its side, as the ] key does.
         one.node === 'more:up' || one.node === 'more:down' ? (
           <Button
             key={`${key}-${one.node}-${i}`}
@@ -1718,13 +1719,21 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const node = focus && graph ? graph.nodes[focus.model] : null
 
     if (!focus || !graph || !node) {
+      if (onDesktop && (e.props as { placement?: string } | undefined)?.placement === 'widget') {
+        return (
+          <Box flexDirection="column">
+            <Text bold>lineage</Text>
+            <Text dimColor>{message ?? 'No model open.'}</Text>
+          </Box>
+        )
+      }
       if (onDesktop) {
         const busy = await dbtBusyNow($)
-        const again = () => later($, async () => void (lastAsked ? await follow($, { model: lastAsked, open: true }) : await openPane($)))
+        const again = () => later($, async () => void (lastAsked ? await follow($, { model: lastAsked, dottedColumn: true, open: true }) : await openPane($)))
         const parse = () =>
           later($, async () => {
             const root = (await projectRoot($, await $.session.root().catch(() => '.'), false).catch(() => null)) ?? (await $.session.root().catch(() => '.'))
-            if ((await runDbtSubcommand($, root, 'parse')) && lastAsked) await follow($, { model: lastAsked, open: true })
+            if ((await runDbtSubcommand($, root, 'parse')) && lastAsked) await follow($, { model: lastAsked, dottedColumn: true, open: true })
           })
         const body = !message
           ? emptyState(ui, { key: 'lineage-empty', title: 'Open or mention a dbt model to see its lineage.' })
@@ -1858,7 +1867,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       ;({ drawn, room, maxPan, from, shownRows } = draw())
     }
     // The desktop app draws the graph as one Svg, so the text rows would be a second copy of it; the list view, which
-    // reaches every node and folds nothing away, replaces the Svg instead of joining it (the v key switches).
+    // reaches every node and folds nothing away, replaces the Svg instead of joining it (the View choice switches).
     const desktopSvg = useSvg && view !== 'list'
     // Dashboards downstream that the drawing leaves out (past the pane, or folded): named under it.
     const drawnIds = new Set(shownRows.flatMap(row => row.map(one => one.node).filter(Boolean)))
@@ -2062,7 +2071,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
               <Text weight="bold">
                 {column} · used by {plural(reach.models.length, 'model')}
                 {reach.uncertain.length + reach.untraced.length > 0 ? ` (+${reach.uncertain.length + reach.untraced.length} may)` : ''} ·{' '}
-                {reach.exposures.length === 0 ? 'no dashboards' : plural(reach.exposures.length, 'dashboard')}
+                {countText(reach.exposures.length, 0, !!reach.exposuresError, 'dashboard')}
                 {reach.truncated ? ' (stopped early)' : ''}
               </Text>
               {reach.exposuresError ? <Text color="warning">Dashboards could not be read: {firstLine(reach.exposuresError)}</Text> : null}
@@ -2387,7 +2396,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                       ? `${plural(reach.uncertain.length + reach.untraced.length, 'model')} may read it`
                       : countText(reach.models.length, reach.uncertain.length + reach.untraced.length, reach.truncated)}
                   </Text>{' '}·{' '}
-                  <Text color="warning">{countText(reach.exposures.length, reach.uncertainExposures.length, !!reach.exposuresError, 'dashboard')}</Text>
+                  <Text color="warning">{countText(reach.exposures.length, 0, !!reach.exposuresError, 'dashboard')}</Text>
                   {reach.truncated ? <Text dimColor> (stopped early)</Text> : null}
                 </Text>
                 {reach.exposuresError ? <Text color="warning">dashboards could not be read: {firstLine(reach.exposuresError)}</Text> : null}

@@ -20,7 +20,7 @@ const PANE = {
   props: { title: 'Raw SQL to dbt model', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
-type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean } }
+type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; shell?: { at: string } }
 
 /** A session with a CLI that answers dbt_map_relations, a file at /repo/q.sql, and the prompts the mod submits. */
 async function start($: any, on: any, setup: Setup = {}) {
@@ -62,7 +62,11 @@ async function start($: any, on: any, setup: Setup = {}) {
     if (e.path === `${ROOT}/empty.sql`) return { value: '  \n' }
     throw new Error('ENOENT')
   })
-  on('tool.call', (_: unknown, e: any) => (e.tool === 'Bash' && setup.bash ? { result: { stdout: setup.bash.stdout, stderr: '', interrupted: false }, ...(setup.bash.isError ? { isError: true, text: setup.bash.stdout } : {}) } : { result: { ok: true } }))
+  if (setup.shell) on('session.cwd', () => ({ value: setup.shell!.at }))
+  on('tool.call', async (_: unknown, e: any) => {
+    if (e.tool === 'Bash' && setup.holdBash) await setup.holdBash
+    return e.tool === 'Bash' && setup.bash ? { result: { stdout: setup.bash.stdout, stderr: '', interrupted: !!setup.bash.interrupted }, ...(setup.bash.isError ? { isError: true, text: setup.bash.stdout } : {}) } : { result: { ok: true } }
+  })
   on('command.run', async () => {
     await setup.holdRun
     return { text: '' }
@@ -950,6 +954,7 @@ test('a failed compile whose output was piped (no error status) is a failure, no
 for (const [label, stdout, command] of [
   ['help text', 'Usage: dbt compile [OPTIONS]\n  Generates executable SQL from source, model, test, and analysis files.', 'dbt compile -s order_totals --help'],
   ['a run that selected nothing', '09:00:00  Running with dbt=1.8.0\n09:00:01  The selection criterion \'order_totals\' does not match any enabled nodes\n09:00:01  Nothing to do.', 'dbt compile -s order_totals'],
+  ['a run cut off after its START line', '09:00:00  Running with dbt=1.8.0\n09:00:01  1 of 1 START sql table model main.order_totals ............. [RUN]', 'dbt build -s order_totals | head -3'],
   ['a run of other models', '09:00:00  Running with dbt=1.8.0\n09:00:01  Compiled node raw_orders\n09:00:01  Done.', 'dbt compile'],
 ] as const) {
   test(`a call that does not show the model ran does not complete it: ${label}`, async ($, on) => {
@@ -1001,6 +1006,66 @@ test('a completion still reading its file when another /to-model starts does not
   const pane = await paneText($)
   expect(pane.title).toBe('SQL → model · other_model')
   expect(pane.created).toBe(false)
+})
+
+test('a compile that began before an edit of the model does not complete the edited file', async ($, on) => {
+  let release = () => {}
+  const holdBash = new Promise<void>(resolve => (release = resolve))
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, holdBash, bash: { stdout: COMPILED } })
+  await written($, clock)
+  const pending = $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  await $.tool.call({ tool: 'Edit', file_path: MODEL_FILE, old_string: 'a', new_string: 'b' })
+  release()
+  await pending
+  await clock.settle()
+  expect((await paneText($)).created).toBe(false)
+})
+
+test('an interrupted run does not complete the model', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED, interrupted: true } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(false)
+})
+
+test('a run of a parent project does not complete a model of the project nested in it', async ($, on) => {
+  const nested = `${ROOT}/transform/models/order_totals.sql`
+  const { clock } = await start($, on, { mappings: CLEAN, rootProject: true, reads: { [nested]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  await run($, 'order_totals transform/analyses/q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Write', file_path: nested, content: MODEL_TEXT })
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(false)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals --project-dir transform' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+})
+
+test('a relative edit from a shell that an earlier call moved into the models folder takes Created back', async ($, on) => {
+  const shell = { at: ROOT }
+  const state = { out: { stdout: COMPILED } as { stdout: string } }
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out, shell })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+  shell.at = `${ROOT}/models`
+  Object.assign(state.out, { stdout: '' })
+  await $.tool.call({ tool: 'Bash', command: "sed -i '' 's/a/b/' marts/order_totals.sql" })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(false)
+})
+
+test('a build that failed in another selected model does not fail this one', async ($, on) => {
+  const out = '09:00:00  Running with dbt=1.8.0\n09:00:01  Compilation Error in model stg_new (models/stg_new.sql)\n  bad ref\n'
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: out, isError: true } })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build --select stg_new order_totals' })
+  await clock.settle()
+  expect((await paneText($)).failed).toBe(false)
 })
 
 test('editing the model after it compiled takes Created back: it is written and not compiled again', async ($, on) => {

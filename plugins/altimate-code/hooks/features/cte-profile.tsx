@@ -15,7 +15,7 @@ import { creditsRefusal, later, runTool } from '../altimate-cli'
 import { openTracked } from '../usage'
 import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, nameOfPath, rememberModelFile, readsAtStart, resolveModelFile } from '../model-file'
 import { setStatusPart } from '../status-line'
-import { clip, cteSpan, fit, fitMiddle, shortPath, sourceText } from '../sql-graph-view'
+import { clip, cteSpan, fit, fitMiddle, plain, shortPath, sourceText } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader } from '../desktop-kit'
@@ -337,7 +337,7 @@ export function register(on: On, context: FeatureContext) {
       } catch (error) {
         active = false
         await say($, `Could not open the pane: ${String(error)}`)
-        return { text: `Could not open Profile CTEs: ${String(error)}` }
+        return { text: `Could not open the CTEs pane: ${String(error)}` }
       }
       // The command answers now; the queries go on and the pane fills in.
       later($, () => profile($, model, generation))
@@ -434,7 +434,7 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
         const selected = row === chosen
         const tint = row.status === 'failed' ? 'error' : row.tier ? colour[row.tier] : undefined
         const text = row.status === 'failed'
-          ? clip(`${line(selected ? '▸' : ' ', row.name, String(row.line), '✗ failed', '', '', '', '', '')}  ${row.error ?? ''}`, columns)
+          ? clip(`${line(selected ? '▸' : ' ', row.name, String(row.line), '✗ failed', '', '', '', '', '')}  ${plain(row.error ?? '')}`, columns)
           : line(selected ? '▸' : row.status === 'running' ? '…' : ' ', row.name, String(row.line), own(row), bar(row), row.tier ? TIER_WORD[row.tier] : '', share(row), row.status === 'done' ? ms(row.queryMs) : '', row.status === 'done' && row.rows !== undefined ? row.rows.toLocaleString('en-US') : '')
         return (
           <Button key={`${ROW}${rowId(row)}`} plain autoFocus={selected ? true : undefined} dimColor={row.status === 'pending'} onPress={() => select(rowId(row))}>
@@ -480,7 +480,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
     return (
       <Box flexDirection="column">
         {paneHeader({ Box, Text }, { key: 'cte-header', title: 'CTE timings' })}
-        {emptyState({ Box, Text }, { key: 'cte-empty', title: 'Nothing timed yet', body: "Ask Claude to time a dbt model's CTEs: each one is a warehouse query, and the timings fill in here." })}
+        {emptyState({ Box, Text }, { key: 'cte-empty', title: 'Nothing timed yet', body: "Run /profile-ctes <model> to time a dbt model's CTEs: each one is a warehouse query, and the timings fill in here." })}
       </Box>
     )
   }
@@ -543,7 +543,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       {state.message && !(state.status === 'failed' && state.rows.length === 0) ? notice({ Box, Text }, { key: 'cte-message', tone: 'warning', text: state.message }) : null}
       {state.rows.length > 0 ? desktopTable({ Box, Text }, { key: 'cte-table', headers: ['CTE', 'Line', 'Own time', 'Total', 'Rows', 'Share'], max: [30, 6, 24, 12, 10, 8], rows }) : null}
       {ordered.filter(row => row.status === 'failed').map(row => (
-        <Text key={`failed-${row.clause}-${row.name}-${row.line}`} color="error">{row.name}: {row.error}</Text>
+        <Text key={`failed-${row.clause}-${row.name}-${row.line}`} color="error">{row.name}: {plain(row.error ?? '')}</Text>
       ))}
       {state.rows.length === 0 && state.status === 'done' ? emptyState({ Box, Text }, { key: 'cte-none', title: 'This model has no CTEs to time.' }) : null}
     </Box>

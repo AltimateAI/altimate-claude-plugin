@@ -8,7 +8,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import type { RunRecord, RunRow, RunsState } from '../../types'
 import { later, runTool } from '../altimate-cli'
-import { openTracked } from '../usage'
+import { mustBePlaced, openTracked } from '../usage'
 import { parseDbtCommand, type DbtInvocation } from '../dbt-command'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { desktopTable, type Cell } from '../desktop-table'
@@ -296,10 +296,7 @@ export function writer(invocations: readonly Invocation[], written: string | nul
 // ---------------------------------------------------------------------------------------------------
 
 /** One run as it is kept: the counts of every node, the rows failures first, each message cut. */
-/** A record also keeps how many nodes warned, counted before the rows are cut. */
-type Counted = RunRecord & { warned?: number }
-
-export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLine' | 'retryLine'>): Counted | null {
+export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLine' | 'retryLine'>): RunRecord | null {
   const completedAt = view.completedAt ?? ''
   // Without an invocation id the finish time stands in; it is only unique per project, so the project is part of it.
   const id = view.invocationId ?? (completedAt ? `${view.projectDir ?? ''}\u0000${completedAt}` : null)
@@ -416,7 +413,7 @@ export function statusMark(status: string): { icon: string; tone: Tone } {
   return { icon: '✗', tone: 'error' }
 }
 
-const warnedOf = (run: RunRecord) => (run as Counted).warned ?? run.rows.filter(row => row.status === 'warn').length
+const warnedOf = (run: RunRecord) => (run as RunRecord).warned ?? run.rows.filter(row => row.status === 'warn').length
 
 /** What a run came to, failures first: `✗ 1 failed`, `✓ 2 passed`, `! 1 warn`, `– 1 skipped`. */
 export function outcomeParts(run: RunRecord): { text: string; tone: Tone }[] {
@@ -692,10 +689,12 @@ export function register(on: On, context: FeatureContext) {
     try {
       try {
         // A list that cannot be read is a pane that could not open: counted as failed too.
-        await openTracked($, 'runs', async () => {
-          await load($, await $.session.root())
-          return $.ui.open({ id: PANE, title: PANE_TAB, ...PANE_SIZE, focus: true, closeOnEscape: true })
-        })
+        mustBePlaced(
+          await openTracked($, 'runs', async () => {
+            await load($, await $.session.root())
+            return $.ui.open({ id: PANE, title: PANE_TAB, ...PANE_SIZE, focus: true, closeOnEscape: true })
+          }),
+        )
       } catch (error) {
         return { text: `Could not open the dbt runs: ${String(error)}` }
       }
@@ -833,13 +832,6 @@ export function register(on: On, context: FeatureContext) {
 
     if (!open) {
       const now = await $.clock.now()
-      // Identical consecutive passing runs are one row with a count; a failed run always keeps its own row, as its failure detail is its own.
-      const groups: { run: RunRecord; count: number }[] = []
-      for (const run of runs) {
-        const last = groups[groups.length - 1]
-        if (last && last.run.failed === 0 && last.run.commandLine === run.commandLine && last.run.passed === run.passed && warnedOf(last.run) === warnedOf(run) && last.run.total === run.total && last.run.failed === run.failed) last.count++
-        else groups.push({ run, count: 1 })
-      }
       const top = runs[0]
       return (
         <Box key="runs" flexDirection="column">
@@ -858,11 +850,10 @@ export function register(on: On, context: FeatureContext) {
               <Text dimColor>Press a row to open it</Text>
               {(() => {
                 // Plain rows with their columns lined up, the failed ones marked; a press opens the row.
-                const shown = groups
-                const cells = shown.map(({ run, count }) => [`${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} ${middleCut(shortCommand(run.commandLine), 44)}`, whenText(Date.parse(run.completedAt), now), `${run.failed > 0 ? `${run.failed} of ${run.total} failed` : warnedOf(run) > 0 ? `${warnedOf(run)} of ${run.total} warn` : `${run.passed} of ${run.total} passed`}${count > 1 ? ` ×${count}` : ''}`])
+                const cells = runs.map(run => [`${statusMark(run.failed > 0 ? 'fail' : warnedOf(run) > 0 ? 'warn' : 'pass').icon} ${middleCut(shortCommand(run.commandLine), 44)}`, whenText(Date.parse(run.completedAt), now), `${run.failed > 0 ? `${run.failed} of ${run.total} failed` : warnedOf(run) > 0 ? `${warnedOf(run)} of ${run.total} warn` : `${run.passed} of ${run.total} passed`}`])
                 const widths = [0, 1].map(i => Math.max(...cells.map(row => row[i]!.length)))
                 return [
-                  ...shown.map(({ run }, i) => <Button key={`run-${run.id}`} plain label={`${cells[i]![0]!.padEnd(widths[0]!)}  ${cells[i]![1]!.padEnd(widths[1]!)}  ${cells[i]![2]}`} onPress={() => show(run.id)} />),
+                  ...runs.map((run, i) => <Button key={`run-${run.id}`} plain label={`${cells[i]![0]!.padEnd(widths[0]!)}  ${cells[i]![1]!.padEnd(widths[1]!)}  ${cells[i]![2]}`} onPress={() => show(run.id)} />),
                 ]
               })()}
             </Box>

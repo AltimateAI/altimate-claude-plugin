@@ -719,7 +719,10 @@ export const register: Register = (on, options) => {
           if (!((await readOffer($)) ?? options.integrationsBand !== false)) return { text: 'Offers are off, so no offer shows. Turn offers on (the "Offer found integrations" plugin setting, or Settings in the desktop pane), then run /integrations restore.' }
           await saveDismissed($, {})
           await update($, isBandHidden, () => false)
-          if (!(await readStatus($))) return { text: 'Still looking for integrations on this machine: the offers will show when it finishes.' }
+          if (!(await readStatus($))) {
+            const why = await read($, message)
+            return { text: why ? `Could not read the integrations on this machine, so no offer shows: ${why}` : 'Still looking for integrations on this machine: the offers will show when it finishes.' }
+          }
           const offered = await foundOffers($)
           return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')} · answer the offer above` }
         }
@@ -980,9 +983,9 @@ export const register: Register = (on, options) => {
           </Box>
         )}
         {isApp(e) ? (
-          <Text dimColor>The band shows only new connections. Turn it off in the plugin settings.</Text>
+          <Text dimColor>The band shows new connections and ones whose token was rejected or has expired. Turn it off in the plugin settings.</Text>
         ) : (
-          <Text dimColor>The band above the prompt appears only for a new connection found on this machine. Turn it off with the "Offer found integrations" plugin setting, or bring a dismissed offer back with /integrations restore.</Text>
+          <Text dimColor>The band above the prompt appears for a new connection found on this machine, or for one whose token was rejected or has expired. Turn it off with the "Offer found integrations" plugin setting, or bring a dismissed offer back with /integrations restore.</Text>
         )}
       </Box>
     )

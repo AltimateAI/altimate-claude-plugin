@@ -12,6 +12,7 @@ import {
   debugInfo,
   doctorNote,
   failuresFrom,
+  failureTouches,
   failuresFromText,
   logErrors,
   profilesError,
@@ -577,6 +578,7 @@ kitTest('a failed dbt command is read from run_results.json by node name, and fr
       path: 'models/schema.yml',
       failures: null,
       model: 'orders',
+      modelPath: 'models/orders.sql',
     },
   ])
   // Without the manifest, a test's name is still the part before its hash.
@@ -585,6 +587,22 @@ kitTest('a failed dbt command is read from run_results.json by node name, and fr
   expect(saysFailed(BUILD_FAILED)).toBe(true)
   expect(saysFailed('Done. PASS=11 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=11')).toBe(false)
   expect(logErrors(errorLog(BINDER))).toEqual([BINDER])
+})
+
+kitTest('a failed test keeps the version and the file of the model it is attached to, so an edit of that file touches it', () => {
+  const id = 'test.shop.not_null_orders_amount.106140f9fd'
+  const manifest = {
+    nodes: {
+      'model.shop.orders.v2': { name: 'orders', resource_type: 'model', version: 2, original_file_path: 'models/orders_v2.sql' },
+      [id]: { name: 'not_null_orders_amount', attached_node: 'model.shop.orders.v2', depends_on: { nodes: ['model.shop.orders.v2'] } },
+    },
+  }
+  const [failure] = failuresFrom({ results: [{ unique_id: id, status: 'fail', message: 'Got 1 result' }] }, manifest)
+  expect(failure!.model).toBe('orders.v2')
+  expect(failure!.modelPath).toBe('models/orders_v2.sql')
+  const stem = (path: string) => (path.split(/[\\/]/).pop() ?? path).replace(/\.[^.]+$/, '')
+  expect(failureTouches(failure!, new Set(['orders_v2']), stem)).toBe(true)
+  expect(failureTouches(failure!, new Set(['customers']), stem)).toBe(false)
 })
 
 kitTest('dbt commands are found behind a cd, a venv path or uv run, with their selection; other text is not one', () => {

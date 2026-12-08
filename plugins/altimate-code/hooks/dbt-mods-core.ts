@@ -573,6 +573,7 @@ export function failuresFrom(runResults: unknown, manifest?: { nodes?: Record<st
     if (status !== 'error' && status !== 'fail' && status !== 'runtime error') continue
     const id = String(one?.unique_id ?? '')
     const node = manifest?.nodes?.[id]
+    const attached = id.startsWith('test.') ? testModel(node, manifest) : null
     out.push({
       id,
       // A test's unique_id ends in a hash: its name is the part before it.
@@ -582,17 +583,21 @@ export function failuresFrom(runResults: unknown, manifest?: { nodes?: Record<st
       message: cutMessage(stripAnsi(String(one?.message ?? '')).trim()),
       path: typeof node?.original_file_path === 'string' ? node.original_file_path : null,
       failures: typeof one?.failures === 'number' ? one.failures : null,
-      ...(id.startsWith('test.') && testModel(node) && { model: testModel(node)! }),
+      ...(id.startsWith('test.') && attached && { model: attached.model, ...(attached.path && { modelPath: attached.path }) }),
     })
   }
   return out
 }
 
-/** The name of the node a manifest test node is attached to, or null when the manifest does not say. */
-function testModel(node: any): string | null {
+/** The name (with its version) and file of the node a manifest test node is attached to, or null when the manifest does not say. */
+function testModel(node: any, manifest?: { nodes?: Record<string, any> } | null): { model: string; path: string | null } | null {
   const nodes: unknown[] = Array.isArray(node?.depends_on?.nodes) ? node.depends_on.nodes : []
   const attached = typeof node?.attached_node === 'string' ? node.attached_node : nodes.find(one => typeof one === 'string' && /^(model|seed|snapshot)\./.test(one))
-  return typeof attached === 'string' ? attached.split('.')[2] || null : null
+  // A model version is a node of its own (`orders.v2`), and its file need not carry the model's name (`orders_v2.sql`).
+  const model = typeof attached === 'string' ? attached.split('.').slice(2).join('.') : ''
+  if (!model) return null
+  const path = manifest?.nodes?.[attached as string]?.original_file_path
+  return { model, path: typeof path === 'string' ? path : null }
 }
 
 /**
@@ -600,7 +605,7 @@ function testModel(node: any): string | null {
  * its own name); a test whose model is unknown is taken as related to every edited model.
  */
 export function failureTouches(one: DbtFailure, edited: ReadonlySet<string>, modelOfPath: (path: string) => string): boolean {
-  if (one.kind === 'test') return one.model ? edited.has(one.model) : true
+  if (one.kind === 'test') return one.model ? edited.has(one.model) || edited.has(modelOfPath(one.modelPath ?? '')) : true
   return edited.has(one.name) || edited.has(modelOfPath(one.path ?? ''))
 }
 
@@ -639,6 +644,7 @@ const PACKAGE_NAME = /^(?:dbt_utils|dbt_expectations)_/
 export function testParts(name: string, uniqueId: string, models: readonly string[] = []): { test: string; model: string } {
   if (!uniqueId.startsWith('test.')) return { test: '', model: name }
   const base = name.replace(/__.*$/, '')
+  // A singular test (no hash on its id) is not split, however it starts.
   if (uniqueId.split('.').length === 3) return { test: name, model: '' }
   for (const model of [...models].sort((a, b) => b.length - a.length)) {
     const at = base.indexOf(`_${model}`)
@@ -650,8 +656,7 @@ export function testParts(name: string, uniqueId: string, models: readonly strin
   }
   if (PACKAGE_NAME.test(name)) return { test: name, model: '' }
   const match = BUILTIN_NAME.exec(name)
-  // A singular test (no hash on its id) that happens to start like a generic one is not split.
-  if (!match || uniqueId.split('.').length === 3) return { test: name, model: '' }
+  if (!match) return { test: name, model: '' }
   return { test: match[1]!, model: match[2]! }
 }
 

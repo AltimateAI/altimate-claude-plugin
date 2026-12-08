@@ -114,3 +114,46 @@ test('with compile off a stale model is said so and dbt is never run; by default
   await localGraph(on.$, 'child', null)
   expect(on.compiles.count).toBeGreaterThan(0)
 })
+
+test('an installed package\'s ephemeral model edited after the compile makes the compiled SQL stale, by the file in dbt_packages', async () => {
+  const entries = (edited: number): Record<string, Entry> => ({
+    '/p/dbt_project.yml': YML,
+    '/p/target/manifest.json': manifest({
+      'model.shop.child': model('child', { depends_on: { nodes: ['model.pkg.eph'] } }),
+      'model.pkg.eph': { ...model('eph', { config: { materialized: 'ephemeral' }, depends_on: { nodes: [] } }), unique_id: 'model.pkg.eph', package_name: 'pkg' },
+    }),
+    '/p/target/compiled/shop/models/child.sql': { content: CHILD_SQL, mtimeMs: 2000 },
+    '/p/models/child.sql': { content: 'select * from {{ ref("eph") }}', mtimeMs: 1000 },
+    '/p/dbt_packages/pkg/models/eph.sql': { content: 'select 1 as id', mtimeMs: edited },
+  })
+  const stale = project(entries(3000))
+  expect('message' in (await localGraph(stale.$, 'child', null))).toBe(true)
+  expect(stale.compiles.count).toBeGreaterThan(0)
+  const fresh = project(entries(1000))
+  expect('graph' in (await localGraph(fresh.$, 'child', null))).toBe(true)
+  expect(fresh.compiles.count).toBe(0)
+})
+
+test('versions that share one file give the graph of the declared latest version, whatever the manifest order', async () => {
+  const versions = (order: number[]) => Object.fromEntries(order.map(v => [`model.shop.orders.v${v}`, model('orders', { unique_id: `model.shop.orders.v${v}`, version: v, latest_version: 2, original_file_path: 'models/orders.sql', compiled_code: `select ${v} as v` })]))
+  for (const order of [[1, 2], [2, 1]]) {
+    const { $ } = project({
+      '/p/dbt_project.yml': YML,
+      '/p/target/manifest.json': manifest(versions(order)),
+      '/p/models/orders.sql': { content: 'select 1', mtimeMs: 1000 },
+    })
+    const result = await localGraph($, 'orders', '/p/models/orders.sql')
+    expect('graph' in result && result.graph.nodes.map(node => node.nodeId)).toContain('model.shop.orders.v2')
+  }
+})
+
+test('a model typed in another case, or as the path of its file, is found in the manifest with no compile', async () => {
+  const { $, compiles } = project({
+    '/p/dbt_project.yml': YML,
+    '/p/target/manifest.json': manifest({ 'model.shop.orders': model('orders', { compiled_code: 'select 1 as id' }) }),
+    '/p/models/orders.sql': { content: 'select 1', mtimeMs: 1000 },
+  })
+  expect('graph' in (await localGraph($, 'Orders', null))).toBe(true)
+  expect('graph' in (await localGraph($, 'models/orders.sql', null))).toBe(true)
+  expect(compiles.count).toBe(0)
+})

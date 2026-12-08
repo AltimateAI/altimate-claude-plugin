@@ -63,7 +63,9 @@ altimate-claude-plugin/
 │       └── CHANGELOG.md         # plugin-specific changelog
 ├── tests/
 │   ├── resolve-cli.sh           # CLI resolver block check
-│   └── workspace-commands-hidden.sh  # disabled workspace commands stay absent
+│   ├── versions.sh              # plugin, marketplace and CHANGELOG name one version
+│   ├── workspace-commands-hidden.sh  # disabled workspace commands stay absent
+│   └── disabled-workspace/      # tests of the disabled hooks, kept for when they return
 ├── README.md                # repo overview
 ├── PRIVACY.md
 ├── TERMS.md

@@ -451,6 +451,7 @@ test('desktop: before any model the pane says what it needs', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: 'SQL graph' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'No model selected' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Run \/sql-graph <model> to graph the SQL/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -776,7 +777,7 @@ test('arrow keys keep moving the node selection when the SQL is long: the focus 
   await ui.unmount()
 })
 
-test('the SQL window moves with [ and ], stops at its ends, and starts at the top for another node', async ($, on) => {
+test('the SQL window moves with n and p, stops at its ends, and starts at the top for another node', async ($, on) => {
   const { clock } = await start($, on, { compiled: BIG })
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()

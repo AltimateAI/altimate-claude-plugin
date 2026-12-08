@@ -16,7 +16,7 @@ import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import { forgetModelFiles, readsAtStart, resolveModelFile } from '../model-file'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
-import { cellWidth, collapseBlankLines, cutNote, plain, plainLines, sourceText, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
+import { CLAUSE, cellWidth, collapseBlankLines, cutNote, plain, plainLines, sourceText, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader, section } from '../desktop-kit'
@@ -154,8 +154,6 @@ export function orderNodes(graph: SqlGraphView): SqlGraphView['nodes'] {
   }
   return ordered.length === graph.nodes.length ? ordered : graph.nodes
 }
-
-const CLAUSE = /^(?:(?:left|right|full|inner|cross|outer)\s+)*(?:join|group\s+by|order\s+by|where|having|qualify|union|limit|window)\b/i
 
 /** A node as the pane names it: a clause such as `GROUP BY x` by what it feeds, a final select that shares a CTE's name as "name (final select)". */
 export function nodeLabel(graph: SqlGraphView, node: SqlGraphView['nodes'][number], seen: ReadonlySet<string> = new Set()): string {
@@ -403,7 +401,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
     return (
       <Box key="sql-graph" flexDirection="column">
         {paneHeader({ Box, Text }, { key: 'sql-graph-header', title: PANE_TITLE })}
-        {emptyState({ Box, Text }, { key: 'sql-graph-empty', title: 'No model selected', body: 'Open or mention a dbt model, and ask Claude to graph its SQL.' })}
+        {emptyState({ Box, Text }, { key: 'sql-graph-empty', title: 'No model selected', body: 'Run /sql-graph <model> to graph the SQL of a dbt model.' })}
       </Box>
     )
   }

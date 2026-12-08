@@ -912,7 +912,7 @@ let turnNo = 0
 const bandTurn = new Map<string, number>()
 // The models the current turn has edited (file names without extension).
 const editedModels = new Set<string>()
-const modelOfPath = (path: string) => (path.split('/').pop() ?? path).replace(/\.[^.]+$/, '')
+const modelOfPath = (path: string) => basename(path).replace(/\.[^.]+$/, '')
 const bandIsStale = (key: string) => {
   const born = bandTurn.get(key)
   if (born === undefined) {
@@ -1066,7 +1066,7 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
         // A test goes with the model it is attached to, when the pass ran tests (a model run proves none); a version (`orders.v2`) is a node of its own, told by the unique id, so a
         // failure that records none is not taken for it, and a model's tests are not cleared by one of its versions.
         const named = new Set(select.split(/[\s|]+/).map(one => one.replace(/^[+@]+|\+\d*$/g, '')).filter(Boolean))
-        const answers = (one: (typeof current.failures)[number]) => [...named].some(word => (one.kind === 'test' ? (verb === 'test' || verb === 'build') && (word === (one.model ?? one.name) || word === one.name) : word === one.name || (/\.v\d+$/.test(word) && one.id.endsWith(`.${word}`))))
+        const answers = (one: (typeof current.failures)[number]) => [...named].some(word => (one.kind === 'test' ? (verb === 'test' || verb === 'build') && (word === (one.model ?? one.name) || word === one.model?.split('.')[0] || word === one.name) : word === one.name || (/\.v\d+$/.test(word) && one.id.endsWith(`.${word}`))))
         const left = current.failures.filter(one => one.kind === 'project' || !answers(one))
         if (left.length === 0) await update($, failureAtom, () => null)
         else if (left.length < current.failures.length) await update($, failureAtom, view => (view ? { ...view, failures: left } : view))
@@ -1213,7 +1213,7 @@ async function runShowWith($: EngineInterface, base: Omit<QueryResult, 'columns'
   }
 }
 
-/** /dbt-show's query: a model or SQL, 50 rows, with the project's dbt and default target. */
+/** /dbt-show's query: a model or SQL, 50 rows, with the project's dbt and the /defer and /target flags in effect. */
 async function runShow($: EngineInterface, root: string, select: string | null, inline: string | null, limit = SHOW_LIMIT, asked = generation) {
   const args = ['show', ...(select ? ['--select', select, '--indirect-selection', 'empty'] : ['--inline', inline ?? '']), '--limit', String(limit), '--output', 'json', '--log-format', 'json']
   const shown = await deferShowArgs($, root, args)
@@ -1940,7 +1940,7 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
     // A check from before a failed run no longer says the model is fine.
     if (failure && check && check.status !== 'running' && check.at < failure.at) check = null
     // Never two bands about different models: the newer one stays.
-    if (failure && check && !failure.failures.some(one => one.name === check!.model || one.model === check!.model)) {
+    if (failure && check && !failure.failures.some(one => one.name === check!.model || one.model?.split('.')[0] === check!.model)) {
       if (failure.at >= check.at) check = null
       else failure = null
     }
