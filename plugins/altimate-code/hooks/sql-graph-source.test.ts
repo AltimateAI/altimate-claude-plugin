@@ -172,6 +172,19 @@ test('a versioned model is found by the path of its own file, though the node is
   expect(compiles.count).toBe(0)
 })
 
+test('a versioned model named by its file stem, with its file given, is that version and needs no compile', async () => {
+  const versions = Object.fromEntries([1, 2].map(v => [`model.shop.orders.v${v}`, model('orders', { unique_id: `model.shop.orders.v${v}`, version: v, latest_version: 2, original_file_path: `models/orders_v${v}.sql`, compiled_code: `select ${v} as v` })]))
+  const { $, compiles } = project({
+    '/p/dbt_project.yml': YML,
+    '/p/target/manifest.json': manifest(versions),
+    '/p/models/orders_v1.sql': { content: 'select 1', mtimeMs: 1000 },
+    '/p/models/orders_v2.sql': { content: 'select 1', mtimeMs: 1000 },
+  })
+  const result = await localGraph($, 'orders_v1', '/p/models/orders_v1.sql')
+  expect('graph' in result && result.graph.nodes.map(node => node.nodeId)).toContain('model.shop.orders.v1')
+  expect(compiles.count).toBe(0)
+})
+
 test('an installed package\'s ephemeral model is checked in the folder packages-install-path names', async () => {
   const { $, compiles } = project({
     '/p/dbt_project.yml': { content: "name: 'shop'\npackages-install-path: vendor\n", mtimeMs: 100 },
@@ -252,4 +265,21 @@ test('a packages-install-path with a space in it is the folder an installed ephe
   })
   expect('message' in (await localGraph($, 'child', null))).toBe(true)
   expect(compiles.count).toBeGreaterThan(0)
+})
+
+test('a table a.b is not the table named "a.b": names are matched part by part', async () => {
+  const { $ } = project({
+    '/p/dbt_project.yml': YML,
+    '/p/target/manifest.json': manifest({
+      'model.shop.dotted': model('dotted', { relation_name: '"db"."main"."a.b"' }),
+      'model.shop.child': model('child', { depends_on: { nodes: [] } }),
+    }),
+    '/p/target/compiled/shop/models/child.sql': { content: 'select x from "db"."main"."a.b" join a.b on true', mtimeMs: 2000 },
+    '/p/models/child.sql': { content: 'select 1', mtimeMs: 1000 },
+    '/p/models/dotted.sql': { content: 'select 1', mtimeMs: 1000 },
+  })
+  const result = await localGraph($, 'child', '/p/models/child.sql')
+  const nodes = 'graph' in result ? result.graph.nodes : []
+  expect(nodes.filter(node => node.nodeId === 'model.shop.dotted')).toHaveLength(1)
+  expect(nodes.filter(node => node.id.startsWith('rel:'))).toHaveLength(2)
 })

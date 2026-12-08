@@ -282,3 +282,46 @@ test('a table function as the first FROM item or after a JOIN marks the block un
   const expression = analyse('select extract(year from created_at) as y from "db"."main"."stg_orders"')
   expect(expression.uncertain).toBe(false)
 })
+
+test('a fetch or offset clause ends the select list and is no column', async () => {
+  const final = async (sql: string) => (await buildGraph(sql, 'm', undefined, catalog))!.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)
+  expect(await final('select 1 as n fetch first 1 row only')).toEqual(['n'])
+  expect(await final('select 1 as n offset 0 rows')).toEqual(['n'])
+  expect(await final('with x as (select 1 as n fetch first 1 row only) select * from x')).toEqual(['n'])
+  expect(await final('select fetch from t')).toEqual(['fetch'])
+})
+
+test('a quoted name with a doubled quote is one name', async () => {
+  const graph = (await buildGraph('with "a""b" as (select 1 as x) select * from "a""b"', 'm', undefined, catalog))!
+  expect(graph).not.toBeNull()
+  expect(into(graph, 'final')).toEqual(['cte:a"b'])
+  expect(graph.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)).toEqual(['x'])
+})
+
+test('recursion is read from the WITH header, not from a comment or a string', async () => {
+  const graph = (await buildGraph('with events as (select 1 as id from events -- with recursive\n) select * from events', 'm', undefined, catalog))!
+  expect(names(graph)).toContain('rel:events')
+  expect(into(graph, 'cte:events')).toEqual(['rel:events'])
+  const real = (await buildGraph('with recursive t as (select 1 as n union all select n + 1 from t) select * from t', 'm', undefined, catalog))!
+  expect(into(real, 'cte:t')).toEqual([])
+})
+
+test('a quoted name differing only in case from a CTE is not that CTE, and the graph says it may be incomplete', async () => {
+  const graph = (await buildGraph('with "Orders" as (select 1 as id) select * from orders', 'm', undefined, catalog))!
+  expect(into(graph, 'final')).not.toContain('cte:Orders')
+  expect(graph.incomplete).toBe(true)
+  expect(graph.nodes.find(node => node.id === 'final')!.columns).toEqual([])
+})
+
+test('a table named "a.b" and the table a.b are two relations', async () => {
+  const graph = (await buildGraph('select l.id from "a.b" l join a.b r on l.id = r.id', 'm', undefined, catalog))!
+  expect(names(graph).filter(id => id.startsWith('rel:'))).toHaveLength(2)
+})
+
+test('a semi or anti join adds none of its right side\'s columns, and keeps its name', async () => {
+  for (const kind of ['semi', 'anti']) {
+    const graph = (await buildGraph(`select * from "db"."main"."stg_orders" o ${kind} join "db"."main"."stg_payments" p on o.order_id = p.order_id`, 'm', undefined, catalog))!
+    expect(graph.nodes.find(node => node.id === 'final')!.columns.map(column => column.name)).toEqual(['order_id', 'customer_id', 'order_date', 'status'])
+    expect(graph.nodes.some(node => node.name === `${kind.toUpperCase()} JOIN`)).toBe(true)
+  }
+})

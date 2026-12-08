@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Busy, Expanded, Form, IntegrationsStatus, Provider, ProviderId, WorkspaceChoice } from '../types'
 import { MISSING_BINARY, altimateCodeNotice, later, parseJson, runAltimate } from './altimate-cli'
+import { appOnly } from './dbt-mods-core'
 import { isApp, paneHeader, section } from './desktop-kit'
 import { featureBandLines, featuresSessionStart, registerFeatures } from './features'
 import { narrowBand, registerLineage, startLineage } from './lineage'
@@ -71,11 +72,15 @@ async function loadDismissed($: EngineInterface) {
   await update($, bandOffer, () => lastOffer)
 }
 
-/** Keeps the person's choice of offering new integrations, for this session and the next ones. */
-async function saveBandOffer($: EngineInterface, on: boolean) {
-  lastOffer = on
-  await update($, bandOffer, () => on)
-  await Promise.resolve().then(() => $.store.set(BAND_OFFER_KEY, on)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
+/**
+ * Keeps the person's choice of offering new integrations, for this session and the next ones. A choice that matches the
+ * plugin setting is no override: it is cleared, so the setting keeps deciding.
+ */
+async function saveBandOffer($: EngineInterface, on: boolean, setting: boolean) {
+  const kept = on === setting ? null : on
+  lastOffer = kept
+  await update($, bandOffer, () => kept)
+  await Promise.resolve().then(() => $.store.set(BAND_OFFER_KEY, kept)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
 }
 
 async function saveDismissed($: EngineInterface, next: Record<string, string>) {
@@ -737,8 +742,7 @@ export const register: Register = (on, options) => {
         void refresh($, 'detect')
 
         // On an app the pane opening is the feedback; the terminal keeps its line.
-        const surfaces = await $.session.surfaces().catch(() => [] as readonly string[])
-        return surfaces.length > 0 && !surfaces.includes('terminal') ? {} : { text: 'Altimate integrations opened in the side pane.' }
+        return (await appOnly($)) ? {} : { text: 'Altimate integrations opened in the side pane.' }
       } catch (error) {
         return { text: `Could not open Altimate integrations: ${String(error)}` }
       }
@@ -887,6 +891,7 @@ export const register: Register = (on, options) => {
         details: await read($, detailsOf),
         errorShown: await read($, errorDetails),
         offering,
+        bandSetting: options.integrationsBand !== false,
       })
     }
 
@@ -982,7 +987,7 @@ export const register: Register = (on, options) => {
             )}
           </Box>
         )}
-        <Text dimColor>The band above the prompt appears for a new connection found on this machine, or for one whose token was rejected or has expired. Turn it off with the "Offer found integrations" plugin setting, or bring a dismissed offer back with /integrations restore.</Text>
+        <Text dimColor>The band above the prompt appears for a new connection found on this machine, or for one whose token was rejected or has expired. Turn it off with the "Offer found integrations" plugin setting (a choice saved in the desktop pane's Settings overrides it), or bring a dismissed offer back with /integrations restore.</Text>
       </Box>
     )
   })
@@ -1203,6 +1208,8 @@ type DesktopState = {
   details: ProviderId | null
   errorShown: boolean
   offering: boolean
+  /** The plugin setting for the band, which a choice made in the pane overrides. */
+  bandSetting: boolean
 }
 
 /** Asks first, then disconnects: Cancel leaves the connection as it is. */
@@ -1227,7 +1234,7 @@ function rowActions($: EngineInterface, one: Provider, signedOut: boolean, kind:
     if (isFound) {
       if (!signedOut) list.push({ key: `${one.id}-use`, label: 'Connect', variant: 'primary', onPress: () => connectFound($, [one], false) })
       list.push({ key: `${one.id}-local`, label: 'Keep on this machine', variant: 'secondary', onPress: () => connectFound($, [one], true) })
-      if (one.state !== 'connected') list.push(addCredentials(true))
+      if (!listedAbove(one)) list.push(addCredentials(true))
     } else list.push(addCredentials(false))
     return list
   }
@@ -1255,17 +1262,19 @@ function rowActions($: EngineInterface, one: Provider, signedOut: boolean, kind:
   return list
 }
 
+/** A connection that is also offered a found credential sits in Available as well as above: its form, Details and Add credentials belong to the row above. */
+const listedAbove = (one: Provider) => one.state === 'connected' || one.state === 'expired' || one.state === 'rejected'
+
 /** The credential behind a row, with its raw name: shown only once the row's Details are open. */
-function detailLines(one: Provider): string[] {
+function detailLines(one: Provider, source: Provider['source']): string[] {
   const lines: string[] = []
-  const source = one.found?.source ?? one.source
   if (source) lines.push(source.kind === 'env' ? `Credential: ${source.label} environment variable` : `Credential: from ${sourceText(source)}`)
   if (one.note) lines.push(one.note)
   return lines
 }
 
 function desktopPane($: EngineInterface, state: DesktopState) {
-  const { ui, current, running, note, open, fields, inForm, draft, choices, now, dismissedCount, details, errorShown, offering } = state
+  const { ui, current, running, note, open, fields, inForm, draft, choices, now, dismissedCount, details, errorShown, offering, bandSetting } = state
   const { Box, Button, Text, Link, Code, Select } = ui
 
   if (!current) {
@@ -1324,12 +1333,14 @@ function desktopPane($: EngineInterface, state: DesktopState) {
     const isAvailableFound = kind === 'available' && (one.state === 'detected' || !!one.found)
     const source = isAvailableFound ? (one.found?.source ?? one.source) : one.source
     const account = isAvailableFound ? (one.found?.account ?? one.account) : one.account
-    const expiry = expiryNote(one, now)
+    // A rejected token is not about to expire, it has stopped working: only a date already past still says something.
+    const dated = expiryNote(one, now)
+    const expiry = one.state === 'rejected' && dated?.tone === 'warning' ? null : dated
     const dot = kind === 'attention' ? '⚠' : kind === 'connected' ? '●' : isAvailableFound ? '◐' : '○'
     const dotColor = kind === 'attention' ? (expiry?.tone === 'error' || one.state === 'expired' ? 'error' : 'warning') : kind === 'connected' ? 'success' : isAvailableFound ? 'warning' : 'inactive'
     const busyHere = running?.provider === one.id
     const buttons = busyHere ? [] : rowActions($, one, signedOut, kind)
-    const withDetails = detailLines(one).length > 0 && !(kind === 'available' && one.state === 'connected') && !busyHere
+    const withDetails = detailLines(one, source).length > 0 && !(kind === 'available' && listedAbove(one)) && !busyHere
     const sharing = kind === 'available' ? '' : kind === 'attention' && !expiry ? 'Credentials stopped working' : kind === 'attention' ? '' : sharingText(one, signedOut ? '' : tenant, linked)
     const sub = [source ? (kind === 'available' ? `Found in ${sourceText(source)}` : sourceFrom(source)) : kind === 'available' ? 'Not set up on this machine' : '', sharing].filter(Boolean).join(' · ')
     return (
@@ -1342,7 +1353,7 @@ function desktopPane($: EngineInterface, state: DesktopState) {
           </Text>
           {sub !== '' && <Text dimColor>{sub}</Text>}
           {expiry && kind !== 'available' && <Text color={expiry.tone}>{expiry.text}</Text>}
-          {details === one.id && !(kind === 'available' && one.state === 'connected') && detailLines(one).map((line, i) => <Text key={`${one.id}-line-${i}`} dimColor>{line}</Text>)}
+          {details === one.id && !(kind === 'available' && listedAbove(one)) && detailLines(one, source).map((line, i) => <Text key={`${one.id}-line-${i}`} dimColor>{line}</Text>)}
         </Box>
         {busyHere ? (
           <Text color="warning">{running!.label}</Text>
@@ -1364,7 +1375,7 @@ function desktopPane($: EngineInterface, state: DesktopState) {
 
   // The connect or update form opens under its own row.
   const formFor = (one: Provider, kind: 'attention' | 'connected' | 'available') =>
-    open?.provider === one.id && (kind !== 'available' || one.state !== 'connected') ? (
+    open?.provider === one.id && (kind !== 'available' || !listedAbove(one)) ? (
       <Box key={`form-${kind}-${one.id}`} flexDirection="column" marginTop={1}>
         <Text weight="bold">{open.mode === 'update' ? `Update ${one.name}` : `Connect ${one.name}`}</Text>
         {formBlock($, { ui, one, open, fields, inForm, draft, running, signedOut, indent: '' })}
@@ -1424,7 +1435,7 @@ function desktopPane($: EngineInterface, state: DesktopState) {
                   { value: 'off', label: 'Off' },
                 ]}
                 value={offering ? 'on' : 'off'}
-                onSelect={(value: string) => later($, () => saveBandOffer($, value === 'on'))}
+                onSelect={(value: string) => later($, () => saveBandOffer($, value === 'on', bandSetting))}
               />
             )}
             {dismissedCount > 0 &&

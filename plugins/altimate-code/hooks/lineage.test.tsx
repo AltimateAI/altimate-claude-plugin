@@ -7,7 +7,7 @@ const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name
 import { commandDir } from './bash-edits'
 import { isApp } from './desktop-kit'
 import { buildGraph, subgraph } from './lineage-graph'
-import { colNote } from './lineage'
+import { colNote, desktopNote } from './lineage'
 import { MANIFEST } from './lineage-graph.test'
 import { nothingToReport } from './inert-features'
 
@@ -3303,6 +3303,31 @@ test('desktop: Try again after an unreadable manifest keeps the .column the comm
   await ui.unmount()
 })
 
+test('desktop: the note for lineage read from the SQL files keeps the limit of a partial scan', () => {
+  const whole = "No target/manifest.json: lineage from the SQL files' ref() and source(). Run `dbt parse` for columns and dashboards."
+  const partial = "No target/manifest.json: lineage from the SQL files' ref() and source(), the first 5000 files only. Run `dbt parse` for columns and dashboards."
+  expect(desktopNote(whole).text).toBe('No target/manifest.json: lineage from the SQL files only.')
+  expect(desktopNote(partial)).toEqual({ text: 'No target/manifest.json: lineage from the first 5000 SQL files only, so some models may be missing.', run: 'parse', retry: false })
+})
+
+test('desktop: Try again after a failed ask retries that ask, not the model already shown', async ($, on) => {
+  let broken = false
+  let manifestMtime = 1
+  const { clock } = await start($, on, { mtime: () => manifestMtime, holdRead: path => (broken && path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as any)
+  await clock.settle()
+  manifestMtime = 2
+  broken = true
+  await $.command.run({ command: 'lineage', args: 'stg_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as any)
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  broken = false
+  await ui.press({ key: 'lineage-message-retry' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^stg_orders$/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('desktop: Try again in a new conversation does not look up the model the last one asked for', async ($, on) => {
   let broken = true
   const { clock } = await start($, on, { holdRead: path => (broken && path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
@@ -3467,9 +3492,10 @@ test('[ and ] fold the side that has more than four models, and fold it back', a
 
 test('two presses of the same walk key before the pane moves leave the walk live', async ($, on) => {
   let armed = false
+  let entered = 0
   let release!: () => void
   const gate = new Promise<void>(resolve => (release = resolve))
-  const { clock } = await start($, on, { sqlFiles: WALK_FILES, holdExists: () => (armed ? gate : undefined) })
+  const { clock } = await start($, on, { sqlFiles: WALK_FILES, holdExists: () => (armed ? (entered++, gate) : undefined) })
   await $.tool.call({ tool: 'Read', file_path: `${ROOT}/models/stg_orders.sql` })
   await clock.settle()
   const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -3477,7 +3503,9 @@ test('two presses of the same walk key before the pane moves leave the walk live
   await ui.press({ key: 'lineage-down' })
   await ui.press({ key: 'lineage-down' })
   const settled = clock.settle()
-  await new Promise(resolve => setTimeout(resolve, 30))
+  // Both walks have reached the held lookup before it is released.
+  for (let i = 0; i < 500 && entered < 2; i++) await new Promise(resolve => setTimeout(resolve, 2))
+  expect(entered).toBeGreaterThanOrEqual(2)
   release()
   await settled
   await clock.settle()

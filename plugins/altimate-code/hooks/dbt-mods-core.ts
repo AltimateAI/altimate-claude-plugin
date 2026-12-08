@@ -1,6 +1,6 @@
-// What the dbt mods read from dbt's own output and files, with no engine calls: dbt's JSON log
-// lines, run_results.json, the manifest, `dbt --version` and `dbt debug`. Kept apart from the hooks so
-// each reading is tested on dbt's real output.
+// What the dbt mods read from dbt's own output and files: dbt's JSON log lines, run_results.json, the
+// manifest, `dbt --version` and `dbt debug`. Almost all of it is pure; only appOnly and shortHome ask the
+// engine. Kept apart from the hooks so each reading is tested on dbt's real output.
 import type { EngineInterface } from 'claude-code'
 
 import type { DbtFailure, DoctorCheck, ModelContext, QueryResult } from '../types'
@@ -779,6 +779,21 @@ function pieceVerdict(text: string): 'failed' | 'passed' | 'unknown' {
  *   false alarm that is accepted), and it never passes: nothing is cleared by it.
  */
 export function dbtVerdict(output: string, verbs: string[] = []): { failed: boolean; passed: boolean; mapped: boolean } {
+  const pieces = dbtPieces(output, verbs.length)
+  if (!pieces) {
+    const text = stripAnsi(logText(output))
+    return { failed: [...text.matchAll(SUMMARY)].some(one => Number(one[1]) > 0) || ERROR_TEXT.test(text), passed: false, mapped: false }
+  }
+  const counted = pieces.filter((_, i) => RUN_VERBS.includes(verbs[i]!)).map(pieceVerdict)
+  return { failed: counted.includes('failed'), passed: counted.length > 0 && counted.every(one => one === 'passed'), mapped: true }
+}
+
+/**
+ * The output of each of `count` dbt invocations, in order: a piece starts at its "Running with dbt=" line, and the
+ * text before the first header belongs to the first. Null when the headers are not one per invocation (a log tail, a
+ * command an `||` skipped), where the order cannot be trusted.
+ */
+export function dbtPieces(output: string, count: number): string[] | null {
   const text = stripAnsi(logText(output))
   const pieces: string[] = []
   let before = ''
@@ -787,10 +802,9 @@ export function dbtVerdict(output: string, verbs: string[] = []): { failed: bool
     if (pieces.length) pieces[pieces.length - 1] += `${line}\n`
     else before += `${line}\n`
   }
-  if (!pieces.length || pieces.length !== verbs.length) return { failed: [...text.matchAll(SUMMARY)].some(one => Number(one[1]) > 0) || ERROR_TEXT.test(text), passed: false, mapped: false }
+  if (!pieces.length || pieces.length !== count) return null
   pieces[0] = before + pieces[0]
-  const counted = pieces.filter((_, i) => RUN_VERBS.includes(verbs[i]!)).map(pieceVerdict)
-  return { failed: counted.includes('failed'), passed: counted.length > 0 && counted.every(one => one === 'passed'), mapped: true }
+  return pieces
 }
 
 export const saysFailed = (output: string, verbs: string[] = []): boolean => dbtVerdict(output, verbs).failed
@@ -1092,7 +1106,8 @@ export function showArgument(args: string): 'sql' | 'model' | 'neither' {
   const text = showBody(args)
   if (/^(?:select|with|from)(?:\s|\(|--|\/\*)/i.test(text)) return 'sql'
   if (text.startsWith('(')) return 'sql'
-  return /^[\w.+@:*,\/-]+$/.test(text) ? 'model' : 'neither'
+  // A word that starts with `-` would be read by dbt as a flag, not as what to select.
+  return /^[\w.+@:*,\/-]+$/.test(text) && !text.startsWith('-') ? 'model' : 'neither'
 }
 
 /** /dbt-show's argument without the comments and blanks in front of it. */

@@ -25,7 +25,7 @@ export interface Catalog {
   compiled(node: ManifestNode): Promise<string | null>
 }
 
-const PART = '"[^"]+"|`[^`]+`|\\[[^\\]]+\\]|[A-Za-z_][\\w$]*'
+const PART = '"(?:[^"]|"")+"|`(?:[^`]|``)+`|\\[(?:[^\\]]|\\]\\])+\\]|[A-Za-z_][\\w$]*'
 const TARGET = `(?:${PART})(?:\\s*\\.\\s*(?:${PART}))*`
 const KEYWORD = 'where|on|using|group|order|having|limit|union|except|intersect|left|right|full|inner|cross|outer|join|natural|window|qualify|lateral|tablesample|pivot|unpivot|offset|fetch|for|with|select|from|semi|anti|asof'
 const READ = new RegExp(`\\b(?:((?:(?:natural|left|right|full|inner|cross|outer|semi|anti|asof)\\s+)*)(join)|(from))\\s+(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'gi')
@@ -40,8 +40,13 @@ const EXPRESSION_FROM = new Set(['extract', 'substring', 'trim', 'overlay', 'pos
 const NOT_ALIAS = new Set(['end', 'null', 'true', 'false', 'over', 'filter', 'then', 'else', 'when', 'case', 'and', 'or', 'not', 'is', 'in', 'like', 'ilike', 'between', 'distinct', 'interval', 'asc', 'desc', 'nulls', 'first', 'last', 'respect', 'ignore'])
 const NEEDS_OPERAND = /(?:[-+*/%|=<>!,(&^~:]|\b(?:and|or|not|is|in|like|ilike|between|then|else|when|case|distinct|interval|cast|as|over|filter|within|group|by|order)\s*)$/i
 
-const unquote = (part: string) => part.replace(/^["`[]|["`\]]$/g, '').replace(//g, '(').replace(//g, ')')
+const unquote = (part: string) => {
+  const inner = part[0] === '"' ? part.slice(1, -1).replace(/""/g, '"') : part[0] === '`' ? part.slice(1, -1).replace(/``/g, '`') : part[0] === '[' ? part.slice(1, -1).replace(/\]\]/g, ']') : part
+  return inner.replace(/\ue000/g, '(').replace(/\ue001/g, ')')
+}
+const isQuoted = (part: string) => /^["`[]/.test(part)
 const partsOf = (target: string) => [...target.matchAll(PART_ONLY)].map(one => unquote(one[1]!))
+const anyQuoted = (target: string) => [...target.matchAll(PART_ONLY)].some(one => isQuoted(one[1]!))
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /** The end of the parenthesis that holds `index` (the SQL's end when it is at the top level). */
@@ -91,13 +96,14 @@ function enclosingFunction(bare: string, index: number): string {
   return ''
 }
 
-export type Parsed = { ctes: { name: string; body: string; names?: string[]; end?: number }[]; final: string }
+export type Parsed = { ctes: { name: string; quoted?: boolean; body: string; names?: string[]; end?: number }[]; final: string; recursive?: boolean }
 
 /** The statement as its WITH blocks and its final select; null when the WITH clause cannot be read to its end. */
 export function parseStatement(sql: string): Parsed | null {
   const bare = blanked(sql)
   const head = /^\s*with\s+(?:recursive\s+)?/i.exec(bare)
   if (!head) return { ctes: [], final: sql.trim().replace(/;\s*$/, '') }
+  const recursive = /\brecursive\s*$/i.test(head[0])
   const ctes: Parsed['ctes'] = []
   let at = head[0].length
   const open = new RegExp(`^\\s*(${PART})\\s*(?:\\(([^)]*)\\)\\s*)?as\\s*(?:not\\s+materialized\\s+|materialized\\s+)?\\(`, 'i')
@@ -112,17 +118,17 @@ export function parseStatement(sql: string): Parsed | null {
     }
     if (depth > 0) return null
     const names = m[2] === undefined ? undefined : m[2].split(',').map(one => unquote(one.trim()))
-    ctes.push({ name: unquote(m[1]!), body: sql.slice(at + m[0].length, i - 1).trim(), end: i, ...(names ? { names } : {}) })
+    ctes.push({ name: unquote(m[1]!), ...(isQuoted(m[1]!) ? { quoted: true } : {}), body: sql.slice(at + m[0].length, i - 1).trim(), end: i, ...(names ? { names } : {}) })
     at = i
     const comma = /^\s*,/.exec(bare.slice(at))
     if (!comma) break
     at += comma[0].length
   }
   const final = sql.slice(at).trim().replace(/;\s*$/, '')
-  return final ? { ctes, final } : null
+  return final ? { ctes, final, ...(recursive ? { recursive } : {}) } : null
 }
 
-export type Read = { parts: string[]; alias: string | null; join: string | null; depth: number; at: number }
+export type Read = { parts: string[]; quoted?: boolean; alias: string | null; join: string | null; depth: number; at: number }
 type Item = { star: string | null; modified: boolean; name: string; expression: string | null }
 export type Analysis = { reads: Read[]; group: string | null; items: Item[] | null; derived: boolean; sets: boolean; uncertain: boolean }
 
@@ -181,7 +187,7 @@ export function analyse(source: string): Analysis {
         continue
       }
       const part = (group: number) => names.slice(i + next.indices![group]![0], i + next.indices![group]![1])
-      reads.push({ parts: partsOf(part(1)), alias: next[2] ? unquote(part(2)) : null, join: null, depth: level, at: i })
+      reads.push({ parts: partsOf(part(1)), ...(anyQuoted(part(1)) ? { quoted: true } : {}), alias: next[2] ? unquote(part(2)) : null, join: null, depth: level, at: i })
       i += next[0].length - 1
     }
   }
@@ -189,9 +195,9 @@ export function analyse(source: string): Analysis {
     const index = m.index!
     const before = /([A-Za-z_]\w*)\s*$/.exec(bare.slice(0, index))?.[1]?.toLowerCase()
     if (m[3] && (EXPRESSION_FROM.has(enclosingFunction(bare, index)) || before === 'distinct')) continue
-    const mods = flat((m[1] ?? '').replace(/\b(?:natural|semi|anti|asof)\b\s*/gi, '')).toUpperCase()
+    const mods = flat(m[1] ?? '').toUpperCase()
     const text = (group: number) => names.slice(m.indices![group]![0], m.indices![group]![1])
-    reads.push({ parts: partsOf(text(4)), alias: m[5] ? unquote(text(5)) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]!, at: index })
+    reads.push({ parts: partsOf(text(4)), ...(anyQuoted(text(4)) ? { quoted: true } : {}), alias: m[5] ? unquote(text(5)) : null, join: m[2] ? `${mods ? `${mods} ` : ''}JOIN` : null, depth: depth[index]!, at: index })
     if (m[3]) commas(index + m[0].length, depth[index]!)
   }
   for (const m of bare.matchAll(FROM_FUNCTION)) {
@@ -228,7 +234,7 @@ export function analyse(source: string): Analysis {
   const group = topLevel(bare, depth, /\bgroup\s+by\b/i)
   let groupText: string | null = null
   if (group) {
-    const stop = topLevel(bare, depth, /\b(?:having|qualify|window|order\s+by|limit|union|intersect|except)\b/i, group.index + group.length)
+    const stop = topLevel(bare, depth, /\b(?:having|qualify|window|order\s+by|limit|union|intersect|except)\b|\boffset\s+[\d?$:(]|\bfetch\s+(?:first|next)\b/i, group.index + group.length)
     groupText = flat(sql.slice(group.index, stop ? stop.index : sql.length).replace(/;\s*$/, ''))
   }
   // The select list: after the first top-level `select` (and its `distinct`), up to the top-level `from`, else the statement's end.
@@ -236,7 +242,7 @@ export function analyse(source: string): Analysis {
   let items: Item[] | null = null
   if (select) {
     const start = select.index + select.length
-    const stop = topLevel(bare, depth, /(?<!\bdistinct\s+)\bfrom\b|\b(?:union|intersect|except|where|having|qualify|window|limit|order\s+by|group\s+by)\b/i, start)
+    const stop = topLevel(bare, depth, /(?<!\bdistinct\s+)\bfrom\b|\b(?:union|intersect|except|where|having|qualify|window|limit|order\s+by|group\s+by)\b|\boffset\s+[\d?$:(]|\bfetch\s+(?:first|next)\b/i, start)
     const end = stop ? stop.index : bare.length
     const pieces: string[] = []
     let from = start
@@ -256,6 +262,9 @@ export function analyse(source: string): Analysis {
   return { reads: reads.filter(read => !(read.parts.length === 1 && nested.some(scope => read.at >= (scope.names.get(read.parts[0]!.toLowerCase()) ?? Infinity) && read.at < scope.end))), group: groupText, items, derived, sets: set !== null, uncertain: nested.length > 0 || byName || lateral || tableFunction }
 }
 
+/** A relation's id: its parts as written, a part that holds a dot kept apart from the dots between parts. */
+const relationId = (parts: string[]) => `rel:${parts.map(part => (part.includes('.') ? `"${part}"` : part)).join('.').toLowerCase()}`
+
 /** A table written in the SQL, for the pane: the manifest's name for it, else as written. */
 export function relationLabel(node: ManifestNode | null, parts: string[]): string {
   if (node?.name) return node.resource_type === 'source' && node.source_name ? `${node.source_name}.${node.name}` : node.name
@@ -271,6 +280,19 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
   // Two blocks whose names differ only in case (quoted names) cannot be told apart here: nothing is shown rather than a wrong graph.
   if (new Set(parsed.ctes.map(cte => cte.name.toLowerCase())).size !== parsed.ctes.length) return null
   const memo = new Map<string, Promise<Column[] | null>>()
+  // A name that matches a CTE's only in letter case, with a quote on either side, may or may not be it: it is not bound, and the graph says so.
+  let clash = false
+  const bindCte = (read: Read, ctes: Parsed['ctes'], visible: (name: string) => boolean) => {
+    if (read.parts.length !== 1) return null
+    const name = read.parts[0]!
+    const cte = [...ctes].reverse().find(one => one.name.toLowerCase() === name.toLowerCase() && visible(one.name.toLowerCase()))
+    if (!cte) return null
+    if ((read.quoted || cte.quoted) && cte.name !== name) {
+      clash = true
+      return null
+    }
+    return cte
+  }
   // The tables being read right now: one that reads itself (an incremental model's `this`) or loops back has no columns to wait for.
   const active = new Set<string>()
 
@@ -299,10 +321,13 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
       if (!analysis.items) return null
       const order: { key: string; label: string; columns: Column[] | null }[] = []
       for (const read of analysis.reads.filter(one => one.depth === 0)) {
-        const own = read.parts.length === 1 ? known.cte.get(read.parts[0]!.toLowerCase()) : undefined
+        const bound = bindCte(read, statement.ctes, name => known.cte.has(name))
+        const own = bound ? known.cte.get(bound.name.toLowerCase()) : undefined
         const node = own === undefined ? catalog.find(read.parts) : null
         const columns = own !== undefined ? own : await tableColumns(node, depth)
         const label = relationLabel(node, read.parts)
+        // A semi or anti join only filters: its right side adds no column to a star.
+        if (read.join && /\b(?:semi|anti)\b/i.test(read.join)) continue
         const entry = { key: (read.alias ?? read.parts[read.parts.length - 1]!).toLowerCase(), label, columns }
         order.push(entry)
       }
@@ -350,16 +375,15 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
   const wire = async (id: string, analysis: Analysis, defined: Set<string>) => {
     let joins = 0
     for (const read of analysis.reads) {
-      const own = read.parts.length === 1 && defined.has(read.parts[0]!.toLowerCase())
+      const bound = bindCte(read, parsed.ctes, name => defined.has(name))
       let source: string
       let label: string
-      if (own) {
-        const name = parsed.ctes.find(cte => cte.name.toLowerCase() === read.parts[0]!.toLowerCase())!.name
-        source = `cte:${name}`
-        label = name
+      if (bound) {
+        source = `cte:${bound.name}`
+        label = bound.name
       } else {
         const found = catalog.find(read.parts)
-        source = found?.unique_id ? `rel:${found.unique_id}` : `rel:${read.parts.join('.').toLowerCase()}`
+        source = found?.unique_id ? `rel:${found.unique_id}` : relationId(read.parts)
         label = relationLabel(found, read.parts)
         const columns = await tableColumns(found, 0)
         add({ id: source, name: label, type: found?.resource_type ?? 'table', ...(found?.unique_id ? { nodeId: found.unique_id } : {}), sql: '', columns: columns ?? [] })
@@ -383,12 +407,12 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
     add({ id: `cte:${block.name}`, name: block.name, type: 'cte', sql: block.body, columns: block.columns ?? [] })
     // A block sees the blocks before it (a recursive one sees itself).
     const seen = new Set(defined)
-    if (/\bwith\s+recursive\b/i.test(sql)) seen.add(block.name.toLowerCase())
+    if (parsed.recursive) seen.add(block.name.toLowerCase())
     await wire(`cte:${block.name}`, block.analysis, seen)
     defined.add(block.name.toLowerCase())
   }
   add({ id: 'final', name: model, type: 'model', ...(nodeId ? { nodeId } : {}), sql: parsed.final, columns: done.final ?? [] })
   await wire('final', done.finalAnalysis, cteNames)
-  const incomplete = done.blocks.some(block => block.analysis.uncertain) || done.finalAnalysis.uncertain
+  const incomplete = clash || done.blocks.some(block => block.analysis.uncertain) || done.finalAnalysis.uncertain
   return incomplete ? { nodes, edges, incomplete } : { nodes, edges }
 }

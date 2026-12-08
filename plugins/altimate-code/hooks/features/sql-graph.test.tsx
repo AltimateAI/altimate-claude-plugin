@@ -22,7 +22,7 @@ const COMPILED = `with paid as (
 select order_id, amount from paid`
 const MODELS: [string, string][] = [['fct_orders', 'models/fct_orders.sql'], ['orders', 'models/orders.sql'], ['v', 'models/v.sql'], ['x', 'models/x.sql'], ['d', 'models/d.sql'], ['n', 'models/n.sql'], ['p', 'models/p.sql'], ['dim_a', 'models/marts/dim_a.sql']]
 
-type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; local?: boolean; unplaced?: boolean; answer?: Record<string, unknown>; fail?: string; sql?: string; noProject?: boolean; ok?: boolean; okOutput?: string; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string }
+type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
@@ -216,7 +216,7 @@ test('cteCount counts the CTEs a model defines, not words in comments or strings
 })
 
 test('/sql-graph <model> builds the graph once, with no tool run, and the pane lists the nodes in dependency order', async ($, on) => {
-  const { clock, cli, tools } = await start($, on)
+  const { clock, cli } = await start($, on)
   const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   expect(reply.text).toBe('The SQL graph for fct_orders is open.')
@@ -225,7 +225,7 @@ test('/sql-graph <model> builds the graph once, with no tool run, and the pane l
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: 'fct_orders.sql · 1 ref · 1 CTE · final select' })).toBeDefined()
-  // The backend lists fct_orders first; the pane draws each node after what feeds it.
+  // The pane draws each node after what feeds it.
   expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(['node-rel:model.shop.stg_orders', 'node-cte:paid', 'node-final'])
   // The first CTE is chosen: its row is marked, its columns are listed, and the keys that work are in the footer.
   expect(await ui.find({ type: 'Text', text: /^▸ .*paid\s+CTE\s+2\s+stg_orders$/ })).toBeDefined()

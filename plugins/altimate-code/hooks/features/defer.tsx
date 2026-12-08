@@ -455,7 +455,6 @@ function describe(state: DeferState | null): string {
   return [defer, target, others.length ? `Other targets: ${others.join(', ')}.` : null, `${on ? '/defer off' : state.stateDir ? '/defer on' : '/defer status'} · /target <name>`].filter(Boolean).join(' ')
 }
 
-const summary = describe
 
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {

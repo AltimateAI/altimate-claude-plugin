@@ -11,7 +11,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import type { DocsCandidate, DocsCoverageView, DocsGroup, DocsState, SqlGraphView } from '../../types'
 import { creditsRefusal, later, runTool, within } from '../altimate-cli'
-import { appOnly } from '../dbt-mods-core'
+import { appOnly, targetPath } from '../dbt-mods-core'
 import { projectRoot } from '../bash-edits'
 import { analyse } from '../sql-graph-local'
 import { localGraph } from '../sql-graph-source'
@@ -31,6 +31,8 @@ const COMMAND = 'propagate'
 export const ROUND_MS = 3_500
 // How long a trace that missed the edit's round may keep going in the background.
 const LATE_MS = 60_000
+// How long /propagate waits for the trace of the column it was asked about.
+const COMMAND_TRACE_MS = 20_000
 // The most descriptions one edit traces.
 const MAX_COLUMNS = 3
 // The most pending descriptions the pane keeps.
@@ -61,6 +63,7 @@ let conversation = 0
 // The latest edit of each schema file: a trace that goes on in the background belongs to one edit, and a later edit replaces it.
 const latestEdit = new Map<string, number>()
 const MAX_EDITS_KEPT = 50
+const UNRATED = 'this altimate-code does not rate how each downstream column comes from the traced one, so no description can be offered to copy: npm i -g @altimateai/altimate-code'
 let editSeq = 0
 // The latest /propagate request: an older one that finishes later must not publish or withdraw anything.
 let propagateSeq = 0
@@ -488,8 +491,14 @@ async function sortByDescription($: EngineInterface, project: { root: string; mo
   // The schema file as it is now beats the manifest, which is as old as the last dbt compile.
   const files = new Map<string, ReturnType<typeof describedColumns> | null>()
   const fromFile = async (node: RawNode | undefined, model: string, column: string): Promise<string | null> => {
-    const path = patchFileOf(project, node)
-    if (!path) return null
+    let path = patchFileOf(project, node)
+    // A schema file written since the last compile is not named by the manifest: found in the model folders.
+    if (!path) {
+      const found = await schemaFileWith($, project, model, column)
+      if (!found) return null
+      path = found.path
+      files.set(path, describedColumns(found.text))
+    }
     if (!files.has(path)) {
       const text = await $.fs.read(path).catch(() => null)
       files.set(path, text == null ? null : describedColumns(String(text)))
@@ -510,7 +519,7 @@ async function sortByDescription($: EngineInterface, project: { root: string; mo
 }
 
 /** The sentence that says what the other downstream columns already have, for what is not to be copied. */
-function leftOver(group: { model: string; column: string }, sorted: Sorted, docs: string[], untraced: string[]): string[] {
+function leftOver(sorted: Sorted, docs: string[], untraced: string[]): string[] {
   const out: string[] = []
   const names = (list: DocsCandidate[]) => list.map(one => `${one.model}.${one.column}`).join(', ')
   if (sorted.same.length) out.push(`${names(sorted.same)} already ${sorted.same.length === 1 ? 'uses' : 'use'} the same description${docNote(docs)}`)
@@ -577,9 +586,6 @@ export function sentGroups(groups: DocsGroup[], skipped: string[]): DocsGroup[] 
   return groups.filter(group => group.candidates.some(one => !skipped.includes(candidateKey(group, one))))
 }
 
-/** A group whose source is told apart from a model of the same name in another package or version by its unique id. */
-type SourcedGroup = DocsGroup & { id?: string }
-
 /** The request the pane's Apply sends: the files and columns to edit, for Claude to make the edits. */
 export function applyPrompt(groups: DocsGroup[], skipped: string[]): string | null {
   // Names come from the project, so each is written as a quoted string: data, not instructions.
@@ -589,7 +595,7 @@ export function applyPrompt(groups: DocsGroup[], skipped: string[]): string | nu
     const picked = group.candidates.filter(one => !skipped.includes(candidateKey(group, one)))
     blocks.push(
       [
-        `Take the description of ${name(group.model, group.column)}${(group as SourcedGroup).id ? ` (${JSON.stringify((group as SourcedGroup).id)})` : ''} as it is written in ${JSON.stringify(group.file)} (dbt project at ${JSON.stringify(group.manifest.replace(/\/target\/manifest\.json$/, ''))}), and put it on:`,
+        `Take the description of ${name(group.model, group.column)}${group.id ? ` (${JSON.stringify(group.id)})` : ''} as it is written in ${JSON.stringify(group.file)} (dbt project at ${JSON.stringify(group.manifest.replace(/\/[^/]+\/manifest\.json$/, ''))}), and put it on:`,
         ...picked.map(one => `- ${name(one.model, one.column)}${one.id ? ` (${JSON.stringify(one.id)})` : ''}, ${chosen.has(candidateKey(group, one)) ? 'the person chose this copy: put the description on it even if it has another now' : one.lens === 'Alias' ? 'renamed from it' : one.lens === UNSURE ? 'ticked by the person, though the lineage could not confirm it: read its SQL first and copy only if the column carries the value unchanged' : 'carried as is'}`),
       ].join('\n'),
     )
@@ -640,6 +646,12 @@ async function modelRef($: EngineInterface, project: Project, model: string, byF
   }
 }
 
+/** Where a project's manifest is: under its `target-path`, `target` when the project gives none. */
+const manifestIn = (root: string, yml: string) => {
+  const target = targetPath(yml)
+  return `${target.startsWith('/') ? target.replace(/\/+$/, '') : `${root}/${target.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`}/manifest.json`
+}
+
 /** The dbt project the file is a model file of: its closest dbt_project.yml above it, and the file under one of that project's model folders. */
 async function projectOf($: EngineInterface, file: string): Promise<Project | null> {
   const path = normal(file)
@@ -655,7 +667,7 @@ async function projectOf($: EngineInterface, file: string): Promise<Project | nu
         return path.startsWith(`${dir}/${name}/`)
       })
       const pkg = /^name:\s*['"]?([A-Za-z0-9_]+)['"]?\s*(?:#.*)?$/m.exec(text ?? '')?.[1]
-      return under ? { root: dir, manifest: `${dir}/target/manifest.json`, models: folders, docs: docsPaths(text ?? ''), ...(pkg && { package: pkg }) } : null
+      return under ? { root: dir, manifest: manifestIn(dir, text ?? ''), models: folders, docs: docsPaths(text ?? ''), ...(pkg && { package: pkg }) } : null
     }
     const up = dir.slice(0, dir.lastIndexOf('/'))
     if (up === dir) break
@@ -703,15 +715,13 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   })
   const changed = all.slice(0, MAX_COLUMNS)
   // This edit replaces any background trace of an earlier edit of the same columns (written, changed or removed here);
-  // an older call that resumes late never takes ownership back, and the newest few are kept (the columns this edit traces last, so they are never the ones let go).
+  // an older call that resumes late never takes ownership back. Only the columns this edit traces keep an entry (the newest few
+  // are kept): the others have no trace to own, so their entry is dropped, and it never pushes another edit's trace out.
   const editKey = (one: { model: string; column: string }) => `${fileKey}|${one.model}.${one.column}`
-  const touched = [
-    ...all.slice(changed.length),
-    ...describedColumns(file.before ?? '').filter(one => !written.has(`${one.model}.${one.column}`)),
-    ...changed,
-  ]
+  const untraced = [...all.slice(changed.length), ...describedColumns(file.before ?? '').filter(one => !written.has(`${one.model}.${one.column}`))]
   if (heldIn === conversation) {
-    for (const one of touched) {
+    for (const one of untraced) if ((latestEdit.get(editKey(one)) ?? 0) <= mine) latestEdit.delete(editKey(one))
+    for (const one of changed) {
       if ((latestEdit.get(editKey(one)) ?? 0) > mine) continue
       latestEdit.delete(editKey(one))
       latestEdit.set(editKey(one), mine)
@@ -773,9 +783,9 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       if (sorted.todo.length > candidates.length) lines.push(`◆ docs · ${plural(sorted.todo.length - candidates.length, 'more downstream column')} of ${label} ${sorted.todo.length - candidates.length === 1 ? 'is' : 'are'} not offered`)
       if (unrated && !saidOldReach) {
         saidOldReach = true
-        lines.push('◆ docs · this altimate-code does not rate how each downstream column comes from the traced one, so no description can be offered to copy: npm i -g @altimateai/altimate-code')
+        lines.push(`◆ docs · ${UNRATED}`)
       }
-      const said = leftOver(one, sorted, wanted.docs, untracedNames(result.metadata).filter(name => !candidates.some(c => c.model === name)))
+      const said = leftOver(sorted, wanted.docs, untracedNames(result.metadata).filter(name => !candidates.some(c => c.model === name)))
       if (!candidates.length) {
         const why = said.length ? said.join('; ') : unrated ? '' : 'no downstream column carries it'
         if (why) {
@@ -1273,7 +1283,7 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
   return { parent: hit[0]!, column: traced.column }
 }
 
-type Upstream = { node: RawNode; model: string; column: string; raw: string; file: string; candidate: DocsCandidate }
+type Upstream = { model: string; column: string; raw: string; file: string; candidate: DocsCandidate }
 
 /** The columns this one comes from, with the description each has now (the schema file beats the older manifest), and the models that have a column of this name but that the SQL does not settle. */
 async function upstreamOf($: EngineInterface, project: Project, manifest: LoadedManifest, node: RawNode, column: string): Promise<{ found: Upstream[]; unsure: string[] }> {
@@ -1300,7 +1310,7 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
     if (!known && !written && !(text != null && parent.name && new RegExp(`^\\s*-\\s+name:\\s*['\"]?${escapeRe(wanted)}['\"]?\\s*(?:#.*)?$`, 'im').test(modelBlock(String(text), parent.name))) ) return null
     const raw = written ? written.description : text != null ? '' : collapse(known?.description ?? '')
     const name = written?.column ?? known?.name ?? wanted
-    return { node: parent, model: parent.name!, column: name, raw, file: tidy(file ?? project.manifest), candidate: { model: parent.name!, id: parent.unique_id ?? '', column: name, lens: UNSURE } }
+    return { model: parent.name!, column: name, raw, file: tidy(file ?? project.manifest), candidate: { model: parent.name!, id: parent.unique_id ?? '', column: name, lens: UNSURE } }
   }
   // The parser's lineage names the parent column; otherwise nothing is offered and the models that have a column of that name are only listed.
   if (traced) {
@@ -1331,14 +1341,14 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   let seen: { project: Project; manifest: LoadedManifest } | null = null
   let missing = ''
   for (const root of roots) {
-    const path = `${root}/target/manifest.json`
+    const yaml = String((await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')) ?? '')
+    const path = manifestIn(root, yaml)
     const there = await $.fs.exists(path).catch(() => false)
     const loaded = there ? await loadManifest($, path) : null
     if (!loaded) {
       missing = there ? `${path} could not be read: it is not valid JSON, or larger than altimate-code reads.` : `${path} is missing: run \`dbt compile\` so the models can be found.`
       continue
     }
-    const yaml = String((await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')) ?? '')
     const pkg = /^name:\s*['"]?([A-Za-z0-9_]+)['"]?\s*(?:#.*)?$/m.exec(yaml)?.[1]
     const project: Project = { root, manifest: path, models: modelPaths(yaml), docs: docsPaths(yaml), ...(pkg && { package: pkg }) }
     const models = Object.values(loaded.nodes).filter(node => node.resource_type === 'model' && (!pkg || node.package_name === pkg))
@@ -1381,7 +1391,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
       shownText.set(`${project.manifest}|${source.raw}`, clip(plainText(said.text, MAX_SHOWN) + docNote(said.docs), MAX_SHOWN))
       const one: DocsCandidate = { model: target.model, ...(target.id && { id: target.id }), column: target.column, lens: UNSURE }
       // Copies from one column to several are one offer: a group is told by its source.
-      const group: SourcedGroup = made.find(g => g.model === source.model && g.column === source.column && ((g as SourcedGroup).id ?? '') === (source.id ?? '')) ?? { model: source.model, column: source.column, ...(source.id && { id: source.id }), description: source.raw, manifest: project.manifest, file: source.file, candidates: [] as DocsCandidate[] }
+      const group: DocsGroup = made.find(g => g.model === source.model && g.column === source.column && (g.id ?? '') === (source.id ?? '')) ?? { model: source.model, column: source.column, ...(source.id && { id: source.id }), description: source.raw, manifest: project.manifest, file: source.file, candidates: [] as DocsCandidate[] }
       if (!made.includes(group)) made.push(group)
       group.candidates.push(one)
       labels.set(candidateKey(group, one), `Copy ${source.model}.${source.column}'s description to ${target.model}.${target.column}`)
@@ -1449,7 +1459,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     return `${ownName}.${column2} has no description to copy.${doubt}`
   }
   const wanted = await resolveDescription($, project, manifest, raw)
-  const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: node.unique_id ?? (await modelRef($, project, ownName)), column: column2, change_type: 'modify' }, { until: (await $.clock.now()) + 20_000, cliOnly: true }).catch(() => null)
+  const result = await runTool($, 'impact_analysis', { manifest_path: project.manifest, model: node.unique_id ?? (await modelRef($, project, ownName)), column: column2, change_type: 'modify' }, { until: (await $.clock.now()) + COMMAND_TRACE_MS, cliOnly: true }).catch(() => null)
   const stale = `A newer /propagate request replaced this one.`
   const label = `${ownName}.${column2}`
   const head = `${label}: "${plainText(wanted.text)}"${docNote(wanted.docs)}`
@@ -1464,6 +1474,13 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const all = [...found.candidates, ...nameMatches(result.metadata, manifest, column2, found.candidates)]
   const sorted = await sortByDescription($, project, manifest, wanted.text, all)
   if (!current()) return `${head}\n${stale}`
+  // The description may have been changed or removed in its file while the trace ran.
+  if (yamlText != null && patch) {
+    const now = await $.fs.read(patch).catch(() => null)
+    if (now != null && describedColumns(String(now)).find(one => sameName(one.model, ownName) && sameName(one.column, column2))?.description !== raw) {
+      return `${head}\n${label} was changed while it was traced: run /propagate again.`
+    }
+  }
   const todo = sorted.todo.slice(0, MAX_CANDIDATES)
   const rows = [
     ...sorted.todo.map(one => `- ${one.model}.${one.column}: no description, ${one.lens === UNSURE ? 'may take it (not confirmed by the lineage)' : 'can take it'}`),
@@ -1472,6 +1489,12 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   ]
   const stuck = untracedNames(result.metadata).filter(name => !all.some(one => one.model === name))
   const tail = stuck.length ? [`${stuck.join(', ')} could not be traced: run \`dbt compile\` first.`] : []
+  if (!rows.length && found.unrated) {
+    // Without ratings the reach cannot say that no column below uses the description.
+    if (current()) note = `${label}: ${UNRATED}.`
+    await dropGroup(ownName, column2, project.manifest)
+    return [head, UNRATED, ...tail].join('\n')
+  }
   if (!rows.length) {
     const { found: above, unsure } = await upstreamOf($, project, manifest, node, column2)
     if (!above.length && unsure.length) {
@@ -1511,9 +1534,9 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     return [head, `No column below ${label} uses it.`, ...tail].join('\n')
   }
   if (!todo.length) {
-    if (current()) note = `${label}: ${leftOver({ model: ownName, column: column2 }, sorted, wanted.docs, stuck).join('; ')}.`
+    if (current()) note = `${label}: ${leftOver(sorted, wanted.docs, stuck).join('; ')}.`
     await dropGroup(ownName, column2, project.manifest)
-    return [head, `Nothing to copy: ${leftOver({ model: ownName, column: column2 }, sorted, wanted.docs, []).join('; ')}.`, ...rows, ...tail].join('\n')
+    return [head, `Nothing to copy: ${leftOver(sorted, wanted.docs, []).join('; ')}.`, ...rows, ...tail].join('\n')
   }
   if (current()) note = null
   shownText.set(`${project.manifest}|${raw}`, clip(plainText(wanted.text, MAX_SHOWN) + docNote(wanted.docs), MAX_SHOWN))

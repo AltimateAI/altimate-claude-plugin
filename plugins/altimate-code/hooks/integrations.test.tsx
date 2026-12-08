@@ -1141,6 +1141,46 @@ test('desktop: a variable name shows only inside Details', async ($, on) => {
   await pane.unmount()
 })
 
+test('desktop: a connected row\'s Details name its own credential, not the one found beside it', async ($, on) => {
+  const { start } = await offerSession(
+    $,
+    on,
+    [provider('github', 'GitHub', 'connected', { sync: 'synced', managed: false, source: { kind: 'browser', label: 'altimate sign-in' }, found: { source: { kind: 'env', label: 'GITHUB_TOKEN' }, account: 'other' } })],
+    new Map(),
+  )
+  await start()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'github-details' })
+  expect(await texts(pane, /^Credential: from Altimate sign-in$/)).toBe(true)
+  expect(await texts(pane, /GITHUB_TOKEN/)).toBe(false)
+  await pane.unmount()
+})
+
+test('desktop: a rejected token about to expire reads as stopped working, not as an expiry', async ($, on) => {
+  const now = Date.parse('2026-12-03T00:00:00Z')
+  const soon = new Date(now + 12 * 86_400_000 - 3_600_000).toISOString()
+  const { start } = await offerSession($, on, [provider('github', 'GitHub', 'rejected', { account: 'octo', expiresAt: soon, note: 'Token rejected' })], new Map(), false, undefined, now)
+  await start()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await texts(pane, /Credentials stopped working/)).toBe(true)
+  expect(await texts(pane, /Expires in/)).toBe(false)
+  await pane.unmount()
+})
+
+test('desktop: choosing what the plugin setting already says clears the saved choice, and a different one is kept', async ($, on) => {
+  const kept = new Map<string, unknown>([['integrations-band-offer', false]])
+  const { clock, start } = await offerSession($, on, FOUND, kept)
+  await start()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.select({ key: 'band-offers', value: 'on' })
+  await clock.settle()
+  expect(kept.get('integrations-band-offer')).toBeNull()
+  await pane.select({ key: 'band-offers', value: 'off' })
+  await clock.settle()
+  expect(kept.get('integrations-band-offer')).toBe(false)
+  await pane.unmount()
+})
+
 test('desktop: expiry shows only under 30 days, as "in N days", and an expired one in Needs attention', async ($, on) => {
   const now = Date.parse('2026-12-03T00:00:00Z')
   const clock = mock.clock(on, { now })
@@ -1223,7 +1263,7 @@ test('desktop: the Select turns the offer band off and on, over the plugin setti
   await off.unmount()
   await pane.select({ key: 'band-offers', value: 'on' })
   await clock.settle()
-  expect(kept.get('integrations-band-offer')).toBe(true)
+  expect(kept.get('integrations-band-offer')).toBeNull()
   const on_ = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
   expect(await on_.find({ key: 'connect-all' })).toBeDefined()
   await on_.unmount()
@@ -1483,3 +1523,16 @@ test('desktop: a connected provider with a credential found here shows its Add c
   expect(await pane.find({ key: 'form-available-github' })).toBeUndefined()
   await pane.unmount()
 })
+
+for (const state of ['expired', 'rejected']) {
+  test(`desktop: a ${state} unmanaged provider with a credential found here opens its form once, under the attention row`, async ($, on) => {
+    const { clock, start } = await offerSession($, on, [provider('github', 'GitHub', state, { managed: false, found: { source: { kind: 'cli', label: 'gh CLI' }, account: 'octo' } })], new Map())
+    await start()
+    const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await pane.press({ key: 'github-add' })
+    await clock.settle()
+    expect(await pane.find({ key: 'form-attention-github' })).toBeDefined()
+    expect(await pane.find({ key: 'form-available-github' })).toBeUndefined()
+    await pane.unmount()
+  })
+}

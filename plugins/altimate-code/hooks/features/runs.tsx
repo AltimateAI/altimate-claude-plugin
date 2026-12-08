@@ -12,7 +12,7 @@ import { mustBePlaced, openTracked } from '../usage'
 import { parseDbtCommand, type DbtInvocation } from '../dbt-command'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { desktopTable, type Cell } from '../desktop-table'
-import { appOnly, causeLine, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
+import { appOnly, causeLine, scrubDbt, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
 import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import type { BandUi, FeatureContext } from './index'
 
@@ -315,10 +315,13 @@ export function toRecord(view: RunView, invocation: Pick<Invocation, 'commandLin
     failed: view.failed,
     skipped: view.skipped,
     warned: view.results.filter(row => row.status === 'warn').length,
-    rows: rows.slice(0, MAX_ROWS).map(row => ({
-      ...row,
-      message: row.message === null ? null : row.message.length > MAX_MESSAGE ? `${row.message.slice(0, MAX_MESSAGE)}…` : row.message,
-    })),
+    // The CLI sends a bounded list of nodes: a warning past it is in the counts but not in the rows.
+    ...(view.results.length < view.total ? { cut: true } : {}),
+    rows: rows.slice(0, MAX_ROWS).map(row => {
+      // A message may quote the profile: cleaned before it is cut, so no cut can leave part of a value.
+      const message = row.message === null ? null : scrubDbt(row.message)
+      return { ...row, message: message === null ? null : message.length > MAX_MESSAGE ? `${message.slice(0, MAX_MESSAGE)}…` : message }
+    }),
   }
 }
 
@@ -413,7 +416,7 @@ export function statusMark(status: string): { icon: string; tone: Tone } {
   return { icon: '✗', tone: 'error' }
 }
 
-const warnedOf = (run: RunRecord) => (run as RunRecord).warned ?? run.rows.filter(row => row.status === 'warn').length
+const warnedOf = (run: RunRecord) => run.warned ?? run.rows.filter(row => row.status === 'warn').length
 
 /** What a run came to, failures first: `✗ 1 failed`, `✓ 2 passed`, `! 1 warn`, `– 1 skipped`. */
 export function outcomeParts(run: RunRecord): { text: string; tone: Tone }[] {
@@ -421,15 +424,10 @@ export function outcomeParts(run: RunRecord): { text: string; tone: Tone }[] {
   const passed = Math.max(0, run.passed - warned)
   const parts: { text: string; tone: Tone }[] = []
   if (run.failed > 0) parts.push({ text: `✗ ${run.failed} failed`, tone: 'error' })
-  if (passed > 0) parts.push({ text: `✓ ${passed} passed`, tone: 'success' })
+  if (passed > 0) parts.push({ text: `✓ ${passed} passed${run.cut ? ', some may warn' : ''}`, tone: 'success' })
   if (warned > 0) parts.push({ text: `! ${warned} warn`, tone: 'warning' })
   if (run.skipped > 0) parts.push({ text: `– ${run.skipped} skipped`, tone: undefined })
   return parts.length > 0 ? parts : [{ text: 'no results', tone: undefined }]
-}
-
-/** A run's header as one line: `dbt build · ✓ 3 passed · 0.2s · 5:43 PM`. */
-export function headline(run: RunRecord, now: number): string {
-  return [`dbt ${run.command}`, outcomeParts(run).map(part => part.text).join(' · '), seconds(run.elapsedSec), shortWhen(run.completedAt, now)].filter(Boolean).join(' · ')
 }
 
 /** A run's result rows, failures first, then the rest in run order. */
@@ -447,6 +445,11 @@ export function nodeLabel(row: RunRow, models: readonly string[], max: number): 
   const name = row.name || testLabelFromId(row.uniqueId) || row.uniqueId
   const parts = row.name && row.uniqueId.startsWith('test.') ? testParts(row.name, row.uniqueId, models) : null
   return middleCut(parts?.test && parts.model ? `${parts.test} · ${parts.model}` : name, max)
+}
+
+/** What Explain sends: the failed nodes of a run with their messages, cleaned of profile values first. */
+export function explainPrompt(commandLine: string, failedRows: readonly RunRow[]): string {
+  return `The dbt command \`${commandLine}\` had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(scrubDbt(row.message ?? ''), 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.`
 }
 
 /** The prompt a Re-run fills: the command in a fence. */
@@ -775,7 +778,6 @@ export function register(on: On, context: FeatureContext) {
       const rows = orderedRows(open)
       const at = Math.min(Math.max(0, state?.selected ?? 0), Math.max(0, rows.length - 1))
       const chosen = rows[at]
-      const select = (index: number) => update($, runsAtom, prev => (prev ? { ...prev, selected: index, note: null } : prev))
       const labels = rows.map(row => nodeLabel(row, models, 60))
       const retry = latest && failedRows.length > 0 && !!open.retryLine
       return (
@@ -821,7 +823,7 @@ export function register(on: On, context: FeatureContext) {
           <Box key="runs-buttons" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={2}>
             <Button key="runs-rerun" variant="secondary" label="Re-run" onPress={() => fill(asked(open.commandLine))} />
             {retry ? <Button key="runs-retry" variant="primary" label="Re-run failed" onPress={() => fill(asked(open.retryLine))} /> : null}
-            {failedRows.length > 0 ? <Button key="runs-ask" variant="secondary" label="Explain" onPress={() => later($, async () => void (await $.prompt.submit({ text: `The dbt command \`${open.commandLine}\` had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(row.message ?? '', 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.` })))} /> : null}
+            {failedRows.length > 0 ? <Button key="runs-ask" variant="secondary" label="Explain" onPress={() => later($, async () => void (await $.prompt.submit({ text: explainPrompt(open.commandLine, failedRows) })))} /> : null}
             <Box marginLeft={2}>
               <Button key="runs-back" plain label="Back" onPress={() => show(null)} />
             </Box>

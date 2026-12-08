@@ -904,8 +904,7 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false)
   const direct = kids(id)
   if (direct.length === 0) return [[{ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true }, { text: ' nothing reads this model', dim: true }]]
   // Drawn in the order the links were found, the order d walks them.
-  const ranked = direct
-  const shown = expanded ? ranked : ranked.slice(0, ranked.length > 4 ? 3 : 4)
+  const shown = expanded ? direct : direct.slice(0, direct.length > 4 ? 3 : 4)
   const width = Math.max(...shown.map(node => label(node).length))
   const indent = ' '.repeat(focus.name.length + 2)
   const rows: Segment[][] = shown.map((child, i) => {
@@ -934,8 +933,8 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false)
     }
     return row
   })
-  if (ranked.length > shown.length) {
-    const rest = ranked.slice(shown.length)
+  if (direct.length > shown.length) {
+    const rest = direct.slice(shown.length)
     const models = rest.filter(node => FOLLOWABLE.has(node.type)).length
     const others = rest.length - models
     rows.push([

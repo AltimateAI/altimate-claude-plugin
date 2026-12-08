@@ -1,8 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import type { RunRecord } from '../../types'
-import { testLabelFromId, testParts, whenText } from '../dbt-mods-core'
-import { fitStore, headline, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, middleCut, nodeLabel, orderedRows, outcomeParts, resultsInvocations, shortCommand, shortWhen, shownCommand, statusMark, summaryLine, toRecord, utf8Length, withRun, wrapCommand, writer } from './runs'
+import { clearRedactions, setRedactions, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
+import { explainPrompt, fitStore, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, middleCut, nodeLabel, orderedRows, outcomeParts, resultsInvocations, shortCommand, shortWhen, shownCommand, statusMark, summaryLine, toRecord, utf8Length, withRun, wrapCommand, writer } from './runs'
 
 const ROOT = '/repo'
 const T0 = Date.parse('2026-11-13T10:00:00.000Z')
@@ -1183,11 +1183,9 @@ test('the header is one summary line: failures first, a local short time, and th
   expect(outcomeParts(run).map(part => [part.text, part.tone])).toEqual([['✗ 1 failed', 'error'], ['✓ 2 passed', 'success']])
   const at = new Date(AFTER)
   const time = at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(/[  ]/g, ' ')
-  expect(headline(run, T0)).toBe(`dbt build · ✗ 1 failed · ✓ 2 passed · 4.2s · ${time}`)
   expect(shortWhen(AFTER, T0)).toBe(time)
   const later = T0 + 2 * 24 * 3600_000
   expect(shortWhen(AFTER, later)).toBe(`${at.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${time}`)
-  expect(headline(run, later)).toContain(', ')
   expect(shortWhen('not a date', T0)).toBe('')
   const passing = record([['model.shop.a', 'success', null], ['model.shop.b', 'warn', null], ['model.shop.c', 'skipped', null]])
   expect(outcomeParts(passing).map(part => [part.text, part.tone])).toEqual([['✓ 1 passed', 'success'], ['! 1 warn', 'warning'], ['– 1 skipped', undefined]])
@@ -1305,7 +1303,11 @@ test('terminal: every retained run is a row that opens, however many there are',
   await start($, on, () => view(`inv-many${n}`))
   for (n = 1; n <= 10; n++) await $.tool.call({ tool: 'Bash', command: `dbt build -s model_${n}` })
   const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await term.findAll({ type: 'Button' })).filter((one: any) => /dbt build/.test(String(one.props.label)))).toHaveLength(10)
+  const keys = (await term.findAll({ type: 'Button' })).map((one: any) => String(one.key)).filter(key => key.startsWith('run-inv-many'))
+  expect(keys).toHaveLength(10)
+  // The last row of the list opens to its nodes.
+  await term.press({ key: keys[keys.length - 1]! })
+  expect(await term.find({ key: 'row-0' })).toBeDefined()
   await term.unmount()
 })
 
@@ -1325,4 +1327,30 @@ test('/runs does not say the pane is open when Claude Code could not place it', 
   await start($, on, () => view('inv-1'), { unplaced: true })
   const reply: any = await $.command.run({ command: 'runs' })
   expect(reply.text).toBe('Could not open the dbt runs: Error: no room for a pane')
+})
+
+test('a profile value in a failure message is not kept in the run and not sent by Explain, whether the run is new or was stored before', () => {
+  const value = ['profile', 'sentinel', '42'].join('-')
+  const message = `Database Error: password ${value} was rejected`
+  setRedactions('/profile-of-another-project', [value])
+  try {
+    const run = toRecord(view('inv-secret', [['model.shop.orders', 'error', message]]) as any, { commandLine: 'dbt build', retryLine: null })!
+    expect(JSON.stringify(run)).not.toContain(value)
+    // A run stored before messages were cleaned still holds the value.
+    const stored = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message }]
+    const prompt = explainPrompt('dbt build', stored)
+    expect(prompt).not.toContain(value)
+    expect(prompt).toContain('orders')
+  } finally {
+    clearRedactions()
+  }
+})
+
+test('a run longer than the rows the CLI sends does not read as a clean pass when warnings could be among the rest', () => {
+  const rows: Row[] = Array.from({ length: MAX_ROWS }, (_, i) => [`model.shop.ok${i}`, 'success', null])
+  const full = view('inv-cut', rows) as any
+  const run = toRecord({ ...full, total: MAX_ROWS + 1, passed: MAX_ROWS + 1 }, { commandLine: 'dbt build', retryLine: null })!
+  expect(outcomeParts(run).map(part => part.text).join(' ')).toContain('some may warn')
+  const whole = toRecord(full, { commandLine: 'dbt build', retryLine: null })!
+  expect(outcomeParts(whole).map(part => part.text)).toEqual([`✓ ${MAX_ROWS} passed`])
 })

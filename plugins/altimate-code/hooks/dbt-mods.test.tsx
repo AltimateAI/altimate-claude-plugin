@@ -1907,12 +1907,14 @@ test('/dbt-show with defer on runs dbt show --defer --state <dir> and names the 
 })
 
 test('on Desktop the results pane says the query ran with defer, and the same line is kept for a saved result', async ($, on) => {
-  const { clock } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  const { clock, store } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
   const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /Ran with defer to prod/ })).toBeDefined()
   await ui.unmount()
+  // What was saved carries the same line: it shows again when the saved result is opened.
+  expect((store.get('dbt-results-history') as any[]).map(one => one.flags)).toEqual(['defer to prod'])
 })
 
 test('/dbt-show with a session target runs dbt show --target <name>', async ($, on) => {
@@ -2064,7 +2066,7 @@ test('/dbt-show runs a model or SQL only; a model name followed by prose runs no
   await $.command.run({ command: 'dbt-show', args: 'select-- why\n1' })
   await clock.settle()
   expect(runs.filter(argv => argv[1] === 'show').slice(before).map(argv => argv[2])).toEqual(['--inline', '--inline', '--inline', '--inline', '--inline'])
-  // The exact line from a spec: not SQL, so dbt is not run and no failure band is raised.
+  // A sentence about the feature, not SQL: dbt is not run and no failure band is raised.
   const count = runs.length
   const reply: any = await $.command.run({ command: 'dbt-show', args: 'customers opens a 50-row table pane' })
   await clock.settle()
@@ -6001,9 +6003,8 @@ test('the key line is the approved one: only keys that act, separated by dots', 
   await clock.settle()
   const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, bodyColumns: 81 } })
   const line = async () => {
-    const row = (await ui.findAll({ type: 'Button' })).filter((one: any) => one.props?.hotkey)
     const parts = (await ui.findAll({})).filter((one: any) => (one.type === 'Button' && one.props?.hotkey) || (one.type === 'Text' && one.text === '·'))
-    return parts.map((one: any) => (one.type === 'Text' ? '·' : `${one.props.hotkey} ${one.props.label}`)).join(' ') + (row.length ? '' : '')
+    return parts.map((one: any) => (one.type === 'Text' ? '·' : `${one.props.hotkey} ${one.props.label}`)).join(' ')
   }
   expect(await line()).toBe('h ← columns · l → columns · k ↑ row · j ↓ row · t record view')
   await pressHotkey(ui, 't', clock)
@@ -6036,5 +6037,48 @@ test('running the same wide query again starts the pane at the first columns and
   await run()
   expect(await ui.find({ type: 'Text', text: 'row 2 of 2' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /columns 1–\d+ of 50/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Re-run of Claude\'s dbt show after /target changed is its own history entry, and the bookmark of the first result stays with it', async ($, on) => {
+  const { runs, clock, setBash, store } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select orders` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  await ui.press({ key: 'results-bookmark' })
+  await clock.settle()
+  await $.command.run({ command: 'target', args: 'prod' })
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  expect(showRuns(runs).at(-1)).toContain('prod')
+  const history = store.get('dbt-results-history') as any[]
+  expect(history.map(one => one.bookmarked).sort()).toEqual([false, true])
+  expect(new Set(history.map(one => one.id)).size).toBe(2)
+  await ui.unmount()
+})
+
+test('desktop: a manifest that could not be fully checked is Unchecked, not Stale', async ($, on) => {
+  const { clock } = await start($, on, { interactive: true, unreadable: ['seeds'], files: { 'seeds/raw.csv': 'a' } })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Unchecked' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Stale' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a /clear puts the results pane back to its first rows and its table view', async ($, on) => {
+  const rows = Array.from({ length: 50 }, (_, i) => ({ id: i + 1, name: `order ${i + 1}` }))
+  const { clock } = await start($, on, { show: { rows } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...RESULTS, plugin: 'altimate-code', surface: 'desktop' })
+  await ui.press({ key: 'results-all' })
+  await clock.settle()
+  expect(label(await ui.find({ key: 'results-all' }))).toBe('Show first 20 rows')
+  await $.session.end({ reason: 'clear' } as any)
+  await clock.settle()
+  expect(label(await ui.find({ key: 'results-all' }))).toBe('Show all 50 rows')
   await ui.unmount()
 })

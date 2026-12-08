@@ -388,10 +388,8 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
   const top = Math.max(0, ...ordered.map(row => row.marginalMs ?? 0))
   const wide = columns >= 75
   const nameW = Math.max(10, Math.min(24, columns - (wide ? 65 : 49), Math.max(3, ...ordered.map(row => row.name.length))))
-  const share = (row: CteRow) => {
-    const total = ordered.reduce((sum, one) => sum + (one.marginalMs ?? 0), 0)
-    return row.marginalMs !== undefined && total > 0 ? `${Math.round((row.marginalMs / total) * 100)}%` : ''
-  }
+  const total = ordered.reduce((sum, one) => sum + (one.marginalMs ?? 0), 0)
+  const share = (row: CteRow) => (row.marginalMs !== undefined && total > 0 ? `${Math.round((row.marginalMs / total) * 100)}%` : '')
   const own = (row: CteRow) => (row.status === 'failed' ? 'failed' : row.marginalMs !== undefined ? (row.underReads ? '≈0 ms' : `+${ms(row.marginalMs)}`) : row.status === 'running' ? 'timing…' : row.status === 'done' ? 'unknown' : '')
   const line = (marker: string, name: string, at: string, time: string, bar: string, tier: string, pct: string, total: string, rows: string) =>
     clip(`${marker} ${fitMiddle(name, nameW, true)}  ${at.padStart(4)}  ${time.padStart(10)}  ${bar.padEnd(8)}  ${tier.padEnd(6)}  ${pct.padStart(5)}${wide ? `  ${total.padStart(8)}  ${rows.padStart(6)}` : ''}`.trimEnd(), columns)
@@ -445,7 +443,7 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
       {chosen && (
         <Box key="detail" flexDirection="column" marginTop={1}>
           <Text bold>{`${chosen.name} · line ${chosen.line}${tierWord ? ` · ${tierWord}` : ''}`}</Text>
-          {chosen.status === 'failed' && <Text color="error">{chosen.error}</Text>}
+          {chosen.status === 'failed' && <Text color="error">{plain(chosen.error ?? '')}</Text>}
           {chosen.marginalMs !== undefined && <Text>{chosen.underReads ? 'Its own part is about 0 ms: the CTEs it reads cost less inside this query.' : `Its own part is ${ms(chosen.marginalMs)} of ${ms(chosen.queryMs)} in total.`}</Text>}
           {chosen.status === 'done' && chosen.marginalMs === undefined && <Text>{`${ms(chosen.queryMs)} in total, own part unknown (a CTE before it failed).`}</Text>}
           {chosen.reads?.length ? <Text dimColor>{`Reads ${chosen.reads.map(at => state.rows[at]?.name).filter(Boolean).join(', ')}.`}</Text> : null}

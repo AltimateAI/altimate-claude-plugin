@@ -439,7 +439,7 @@ test('/scan-cost answers a known unsupported warehouse at once, in the same fold
   await $.tool.call(bash('dbt run -s orders'))
   await clock.settle()
   const answer: any = await $.command.run({ command: 'scan-cost', args: 'customers' } as any)
-  expect(answer.text).toContain('duckdb')
+  expect(answer.text).toBe('Scan cost estimates work with BigQuery only; this project uses duckdb.')
   expect(estimates).toEqual(['orders'])
 })
 

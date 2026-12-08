@@ -268,7 +268,8 @@ export async function runTool($: EngineInterface, name: string, args: Record<str
 export type CreditsRefusal = { message: string; url: string | null }
 
 const CREDITS_REFUSED = /\bstatus(?: code)?:? 402\b|\bHTTP[ /\d.]* 402\b|\b402 (?:Client Error: )?Payment Required|subscription limit/i
-const CREDITS_PAGE = /https:\/\/[A-Za-z0-9.-]+\/settings\/credits\b/
+// Only an Altimate instance's own page: the host of the link a server's text carries is checked, as it is not trusted.
+const CREDITS_PAGE = /https:\/\/[A-Za-z0-9][A-Za-z0-9-]*\.app\.myaltimate\.com\/settings\/credits\b/
 const RENEWS_ON = /renew\w*(?: automatically)? on (\d{1,2} [A-Za-z]{3,9}\.? \d{4})/i
 const INSTANCE_NAME = /^[A-Za-z0-9][A-Za-z0-9-]*$/
 

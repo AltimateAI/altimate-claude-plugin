@@ -4,7 +4,7 @@ import { orderNodes } from './features/sql-graph'
 import { cellWidth, fit, collapseBlankLines, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
 
 const node = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, name: id, type, sql: '', columns: [], ...extra })
-// The model of the live screenshot: two refs, four CTEs, a group by and a left join, and the final select.
+// A model with two refs, four CTEs, a group by and a left join, and the final select.
 const GRAPH: any = {
   nodes: [
     node('stg_orders', 'model', { columns: [1, 2, 3, 4].map(n => ({ name: `c${n}` })) }),
@@ -354,4 +354,19 @@ test('paneBudget: showing the SQL, or hiding it, never pushes the pane over the 
       }
   // No room for even one SQL row: it stays hidden and no key offers it.
   expect(paneBudget({ height: 24, fixed: 4, nodes: 19, columns: 20, reads: true, sqlTotal: 60, hasChosen: true, sqlOpen: true })).toMatchObject({ sqlHidden: true, canOpen: false })
+})
+
+test('a model that reads nothing has no refs, and its one select is the final select', () => {
+  for (const sql of [{ nodes: [node('final', 'model', { name: 'm (final select)' })], edges: [] }, { nodes: [node('unused', 'cte'), node('final', 'model')], edges: [] }]) {
+    const flow = foldGraph(sql as any, orderNodes)
+    expect(flowSummary(flow)).toBe('0 refs · ' + (flow.nodes.some(one => one.type === 'cte') ? '1 CTE' : '0 CTEs') + ' · final select')
+    expect(flowRows(sql as any, flow, text => text).find(row => row.id === 'final')!.kind).toBe('final select')
+  }
+})
+
+test('wrapSql does not rescan a very long token for every row it cuts', () => {
+  const start = performance.now()
+  const { rows } = wrapSql(`select ${'x'.repeat(60_000)} as v`, 1, 80)
+  expect(rows.length).toBeGreaterThan(500)
+  expect(performance.now() - start).toBeLessThan(3000)
 })

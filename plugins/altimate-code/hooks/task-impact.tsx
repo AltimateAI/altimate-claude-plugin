@@ -78,7 +78,8 @@ const planAtom = atom({ plugin: 'altimate-code', key: 'lineagePlanImpact' } as c
 const hiddenAtom = atom({ plugin: 'altimate-code', key: 'isLineageSummaryHidden' } as const, false)
 
 type Layout = { models: string[] }
-type GitStart = { top: string; dirty: Map<string, string | null> }
+/** `dirty`: the text at the task's start of each file already changed then, null when it was not there; `unreadable`: files that were there but could not be read, whose text before the task is unknown. */
+type GitStart = { top: string; dirty: Map<string, string | null>; unreadable: Set<string> }
 type RootState = { snapshot: string | null; layout: Layout; git: GitStart | null }
 // copies: the task's one copy per manifest, which a package and the project below it that installs it share.
 type Task = { roots: Map<string, Promise<RootState>>; originals: Map<string, { root: string; text: string; absent?: boolean }>; copies: Map<string, Promise<string | null>> }
@@ -161,8 +162,13 @@ function prepareRoot($: EngineInterface, t: Task, root: string): Promise<RootSta
     let gitStart: GitStart | null = null
     if (top) {
       const dirty = new Map<string, string | null>()
-      for (const abs of (await changedSql($, top, root, models)).slice(0, MAX_DIRTY)) dirty.set(abs, await $.fs.read(abs).catch(() => null))
-      gitStart = { top, dirty }
+      const unreadable = new Set<string>()
+      for (const abs of (await changedSql($, top, root, models)).slice(0, MAX_DIRTY)) {
+        const text = await $.fs.read(abs).then(String).catch(() => null)
+        if (text === null && (await $.fs.exists(abs).catch(() => true))) unreadable.add(abs)
+        dirty.set(abs, text)
+      }
+      gitStart = { top, dirty, unreadable }
     }
     return { snapshot, layout: models, git: gitStart }
   })()
@@ -181,10 +187,13 @@ async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[
     if (!state?.git) continue
     for (const abs of await changedSql($, state.git.top, root, state.layout)) {
       if (files.has(abs)) continue
+      if (state.git.unreadable.has(abs)) continue
       const atStart = state.git.dirty.get(abs)
       // Dirty at the start but past the number kept: what it was is unknown, so it is left out.
       if (atStart === undefined && state.git.dirty.size >= MAX_DIRTY) continue
       const shown = atStart !== undefined ? atStart : await git($, ['-C', state.git.top, 'show', `HEAD:${relative(state.git.top, abs)}`])
+      // No text in HEAD is a new file only when HEAD answers that the path is not there; a failed lookup says nothing.
+      if (shown === null && atStart === undefined && (await git($, ['-C', state.git.top, 'ls-tree', 'HEAD', '--', relative(state.git.top, abs)]))?.trim() !== '') continue
       const original = shown ?? ''
       // Not in HEAD and not dirty at the start: the file is new. One that was there empty is not.
       files.set(abs, { root, original, absent: atStart === null || (atStart === undefined && shown === null) })

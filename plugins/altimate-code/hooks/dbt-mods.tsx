@@ -1192,7 +1192,7 @@ async function showResult($: EngineInterface, result: QueryResult, open: boolean
   await remember($, result)
   if (!open || generation !== asked) return
   const request = paneRequest(RESULTS_SIZES)
-  // The conversation may have ended while the saved size was read.
+  // The conversation may have ended while the pane opened.
   if (generation === asked) await $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, closeOnEscape: true }).catch(() => null)
 }
 
@@ -1238,7 +1238,19 @@ async function rerun($: EngineInterface, query: QueryResult, asked = generation)
   // The profile the replayed command reads is the one its own flags name, from the folder it runs in.
   await ensureRedactions($, query.root, { dir: cwd, profilesDir: profilesDirOf(query.argv), profile: flagOf(query.argv, '--profile') })
   const shown = await deferShowArgs($, query.root, args)
-  return runShowWith($, query, () => runQueued($, query.root, async () => [executable, ...shown.args], { cwd, scratch: true }), asked, shown.note)
+  // The flags /defer and /target add make it another result than the one saved under this id: it is kept beside it, with the
+  // added flags part of its id, so it never replaces the earlier result or takes its bookmark.
+  const added = shown.args.slice(1, shown.args.length - args.length + 1)
+  return runShowWith($, added.length ? { ...query, id: withAddedFlags(query.id, added) } : query, () => runQueued($, query.root, async () => [executable, ...shown.args], { cwd, scratch: true }), asked, shown.note)
+}
+
+/** A replayed query's id with the flags the plugin added: its own id (root, folder, flags, environment) plus those flags, whichever run it came from. */
+function withAddedFlags(id: string, added: string[]): string {
+  try {
+    const parts = JSON.parse(id)
+    if (Array.isArray(parts) && parts.length >= 4) return JSON.stringify([...parts.slice(0, 4), added])
+  } catch {}
+  return JSON.stringify([id, added])
 }
 
 // ─── 12 · Model context, before Claude guesses ───────────────────────────────────────────────────────
@@ -1846,14 +1858,18 @@ export function dbtBusyNow($: EngineInterface) {
   return read($, dbtRunning)
 }
 
-/** Runs `dbt parse` or `dbt compile` where the doctor runs dbt, and says how it ended; true when the manifest was written. */
+/** Runs `dbt parse` or `dbt compile` where the doctor runs dbt, and says how it ended or why it did not start; true when the manifest was written. */
 export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'parse' | 'compile'): Promise<boolean> {
-  let claimed = false
+  let busy: string | null = null
   await update($, dbtRunning, current => {
-    claimed = !current
+    busy = current
     return current ?? `dbt ${sub}`
   })
-  if (!claimed) return false
+  // Another dbt command of a pane is still running: this one is not started, and the person is told why.
+  if (busy) {
+    $.ui.toast(`◆ ${busy} is still running: try dbt ${sub} again when it finishes.`, { timeoutMs: 6000 })
+    return false
+  }
   try {
     return await runDbtSubcommandNow($, root, sub)
   } finally {
@@ -2419,6 +2435,9 @@ export async function endDbtMods($: EngineInterface) {
   bandTurn.clear()
   await update($, checkAtom, () => null)
   await update($, failureAtom, () => null)
+  // The results pane's own view (column, row, record view, rows shown in full) belongs to the conversation that ended.
+  await update($, resultViewAtom, () => ({ id: '', col: 1, row: 0, record: false }))
+  await update($, detailsAtom, () => ({}))
 }
 
 /** A main-conversation turn started: the model context may have been compacted, so it is given again. A subagent's turn does not. */
@@ -2925,7 +2944,8 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
 /** The status a check shows on an app: a word, not an icon. */
 function checkWord(one: DoctorCheck): string {
   if (one.status === 'ok') return 'OK'
-  if (one.id === 'manifest') return /is missing/.test(one.detail) ? 'Missing' : 'Stale'
+  // A manifest with no change found, but not every file looked at, is not known to be stale.
+  if (one.id === 'manifest') return /is missing/.test(one.detail) ? 'Missing' : /^no change found/.test(one.detail) ? 'Unchecked' : 'Stale'
   if (one.id === 'packages') return 'Missing'
   return one.status === 'fail' ? 'Failed' : 'Warning'
 }

@@ -11,7 +11,7 @@ export type ModelContextToast = {
 
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-/** The toast for a model's context: the terminal keeps its line, an app reads it in plain words. */
+/** The toast for a model's context: a terminal line with depth words, and a shorter one in plain words for an app. */
 export function modelContextToastText(view: ModelContextToast, app: boolean): string {
   if (!app) {
     // The columns schema.yml lists, not the columns the model returns: said so, so a short list never reads as the model's.
@@ -19,5 +19,5 @@ export function modelContextToastText(view: ModelContextToast, app: boolean): st
     return `◆ model context · ${view.name}: ${view.materialized ?? 'model'} · ${count(view.columns, 'column')} in schema.yml · ${count(view.tests, 'test')} · ${levels(view.upstreamDepth, 'up')}, ${levels(view.downstreamDepth, 'down')}`
   }
   const upstream = view.upstreamDepth === 0 ? 'no upstream models' : `${count(view.upstreamDepth, 'level')} upstream`
-  return `◆ ${view.name}: ${view.materialized ?? 'model'} · ${count(view.columns, 'documented column')} · ${count(view.tests, 'test')} · ${upstream}`
+  return `◆ ${view.name}: ${view.materialized ?? 'model'} · ${count(view.columns, 'column')} in schema.yml · ${count(view.tests, 'test')} · ${upstream}`
 }

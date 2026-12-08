@@ -14,7 +14,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 import { runTool, within } from '../altimate-cli'
 import { featureUsed } from '../usage'
 import { parseDbtCommand, type DbtInvocation } from '../dbt-command'
-import { setStatusPart } from '../status-line'
+import { COST_HELD, setStatusPart } from '../status-line'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { CostState } from '../../types'
 import type { BandUi, FeatureContext } from './index'
@@ -59,7 +59,12 @@ let generation = 0
 let unsupportedSince: number | null = null
 /** The directory the session was in at the last gate pass: estimates, a hold and an allowance belong to that project. */
 let seenDir: string | null = null
+/** How long a warehouse found to have no dry run is taken as still so. */
 const UNSUPPORTED_KEEP_MS = 10 * 60_000
+/** Whether the finding of a warehouse with no dry run is still within its ten minutes. */
+async function unsupportedFresh($: EngineInterface): Promise<boolean> {
+  return unsupportedSince != null && (await $.clock.now()) - unsupportedSince < UNSUPPORTED_KEEP_MS
+}
 /** Commands that can rewrite a model, the project or its profile from the shell: an estimate made before one is not reused. */
 const MAY_CHANGE_PROJECT = /(^|[\s;&|(])(git\s+((-[Cc]|--git-dir|--namespace|--work-tree)\s+(\S+|"[^"]*"|'[^']*')\s+|-\S+\s+)*(checkout|restore|reset|stash|apply|clean|switch|merge|rebase|pull|cherry-pick|revert|am|worktree)|sed|awk|perl|python3?|node|bun|patch|mv|cp|rm|tee|touch|make|sh|bash|dd|ed|ex)(\s|$)|>/
 /** Commands that can move the session to another project or target without rewriting a file. */
@@ -173,8 +178,7 @@ export function register(on: On, context: FeatureContext) {
         const here = newLook()
         const dir = await sessionDir($, here, seenDir)
         const sameDir = !here.lost && (seenDir === null || dir === seenDir)
-        const fresh = unsupportedSince != null && (await $.clock.now()) - unsupportedSince < UNSUPPORTED_KEEP_MS
-        if (sameDir && fresh) return { text: onlyBigQuery(known) }
+        if (sameDir && (await unsupportedFresh($))) return { text: onlyBigQuery(known) }
         await forgetUnsupported($)
       }
       const began = await $.clock.now()
@@ -286,7 +290,7 @@ async function gate($: EngineInterface, e: BashCall, mine: { note?: object }): P
   // A warehouse with no dry run was found out already: the command is never held, and nothing is asked again,
   // until an edit or a command that can move the target, or time, says it may have changed.
   if (state.unsupportedAdapter) {
-    if (unsupportedSince != null && (await $.clock.now()) - unsupportedSince < UNSUPPORTED_KEEP_MS) return null
+    if (await unsupportedFresh($)) return null
     await forgetUnsupported($)
     state.unsupportedAdapter = null
   }
@@ -430,7 +434,7 @@ async function gate($: EngineInterface, e: BashCall, mine: { note?: object }): P
       return null
     }
     notes.delete(e.command)
-    await showStatus($, `scan held ≈ ${worst.display}`)
+    await showStatus($, `${COST_HELD} ≈ ${worst.display}`)
     // The hold is decided on the upper bound, and the display is the rounded point estimate: either can read
     // as not over the limit when the scan is just past it.
     const scanned =

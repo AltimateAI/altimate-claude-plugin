@@ -35,6 +35,9 @@ type Options = {
   openers?: Record<string, number>
   /** Files git sees as changed against HEAD, project-relative. */
   gitChanged?: () => string[]
+  lsTreeFails?: boolean
+  /** Files whose read fails while this returns true. */
+  readFails?: () => string[]
   /** HEAD's text per project-relative path. */
   head?: Record<string, string>
   noManifest?: boolean
@@ -53,9 +56,9 @@ type Options = {
   /** The conversation's first launch (`usage().startedAt`) and its prompts so far. */
   conversation?: () => number
   turns?: () => number
-  /** The CLI's whole answer for a call, in place of the usual one. */
   /** Holds each dbt process until it is released. */
   dbtHold?: () => Promise<void> | undefined
+  /** The CLI's whole answer for a call, in place of the usual one. */
   answer?: (args: Record<string, any>) => Answer | undefined | Promise<Answer | undefined>
 }
 type Answer = { status: string; output: string; metadata: Record<string, unknown> }
@@ -122,6 +125,7 @@ async function start($: any, on: any, options: Options = {}) {
   })
   on('fs.read', (_: unknown, e: { path: string }) => {
     reads.push(e.path)
+    if (options.readFails?.().includes(e.path)) throw new Error(`EIO ${e.path}`)
     if (e.path === MANIFEST) throw new Error('over 4 MiB')
     if (e.path in files) return { value: files[e.path] }
     if (writes.has(e.path)) return { value: writes.get(e.path) }
@@ -190,6 +194,11 @@ async function start($: any, on: any, options: Options = {}) {
       if (sub === 'rev-parse') return ok(`${ROOT}\n`)
       if (sub === 'diff') return ok((options.gitChanged?.() ?? []).join('\n'))
       if (sub === 'ls-files') return ok('')
+      if (sub === 'ls-tree') {
+        if (options.lsTreeFails) return { value: { exitCode: 128, stdout: '', stderr: 'fatal' } }
+        const path = argv[argv.length - 1]!
+        return ok(path in (options.head ?? {}) ? `100644 blob 0\t${path}\n` : '')
+      }
       if (sub === 'show') {
         const path = argv[4]!.replace(/^HEAD:/, '')
         return path in (options.head ?? {}) ? ok(options.head![path]) : { value: { exitCode: 128, stdout: '', stderr: 'no such path' } }
@@ -527,6 +536,31 @@ test('model files changed outside the edit tools are found through git, and only
     changed = ['models/fct_orders.sql', 'models/stg_payments.sql', 'macros/cents.sql', 'snapshots/orders_snap.sql']
   })
   expect(directional(tools).map(one => `${one.model}.${one.column}:${one.direction}`)).toEqual(['stg_payments.amount:downstream'])
+})
+
+test('a model already changed at the start whose text could not be read is not taken for a new one', async ($, on) => {
+  const changed: string[] = ['models/stg_payments.sql']
+  let reading = false
+  const { turn, files } = await start($, on, { gitChanged: () => changed, readFails: () => (reading ? [] : [STAGING]), head: { 'models/stg_payments.sql': PAYMENTS_SQL } })
+  await turn('t1', async () => {
+    reading = true
+    files[STAGING] = PAYMENTS_SQL.replace('amount_cents / 100 as amount', 'amount_cents / 100.0 as amount')
+  })
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /New model/ })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a model whose HEAD lookup fails is not taken for a new one', async ($, on) => {
+  const changed: string[] = []
+  const { turn, files } = await start($, on, { gitChanged: () => changed, lsTreeFails: true })
+  await turn('t1', async () => {
+    files[STAGING] = PAYMENTS_SQL.replace('amount_cents / 100 as amount', 'amount_cents / 100.0 as amount')
+    changed.push('models/stg_payments.sql')
+  })
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /New model/ })).toBeUndefined()
+  await band.unmount()
 })
 
 test('a change to no output column falls back to the model-level count', async ($, on) => {
@@ -1364,7 +1398,7 @@ test('desktop: two simultaneous presses of Run dbt compile run the command once'
   let held = false
   const gate = new Promise<void>(resolve => (release = resolve))
   const dbtHold = () => (held ? gate : undefined)
-  const { turn, runs, clock } = await start($, on, { openers: { dbt: 0 }, dbtHold, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
+  const { turn, runs, clock, toasts } = await start($, on, { openers: { dbt: 0 }, dbtHold, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
   await turn('t1', async () => {
     await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
   })
@@ -1376,6 +1410,8 @@ test('desktop: two simultaneous presses of Run dbt compile run the command once'
   await presses
   await clock.settle()
   expect(runs.filter(argv => argv.includes('compile') && argv.includes('dbt')).length).toBe(1)
+  // The press that found it running says so, instead of doing nothing.
+  expect(toasts.filter(text => /is still running: try dbt compile again/.test(text))).toHaveLength(1)
   await band.unmount()
 })
 

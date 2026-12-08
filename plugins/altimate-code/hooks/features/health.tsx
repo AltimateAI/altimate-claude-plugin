@@ -550,9 +550,14 @@ async function check($: EngineInterface): Promise<HealthRun> {
   }
   if (/unknown tool/i.test(result.text)) return { problem: NEEDS_CLI }
   const said = `${result.text ?? ''} ${typeof result.metadata?.error === 'string' ? result.metadata.error : ''}`
-  if (/datapilot/i.test(said) && /install|not found|no module|missing/i.test(said)) return { problem: NEEDS_DATAPILOT }
+  // The tool says which package is missing; a CLI that does not is told apart by the one sentence it has always used. An old
+  // DataPilot (its upgrade advice) or a failing import of its own keeps its own words.
+  if (result.metadata?.missing === 'altimate-datapilot-cli' || /^\s*DataPilot isn't installed in\b|\bno module named ['"]?datapilot\b/i.test(said)) return { problem: NEEDS_DATAPILOT }
   return { problem: `Project health: ${(result.text || 'no answer').split('\n')[0]}` }
 }
+
+/** The insight that two columns of one name in different models describe themselves differently: it is about the project, so an edit does not make it new. */
+const SAME_NAMED_COLUMNS = 'column_name_inconsistent_desc'
 
 async function drawStatus($: EngineInterface, issues: readonly HealthInsight[]) {
   const n = issues.length
@@ -632,7 +637,7 @@ async function loop($: EngineInterface, mine: number) {
         // A model dropped from a schema file that still documents others shows its new issues with no properties file: they are not found by that file either.
         if (base.baseline !== null && base.touched.some(f => /\.ya?ml$/i.test(f))) for (const i of run.insights) if (!i.properties && i.file) edited.add(i.uniqueId)
         // A baseline that lands after the edits cannot tell an inconsistency between same-named columns of several models from one the edit made: the check names it on whichever model it lists first, so it is held as already there.
-        const baseline = base.baseline ?? run.insights.filter(i => !edited.has(i.uniqueId) || i.name.toLowerCase() === 'column_name_inconsistent_desc').map(pairKey)
+        const baseline = base.baseline ?? run.insights.filter(i => !edited.has(i.uniqueId) || i.name.toLowerCase() === SAME_NAMED_COLUMNS).map(pairKey)
         const issues = newIssues(run.insights, baseline, edited)
         return { ...base, baseline, issues, running: false, problem: null }
       })

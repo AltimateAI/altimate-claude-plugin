@@ -331,8 +331,36 @@ export function outputColumnCount(sql: string): number | null {
   if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
   // A star is a run of columns the names do not count.
   if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\*/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'/g, ''))) return null
-  const count = selectItems(sql).size
-  return count > 0 ? count : null
+  return selectListLength(sql)
+}
+
+/** The items of the one select list, counted at the top level of its parentheses; null when Jinja sits in the list or no list is found. */
+function selectListLength(sql: string): number | null {
+  const bare = sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}/g, ' ')
+  const open = /\bselect\b(\s+(distinct|all)\b)?/i.exec(bare.replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g, m => ' '.repeat(m.length)))
+  if (!open) return null
+  const from = open.index + open[0].length
+  let depth = 0
+  let items = 1
+  let end = bare.length
+  for (let i = from; i < bare.length; i++) {
+    const ch = bare[i]!
+    const quote = ch === "'" || ch === '"' || ch === '`' ? ch : null
+    if (quote) {
+      const close = bare.indexOf(quote, i + 1)
+      i = close < 0 ? bare.length : close
+      continue
+    }
+    if (ch === '{' && (bare[i + 1] === '{' || bare[i + 1] === '%')) return null
+    if (ch === '(') depth++
+    else if (ch === ')') depth--
+    else if (depth === 0 && ch === ',') items++
+    else if (depth === 0 && /^from\b/i.test(bare.slice(i, i + 5)) && !/\w/.test(bare[i - 1] ?? ' ')) {
+      end = i
+      break
+    }
+  }
+  return end > from && bare.slice(from, end).trim() ? items : null
 }
 
 /** The band's view of a finished task. */
@@ -371,7 +399,6 @@ export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report:
 
 /** The band's lines, as text: what the summary says, for the log and for tests. */
 export function summaryLines(view: TaskSummaryView): string[] {
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   // A model the task created has one line of its own and no per-column lines: there was nothing before it to compare with.
   const fresh = view.models.filter(one => one.created)
   const changed = view.models.filter(one => !one.created)
@@ -409,7 +436,7 @@ export function summaryLines(view: TaskSummaryView): string[] {
       view.unseen ? `${plural(view.unseen, 'model')} may read it without naming it` : '',
       view.truncated ? 'the trace hit its limit' : '',
     ].filter(Boolean).join('; ')
-    if (why) lines.push(`⚠ Partly traced: ${why}`)
+    lines.push(`⚠ Partly traced: ${why}`)
   } else if (view.state === 'ready' && view.models.some(one => one.columns.some(col => col.reach)) && view.models.every(one => !one.more)) {
     lines.push('✓ Every downstream model was read')
   }
@@ -418,7 +445,6 @@ export function summaryLines(view: TaskSummaryView): string[] {
 
 /** The band's lines for a plan about to be approved or just approved: the models it names, at the model level. */
 export function planLines(view: PlanImpactView): string[] {
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   const total = view.models.length + view.more
   const lines = [`◆ Before this plan · it names ${plural(total, 'dbt model')}, nothing has changed yet`]
   for (const model of view.models) {
@@ -437,7 +463,6 @@ export function planLines(view: PlanImpactView): string[] {
 
 /** The plan's band as an app says it: what the plan touches, one row per model, with no jargon. */
 export function appPlanLines(view: PlanImpactView): string[] {
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   const total = view.models.length + view.more
   const lines = [`Before you approve: this plan touches ${plural(total, 'dbt model')}`]
   for (const model of view.models) {
@@ -504,7 +529,7 @@ export type ReportData = {
   /** Files that changed after the task ended. */
   movedOn: string[]
   defaultLevels: number
-  changes: { model: string; file: string; columns: ModelChange['columns'] }[]
+  changes: { model: string; file: string; columns: ModelChange['columns']; created?: boolean; columnCount?: number }[]
   focuses: ReportFocus[]
   consumers: ReportConsumers
 }
@@ -555,6 +580,7 @@ export function sectionOf(answer: ColumnAnswer | null, failed = false, stale = f
 }
 
 const count = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`
+const plural = (n: number, word: string) => count(n, word)
 
 function namesList(names: string[], max = 5): Words {
   const shown = names.slice(0, max)
@@ -730,10 +756,21 @@ export function focusOf(change: ModelChange, column: ModelChange['columns'][numb
   }
 }
 
+/** What the report says for a model the task created: it has no readers yet, and none of its directions was traced. */
+const createdWords = (change: ModelChange): Words => [
+  { code: change.model },
+  ` is a new model${change.columnCount ? ` with ${count(change.columnCount, 'column')}` : ''}. It did not exist before the task, so nothing reads it yet; no downstream check was made.`,
+]
+
 /** Everything the report draws, from the task's changes and their traces. */
 export function reportData(changes: ModelChange[], traces: ColumnTrace[], task: ReportTask): ReportData {
   const focuses: ReportFocus[] = []
   for (const change of changes) {
+    // A model the task created was not traced: one section says so, with no per-column failures.
+    if (change.created) {
+      focuses.push({ ...focusOf(change, null, undefined), impact: [createdWords(change)] })
+      continue
+    }
     if (change.columns.length === 0) focuses.push(focusOf(change, null, traces.find(one => sameModel(one, change) && one.column === null)))
     // Columns whose values the change alters, found by name in the manifest: each its own section.
     for (const trace of traces) if (trace.value && sameModel(trace, change) && trace.column) focuses.push(focusOf(change, { name: trace.column, before: null, after: null }, trace))
@@ -745,7 +782,7 @@ export function reportData(changes: ModelChange[], traces: ColumnTrace[], task: 
     lookup: null,
     ...task,
     defaultLevels: DEFAULT_LEVELS,
-    changes: changes.map(one => ({ model: one.model, file: one.file, columns: one.columns })),
+    changes: changes.map(one => ({ model: one.model, file: one.file, columns: one.columns, ...(one.created ? { created: true, ...(one.columnCount ? { columnCount: one.columnCount } : {}) } : {}) })),
     focuses,
     consumers: mergeConsumers(traces),
   }
@@ -954,6 +991,7 @@ function consumerItem(c){var l=el('li');if(c.url){var a=el('a',null,c.label);a.h
 var TIERS=[['carries','Read a model the value reaches'],['may_carry','Read a model that may carry it'],[null,'Read this model or one downstream of it']];
 function consumersPanel(){var c=DATA.consumers,p=el('div','panel consumers');p.appendChild(el('h2',null,'Who consumes it'));
   if(c.error)p.appendChild(el('div','empty','The project\\u2019s exposures could not be read: '+c.error));
+  else if(c.declared===null&&DATA.changes.length&&DATA.changes.every(function(x){return x.created}))p.appendChild(el('div','empty','The model is new in this task, so nothing reads it yet and its consumers were not checked.'));
   else if(c.declared===null)p.appendChild(el('div','empty','This version of altimate-code does not report exposures, so consumers are unknown.'));
   else if(c.declared===0)p.appendChild(el('div','empty','This dbt project declares no exposures, so no dashboards or other consumers can be named. That does not mean nothing reads these tables.'));
   else if(!c.list.length)p.appendChild(el('div','empty','This dbt project declares '+plural(c.declared,'exposure')+', but none reads this model or anything downstream of it.'));
@@ -964,7 +1002,7 @@ function render(){
   var bar=el('div','pathbar');bar.id='pathbar';var wrap=el('div','wrap');wrap.appendChild(bar);
   var top=el('header','top');top.appendChild(el('h1',null,DATA.title));top.appendChild(el('span','when',(DATA.lookup?'Report built '+DATA.builtAt:'Task finished '+DATA.finishedAt+' \\u00b7 report built '+DATA.builtAt)+' \\u00b7 read from '+DATA.manifest));wrap.appendChild(top);
   if(DATA.movedOn.length)wrap.appendChild(el('div','note warn','\\u26a0 Since this task ended, '+DATA.movedOn.join(', ')+(DATA.movedOn.length===1?' has':' have')+' changed. This report describes the task, not the files as they are now.'));
-  var ch=el('div','panel changes');ch.appendChild(el('h2',null,'What this task changed'));DATA.changes.forEach(function(c){var m=el('div','change-model mono',c.model);m.appendChild(el('span','file',c.file));ch.appendChild(m);if(!c.columns.length){ch.appendChild(el('div','empty','No output column changed (a filter or a join): only the model-level count applies.'));return}var d=el('div','diff');c.columns.forEach(function(col){d.appendChild(el('div','col-name mono',col.name));var was=el('div','was mono'+(col.before?'':' none'),col.before||'(not in the model before)');var now=el('div','now mono'+(col.after?'':' none'),col.after||'(removed)');if(col.before&&col.after&&col.before===col.after){d.appendChild(el('div','same','Expression unchanged; the column is named on a changed line.'));d.appendChild(el('div'))}else{d.appendChild(was);d.appendChild(now)}});ch.appendChild(d)});
+  var ch=el('div','panel changes');ch.appendChild(el('h2',null,'What this task changed'));DATA.changes.forEach(function(c){var m=el('div','change-model mono',c.model);m.appendChild(el('span','file',c.file));ch.appendChild(m);if(c.created){ch.appendChild(el('div','empty','New model'+(c.columnCount?' ('+plural(c.columnCount,'column')+')':'')+': it did not exist before the task, so there is nothing to compare with.'));return}if(!c.columns.length){ch.appendChild(el('div','empty','No output column changed (a filter or a join): only the model-level count applies.'));return}var d=el('div','diff');c.columns.forEach(function(col){d.appendChild(el('div','col-name mono',col.name));var was=el('div','was mono'+(col.before?'':' none'),col.before||'(not in the model before)');var now=el('div','now mono'+(col.after?'':' none'),col.after||'(removed)');if(col.before&&col.after&&col.before===col.after){d.appendChild(el('div','same','Expression unchanged; the column is named on a changed line.'));d.appendChild(el('div'))}else{d.appendChild(was);d.appendChild(now)}});ch.appendChild(d)});
   var page=el('div','page'),side=el('div','side'),main=el('div','main');page.appendChild(side);page.appendChild(main);
   side.appendChild(DATA.lookup?upstreamPanel():ch);side.appendChild(impactPanel());side.appendChild(consumersPanel());
   var deep=el('div','deep');deep.appendChild(el('h2',null,'Column by column'));deep.appendChild(el('p',null,'Two levels up and down, with more on request. Click any column to light up its path; the rest dims and stays on the page.'));main.appendChild(deep);
@@ -974,7 +1012,7 @@ function render(){
   if(r){stats.appendChild(stat(r.columns,'columns downstream',false,'Columns the value flows into, at every level'));stats.appendChild(stat(r.models,'models carry it',false,'Downstream models with a column the value flows into'));stats.appendChild(stat(r.ends,'end columns',false,'Columns the value reaches that nothing further downstream reads'));stats.appendChild(stat(r.mayCarry,'models may carry it',!r.mayCarry,'Downstream models the value wasn\\u2019t traced to, which nothing rules out: \\u201cMay carry it\\u201d below says why'))}
   stats.appendChild(stat(f.modelLevel,'models downstream (model level)',true,'Every model downstream of this one, whether or not the value reaches it'));main.appendChild(stats);
   var mayShown=!!(f.mayCarry&&(f.mayCarry.length||(r&&r.mayCarry)));
-  if(r&&(r.unresolved||r.truncated))main.appendChild(el('div','note warn','\\u26a0 Lower bound: '+[r.unresolved?plural(r.unresolved,'model')+' could not be read':'',r.truncated?'the trace hit its limit':''].filter(Boolean).join('; ')+'.'+(mayShown?' See \\u201cMay carry it\\u201d below.':'')));
+  if(r&&(r.unresolved||r.truncated))main.appendChild(el('div','note warn','\\u26a0 Partly traced: '+[r.unresolved?plural(r.unresolved,'model')+' could not be read':'',r.truncated?'the trace hit its limit':''].filter(Boolean).join('; ')+'.'+(mayShown?' See \\u201cMay carry it\\u201d below.':'')));
   else if(r)main.appendChild(el('div','note ok','\\u2713 Every downstream model was read.'));
   var inp=[];if(f.inputs.engine)inp.push('engine '+f.inputs.engine);inp.push(f.inputs.catalog?'with catalog types':'no catalog: types from the manifest');if(f.inputs.olderThanSql)inp.push('the manifest is older than the SQL');main.appendChild(el('div','inputs',inp.join(' \\u00b7 ')));
   var lg=el('div','legend');['=','~','\\u0192','\\u03a3','?'].forEach(function(g){var s=el('span');s.appendChild(glyph(g,false));s.appendChild(document.createTextNode(HOW[g]));lg.appendChild(s)});var bn=el('span');bn.appendChild(glyph('=',true));bn.appendChild(document.createTextNode('matched by name'));lg.appendChild(bn);var cb=el('span');cb.appendChild(el('span','badge c','C'));cb.appendChild(document.createTextNode(' contract enforced'));lg.appendChild(cb);

@@ -7,7 +7,8 @@ const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
 import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, modelPaths, plainText, sentGroups } from './docs'
 import { nothingToReport } from '../inert-features'
-import { playsClear, statusRowShows } from '../clear-state.testkit'
+import { playsClear } from '../clear-state.testkit'
+import { statusRowShows } from '../status-row.testkit'
 
 const ROOT = '/repo'
 /** What dbt compiles a model that reads exactly its parents into: one table per parent, as the manifest names it. */
@@ -342,7 +343,7 @@ async function start($: any, on: any, options: Options = {}) {
     if (options.refuse) return { drop: 'refused' }
     return { text: e.text }
   })
-  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path === `${ROOT}/dbt_project.yml` || ((e.path === SCHEMA && !options.newFile) || e.path === DOWNSTREAM) || (e.path.endsWith('/dbt_project.yml') && options.files?.[e.path] !== undefined) || (!options.noManifest && e.path === MANIFEST_PATH) }))
+  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path === `${ROOT}/dbt_project.yml` || ((e.path === SCHEMA && !options.newFile) || e.path === DOWNSTREAM) || (e.path.endsWith('/dbt_project.yml') && options.files?.[e.path] !== undefined) || (!options.noManifest && e.path === MANIFEST_PATH) || (e.path.endsWith('/manifest.json') && options.files?.[e.path] !== undefined) }))
   let checkManifestAt = 1
   on('fs.stat', (_: unknown, e: { path: string }) => ({ value: { kind: 'file', size: 100, mtimeMs: options.compiledStale && e.path.includes('/target/compiled/') ? 0 : options.editNewer && e.path.endsWith('.sql') ? 2 : e.path.includes('.altimate-plugin') ? checkManifestAt : 1, isLink: false } }))
   let heldManifest = options.holdManifest
@@ -1162,7 +1163,7 @@ test('a doc description a downstream column already has is not offered again, an
   const result: any = await $.tool.call(EDIT)
   await clock.settle()
   expect(result.context).toContain('◆ docs · stg_orders.customer_id: fct_orders.customer_id, dim_customers.id already use the same description (doc customer_key)')
-  expect(result.context).not.toContain('can take this description')
+  expect(result.context.join('\n')).not.toContain('can take this description')
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await pane.find({ type: 'Text', text: /already use the same description \(doc customer_key\)/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /has no description to copy/ })).toBeUndefined()
@@ -1940,4 +1941,76 @@ test('a trace of an older edit that finishes after a newer edit does not replace
   expect(await pane.find({ type: 'Text', text: 'The newer text.' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: 'The older text.' })).toBeUndefined()
   await pane.unmount()
+})
+
+test('a background trace of one file keeps its offer when a wide edit of another file follows', async ($, on) => {
+  const OTHER = `${ROOT}/models/staging/wide.yml`
+  const wide = (text: string) => `models:\n  - name: stg_payments\n    columns:\n${Array.from({ length: 60 }, (_, i) => `      - name: col_${String(i).padStart(2, '0')}\n        description: ${text}\n`).join('')}`
+  let reads = 0
+  const files: Record<string, string> = {
+    get [OTHER]() {
+      return reads++ === 0 ? wide('""') : wide('Some text.')
+    },
+  }
+  let release: () => void = () => undefined
+  const holdLaterManifest = new Promise<void>(resolve => { release = resolve })
+  const { clock } = await start($, on, { reachFailsOnce: true, manifest: NODES('', ''), holdLaterManifest, files })
+  await $.tool.call(EDIT)
+  // The first trace is back late and is building its offer when the wide edit of another file arrives.
+  await clock.settle()
+  await $.tool.call({ tool: 'Edit', file_path: OTHER, old_string: 'description: ""', new_string: 'description: Some text.' })
+  release()
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /The customer's key, as the shop issues it/ })).toBeDefined()
+  await pane.unmount()
+})
+
+test('/propagate does not offer a description that was removed from its file while the trace ran', async ($, on) => {
+  let removed = false
+  const files: Record<string, string> = {
+    get [SCHEMA]() {
+      return removed ? 'models:\n  - name: stg_orders\n    columns:\n      - name: customer_id\n' : ON_DEMAND
+    },
+  }
+  let release: () => void = () => undefined
+  const holdReach = new Promise<void>(resolve => { release = resolve })
+  const { clock } = await start($, on, { files, docs: DOCS, manifest: NODES('', ''), holdReach })
+  const running = propagate($, 'stg_orders.customer_id')
+  await clock.settle()
+  removed = true
+  release()
+  const out: any = await running
+  expect(out.text).not.toContain('can take it')
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Button', text: /fct_orders\.customer_id/ })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('/propagate reads a downstream description added to a schema file since the last compile', async ($, on) => {
+  const down = `${ROOT}/models/down.yml`
+  const files = { [down]: 'models:\n  - name: fct_orders\n    columns:\n      - name: customer_id\n        description: Already here.\n' }
+  const listing = { [`${ROOT}/models`]: [{ name: 'down.yml', kind: 'file' }] }
+  await start($, on, { schemaText: ON_DEMAND, docs: DOCS, manifest: NODES('', ''), files, listing })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(out.text).not.toContain('- fct_orders.customer_id: no description')
+  expect(out.text).toContain('- fct_orders.customer_id: a different description ("Already here."), left as it is')
+})
+
+test('/propagate finds the manifest under a custom target-path', async ($, on) => {
+  const files = {
+    [`${ROOT}/dbt_project.yml`]: "name: 'shop'\ntarget-path: build\n",
+    [`${ROOT}/build/manifest.json`]: JSON.stringify({ nodes: NODES('', ''), docs: DOCS }),
+  }
+  await start($, on, { schemaText: ON_DEMAND, noManifest: true, files })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(out.text).toContain('- fct_orders.customer_id: no description, can take it')
+})
+
+test('/propagate says the lineage ratings are missing instead of that no column uses the description', async ($, on) => {
+  const reach = { column_reach: { models: [{ name: 'fct_orders', unique_id: 'model.shop.fct_orders', columns: ['customer_id'] }], exposures: [] } }
+  await start($, on, { schemaText: ON_DEMAND, docs: DOCS, manifest: NODES('', ''), reach })
+  const out: any = await propagate($, 'stg_orders.customer_id')
+  expect(out.text).not.toContain('No column below')
+  expect(out.text).toContain('does not rate')
 })

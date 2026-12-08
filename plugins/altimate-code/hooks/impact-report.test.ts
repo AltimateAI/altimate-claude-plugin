@@ -17,6 +17,7 @@ import {
   mergeConsumers,
   type ModelChange,
   openersFor,
+  outputColumnCount,
   planLines,
   appPlanLines,
   reachOf,
@@ -330,6 +331,34 @@ describe('a column looked up by name', () => {
     expect(html).toContain("'Where it comes from'")
     expect(html).toContain("DATA.lookup?'Where it goes':'What to expect downstream'")
     expect(reportData([CHANGE], [TRACE], TASK).lookup).toBeNull()
+  })
+
+  test('counts a new model\'s select-list items, named or not, and gives up on Jinja in the list', () => {
+    expect(outputColumnCount('select order_id, coalesce(amount, 0) from orders')).toBe(2)
+    expect(outputColumnCount('select order_id, amount * 2 from orders')).toBe(2)
+    expect(outputColumnCount("{{ config(materialized='table') }}\nselect a, b, c from {{ ref('x') }}")).toBe(3)
+    expect(outputColumnCount("select {{ dbt_utils.star(ref('a')) }}, 1 as extra from {{ ref('a') }}")).toBeNull()
+  })
+
+  test('a report on a task that only created a model says so, with no per-column trace failures', () => {
+    const made: ModelChange = {
+      model: 'order_totals',
+      file: 'models/order_totals.sql',
+      root: '/repo',
+      created: true,
+      columnCount: 5,
+      columns: ['a', 'b', 'c', 'd', 'e'].map(name => ({ name, before: null, after: `${name}` })),
+    }
+    const data = reportData([made], [], TASK)
+    expect(data.focuses).toHaveLength(1)
+    expect(data.focuses[0]!.column).toBeNull()
+    expect(plain(data.focuses[0]!.impact)).toEqual(['`order_totals` is a new model with 5 columns. It did not exist before the task, so nothing reads it yet; no downstream check was made.'])
+    expect(data.focuses[0]!.down.error).toBeNull()
+    expect(data.focuses[0]!.up.error).toBeNull()
+    expect(data.changes[0]).toMatchObject({ created: true, columnCount: 5 })
+    const html = reportHtml(data)
+    expect(html).not.toContain('could not be traced')
+    expect(html).toContain('its consumers were not checked')
   })
 })
 

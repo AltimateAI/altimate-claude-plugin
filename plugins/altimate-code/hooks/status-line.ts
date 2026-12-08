@@ -22,13 +22,16 @@ export function statusLineOf(current: Record<string, string>): string | undefine
   return shown.join(' · ')
 }
 
+/** What the cost part starts with while a command is held for its scan size: the status line reads it as a problem. */
+export const COST_HELD = 'scan held'
+
 /**
  * Whether something is wrong: a provider needing attention, a newer altimate-code to install, a health issue or a held command. The engine draws a pinned
  * plugin line with a warning mark and the plugin's name, which is right for that and wrong for plain facts: the plain
  * facts go to the StatusLine row instead (see `plainStatusLine`).
  */
 export function isStatusProblem(current: Record<string, string>): boolean {
-  return /needs attention/.test(current.integrations ?? '') || Boolean(current.altimateCode) || Boolean(current.health) || /\bheld\b/.test(current.cost ?? '')
+  return /needs attention/.test(current.integrations ?? '') || Boolean(current.altimateCode) || Boolean(current.health) || (current.cost ?? '').startsWith(COST_HELD)
 }
 
 /** The line to draw as the status row when nothing is wrong; undefined otherwise (the pinned line carries it). */

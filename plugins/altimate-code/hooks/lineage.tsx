@@ -51,6 +51,7 @@ import {
   touchedColumns,
   upstreamArt,
   warehouseEdges,
+  sourceName,
 } from './lineage-graph'
 import { answerOf, carriersOf, type ColumnAnswer, mayCarryGroups, reachOf, unknownReach } from './impact-report'
 import { taskBeforeTool, taskTurnComplete, taskTurnStart } from './task-impact'
@@ -162,6 +163,7 @@ const newConversation = () => {
   forgetProjects()
   askedFor = null
   lastAsked = null
+  failedAsk = null
   // A follow started in the last conversation refuses at its claim: the new one owns the pane.
   conversationSeq = claimedSeq = ++startedSeq
 }
@@ -205,6 +207,8 @@ const relative = (root: string, path: string) => path.slice(root.length).replace
 let askedFor: string | null = null
 // The model the person last asked for by name: what Try again looks up when nothing is shown.
 let lastAsked: string | null = null
+// The ask that did not land and whose failure the pane still shows: Try again repeats it, not the model shown meanwhile.
+let failedAsk: string | null = null
 // The follow sequence when this conversation began: a follow from before it sets nothing of this one's.
 let conversationSeq = 0
 // Set once a dbt project is seen this session: until then an answer never walks the session's folder.
@@ -538,6 +542,8 @@ type FollowInput = {
 
 /** A follow; one Claude or the person started counts for the turn it started in, once it lands. */
 async function follow($: EngineInterface, given: FollowInput): Promise<boolean> {
+  // Only the person's own ask (/lineage <model>) keeps a failure to repeat; any other follow replaces what the pane shows.
+  if (!(given.open && given.dottedColumn)) failedAsk = null
   // A file spelled through `..` (a shell read from integration_tests) is the file it names.
   const input = given.file ? { ...given, file: normalize(given.file) } : given
   if (input.fromAnswer !== undefined) {
@@ -1321,9 +1327,10 @@ type Ui = { Box: any; Button: any; Text: any }
  * A pane note as the desktop says it: the "run X, then press r" hint becomes a short line and the command a button.
  * The notes themselves stay as they are, for the terminal and for Claude.
  */
-function desktopNote(text: string): { text: string; run: 'compile' | 'parse' | null; retry: boolean } {
+export function desktopNote(text: string): { text: string; run: 'compile' | 'parse' | null; retry: boolean } {
   const then = /^(.*?): run `dbt (compile|parse)`, then press r$/.exec(text)
   if (then) return { text: `${then[1]}.`, run: then[2] as 'compile' | 'parse', retry: false }
+  if (/, the first \d+ files only\. Run `dbt parse` for columns and dashboards\.$/.test(text)) return { text: `No target/manifest.json: lineage from the first ${/the first (\d+) files only/.exec(text)![1]} SQL files only, so some models may be missing.`, run: 'parse', retry: false }
   if (/ Run `dbt parse` for columns and dashboards\.$/.test(text)) return { text: 'No target/manifest.json: lineage from the SQL files only.', run: 'parse', retry: false }
   if (/ Press r to retry\.$/.test(text)) return { text: `${text.replace(/ Press r to retry\.$/, '').replace(/: is dbt still writing it\?$/, '')}.`, run: null, retry: true }
   const failed = /^(dbt_lineage|impact_analysis) failed: (.*)$/.exec(text)
@@ -1343,8 +1350,6 @@ const plainWords = (text: string) =>
     .replace(/\baltimate-code did not answer\b/g, 'Altimate did not answer')
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
-/** How a column source such as `"int_orders"."order_id"` reads on an app. */
-const sourceName = (source: string) => source.replace(/"/g, '')
 const RISK: Record<ImpactView['severity'], { text: string; tone: Tone }> = {
   SAFE: { text: 'Safe', tone: 'success' },
   LOW: { text: 'Low', tone: 'success' },
@@ -1475,7 +1480,9 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         // The reply says what the lookup found, when it lands in time; a slow one (a manifest read through
         // altimate-code) goes on, and the pane shows its answer. A message left from before is not this one's.
         await update($, messageAtom, () => null)
+        failedAsk = null
         const landed = await within($, COMMAND_WAIT_MS, follow($, { model, dottedColumn: true, open: true }))
+        if (landed === false) failedAsk = model
         // It did not land: the pane's message says why (no such model), else a newer lookup took the pane.
         if (landed === false) return { text: (await read($, messageAtom)) ?? `Altimate lineage did not open ${model}: a newer lookup took the pane.` }
         return { text: landed === null ? `Altimate lineage is looking up ${model}; the pane is ${where}.` : `Altimate lineage for ${model} is open ${where}.` }
@@ -1862,7 +1869,6 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // dashboards at the end, rather than a window with edges running off the right.
     const fitting = !viewChosen && view === 'graph' && !!drawn && drawn.canvas > room
     const fitted = fitting || knownWide !== undefined
-    const wide = fitting ? drawn!.canvas : (knownWide ?? 0)
     if (fitting) {
       if (tooWideCache.size >= 8) tooWideCache.delete(tooWideCache.keys().next().value!)
       tooWideCache.set(graphWindowKey, drawn!.canvas)
@@ -1934,7 +1940,13 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         if (session !== followSession || now?.model !== focus.model || now.manifest !== focus.manifest) return
         await follow($, { model: focus.model, refresh: true, walk: true })
       })
-    const reload = () => later($, async () => void (await follow($, { model: focus.model, refresh: true, walk: true })))
+    const reload = () =>
+      later($, async () => {
+        const asked = failedAsk
+        if (!asked) return void (await follow($, { model: focus.model, refresh: true, walk: true }))
+        failedAsk = null
+        if (!(await follow($, { model: asked, dottedColumn: true, open: true }))) failedAsk = asked
+      })
     const dbtBusy = await dbtBusyNow($)
     // The desktop's note: a short line, and the command it asks for as a button.
     const noteLine = (text: string, key: string, mark = '', built?: ReturnType<typeof desktopNote>) => {

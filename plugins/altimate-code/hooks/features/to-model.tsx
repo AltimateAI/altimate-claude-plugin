@@ -6,8 +6,8 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import { MISSING_BINARY, later, runTool } from '../altimate-cli'
 import { parseDbtCommand } from '../dbt-command'
-import { projectRoot } from '../bash-edits'
-import { dbtVerdict, scrubDbt, stripAnsi } from '../dbt-mods-core'
+import { normalize, projectRoot } from '../bash-edits'
+import { dbtPieces, dbtVerdict, scrubDbt, stripAnsi } from '../dbt-mods-core'
 import { desktopTable } from '../desktop-table'
 import { isApp, paneHeader } from '../desktop-kit'
 import { openReport } from '../task-impact'
@@ -266,7 +266,6 @@ export function register(on: On, context: FeatureContext) {
       }
       if (rows.length === 0) return { text: 'No tables found in that SQL: nothing to map to ref() or source().' }
 
-      const dialect = typeof (result.metadata as { dialect?: unknown } | null)?.dialect === 'string' ? (result.metadata as { dialect: string }).dialect : null
       // When the CLI picked the project itself, the models folder is the one of the manifest it used.
       const used = (result.metadata as { manifest_path?: unknown } | null)?.manifest_path
       let modelsDir = got.modelsDir
@@ -275,7 +274,7 @@ export function register(on: On, context: FeatureContext) {
         const full = isAbsolute(used) || !root ? used : `${root.replace(/[\\/]$/, '')}/${used}`
         modelsDir = (await projectNear($, full, root)).modelsDir
       }
-      const view: ToModelState = { name: parsed.name, source: got.source, dialect, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept: got.source !== 'selection' && atRoot(got.source, got.projectDir, await $.session.root().catch(() => null)) }
+      const view: ToModelState = { name: parsed.name, source: got.source, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept: got.source !== 'selection' && atRoot(got.source, got.projectDir, await $.session.root().catch(() => null)) }
       epoch++
       await update($, stateAtom, () => view)
       try {
@@ -365,7 +364,8 @@ export function register(on: On, context: FeatureContext) {
       )
     }
 
-    const decide = needsOk && !view.decided
+    // Once the model file is written the decision is behind: the person may have answered in chat instead of here.
+    const decide = needsOk && !view.decided && !view.file
     const table = !needsOk
       ? null
       : app
@@ -423,10 +423,21 @@ function listWithMore(names: string[], room: number): string {
   return out
 }
 
+const QUOTED = `(?:'([^']+)'|"([^"]+)")`
+const REF = new RegExp(`\\bref\\(\\s*${QUOTED}\\s*(?:,\\s*${QUOTED}\\s*)?(?:,\\s*(?:v|version)\\s*=\\s*[^)]*)?\\)`, 'g')
+
+/** The models a text reads with ref(), as `package.model` or `model`; a version argument is not part of the name. */
+function refsIn(text: string): string[] {
+  return [...text.matchAll(REF)].map(m => {
+    const model = m[3] ?? m[4]
+    return model ? `${m[1] ?? m[2]}.${model}` : (m[1] ?? m[2])!
+  })
+}
+
 /** Which ref() or source() a mapped table became, by name. */
 const targetOf = (replaceWith: string) => {
-  const ref = /ref\(\s*['"]([^'"]+)['"]/.exec(replaceWith)
-  if (ref) return { kind: 'ref()', name: ref[1]! }
+  const ref = refsIn(replaceWith)[0] ?? /ref\(\s*['"]([^'"]+)['"]/.exec(replaceWith)?.[1]
+  if (ref) return { kind: 'ref()', name: ref }
   const src = /source\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]/.exec(replaceWith)
   return src ? { kind: 'source()', name: `${src[1]}.${src[2]}` } : { kind: 'ref()', name: oneLine(replaceWith) }
 }
@@ -501,8 +512,10 @@ function columnNames(sql: string): string[] | null {
   const names = items.map(item => {
     const alias = /\bas\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z0-9_$]+))\s*$/i.exec(item)
     if (alias) return alias[1] ?? alias[2] ?? alias[3]!
-    const last = /(?:^|[.\s])(?:"([^"]+)"|`([^`]+)`|([A-Za-z0-9_$]+))\s*$/.exec(item)
-    return last?.[1] ?? last?.[2] ?? last?.[3] ?? ''
+    // Without an alias only a plain column reference names its output; an expression's name is not in the SQL.
+    const column = /^(?:(?:"[^"]+"|`[^`]+`|[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*)*(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
+    const name = column?.[1] ?? column?.[2] ?? column?.[3] ?? ''
+    return /^(?:null|true|false|current_date|current_time|current_timestamp)$/i.test(name) && !column?.[1] && !column?.[2] ? '' : name
   })
   return names.every(Boolean) && names.length > 0 ? names : null
 }
@@ -550,6 +563,10 @@ export async function turnComplete($: EngineInterface, e: Args<'turn.complete'>,
 
 export async function sessionEnd($: EngineInterface, e: Args<'session.end'>) {
   conversation++
+  // The mapping belongs to the conversation that ended: a /clear leaves no pane to act on.
+  epoch++
+  shellStart.clear()
+  await update($, stateAtom, () => null)
 }
 
 /** This feature's line in the band, under the lineage line; null when there is nothing to say. */
@@ -588,14 +605,7 @@ function runDir(one: ReturnType<typeof parseDbtCommand>[number], base: string): 
   return given ? (given.startsWith('/') ? given : `${dir.replace(/\/+$/, '')}/${given}`) : dir
 }
 
-const canonical = (path: string) => {
-  const kept: string[] = []
-  for (const part of path.replace(/\\/g, '/').split('/')) {
-    if (part === '..') kept.pop()
-    else if (part !== '.' && part !== '') kept.push(part)
-  }
-  return `/${kept.join('/')}`
-}
+const canonical = (path: string) => `/${normalize(path).replace(/^\/+/, '')}`
 
 /** Whether a dbt run was made in the project the model file belongs to: its folder (or --project-dir) is the file's project. */
 async function runsHere($: EngineInterface, view: ToModelState, one: ReturnType<typeof parseDbtCommand>[number], base: string): Promise<boolean> {
@@ -653,6 +663,8 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
     view = { ...view, file, phase: 'mapping', created: undefined, error: undefined }
     mine = ++epoch
     await update($, stateAtom, prev => (prev ? { ...prev, file, phase: 'mapping', created: undefined, error: undefined } : prev))
+    // A write after the command's last dbt run changed the file that run saw: the run proves nothing about it.
+    if (writtenAfterDbt(e.command, view.name, view.modelsDir, start)) return
   }
   if (!view.file) return
   // A command that leaves models out compiled nothing it can vouch for; a selector file may leave this one out.
@@ -661,7 +673,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const runs = parseDbtCommand(command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
   if (runs.length === 0) return
   // Only a command that asks for this model (or the whole project) says anything about it.
-  const parts = (one: (typeof runs)[number]) => one.select.flatMap(sel => sel.split(/[\s,]+/).filter(Boolean).map(part => part.replace(/^(?:\d*\+|@)|\+\d*$/g, '').replace(/^.*[\\/]/, '').replace(/\.sql$/, '')))
+  const parts = (one: (typeof runs)[number]) => one.select.flatMap(sel => sel.split(/[\s,]+/).filter(Boolean).map(selectedName))
   const names = (one: (typeof runs)[number]) => parts(one).includes(view.name)
   // A selection of one model by its own name: a graph operator (`name+`, `+name`, `@name`) selects others with it.
   const alone = (one: (typeof runs)[number]) => {
@@ -672,31 +684,66 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // A run in another project, or where the shell was not known, says nothing about this model.
   const base = began?.cwd ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'
   if (!(await Promise.all(runs.map(one => runsHere($, view!, one, base)))).every(Boolean)) return
-  const verdict = dbtVerdict(output, parseDbtCommand(command).map(one => one.subcommand ?? ''))
+  const invocations = parseDbtCommand(command)
+  const verdict = dbtVerdict(output, invocations.map(one => one.subcommand ?? ''))
   const clean = stripAnsi(output)
   const settled = verdict.mapped && verdict.passed
-  // A piped command hides dbt's exit status, and a compile has no summary: dbt's own error text is a failure too.
-  const failed = verdict.failed || (!settled && (!!result.isError || DBT_ERROR.test(clean)))
-  // A command that leaves models out can fail the model, but its success proves nothing about it.
-  if (!failed && (excluded || !asks)) return
-  // A failure of a command that does not select the model is its own only when an error line of the output names it.
-  // A selection of several models fails this one only when an error line names it.
-  if (failed && !runs.some(alone) && !failsModel(output, view.name)) return
-  if (failed) {
-    await apply(prev => ({ ...prev, phase: 'failed', error: errorLine(scrubDbt(output), view!.name) }))
+  // What each dbt run of the command says, from its own part of the output when the output splits per run. A failure is the
+  // model's when its run selects it alone, or an error line of that run names it (a whole-project or multi-model run).
+  // The command's exit status speaks for dbt only when dbt ran last: a piped command hides it, and a later command's failure is not dbt's.
+  const pieces = dbtPieces(output, invocations.length)
+  const lastIsDbt = parseDbtCommand(splitCommand(command).filter(part => part.trim()).at(-1) ?? '').length > 0
+  const readings = pieces
+    ? invocations.flatMap((one, i) => {
+        if (!['compile', 'build', 'run'].includes(one.subcommand ?? '')) return []
+        const piece = pieces[i]!
+        const here = dbtVerdict(piece, [one.subcommand ?? ''])
+        const ok = here.mapped && here.passed
+        const failed = here.failed || (!ok && (DBT_ERROR.test(piece) || (!!result.isError && lastIsDbt && i === invocations.length - 1)))
+        return [{ failed, mine: alone(one) || failsModel(piece, view!.name), text: piece }]
+      })
+    : [{ failed: verdict.failed || (!settled && (!!result.isError || DBT_ERROR.test(clean))), mine: runs.some(alone) || failsModel(output, view.name), text: output }]
+  const failure = readings.find(one => one.failed && one.mine)
+  if (failure) {
+    await apply(prev => ({ ...prev, phase: 'failed', error: errorLine(scrubDbt(failure.text), view!.name) }))
     return
   }
+  // A failure of another model's run says nothing of this one.
+  if (readings.some(one => one.failed)) return
+  // A command that leaves models out can fail the model, but its success proves nothing about it.
+  if (excluded || !asks) return
   // Success is proved by dbt having run and its output naming the model: help text, a selection that matched nothing and an interrupted run do not.
   // A run cut off after its progress lines names the model too: it needs dbt's summary, or for a compile (which has none) the model's own
   // `Compiled node '<name>'` line, or a Done line.
   const compiled = new RegExp(`Compiled node '?${view.name}'?(?:\\s+is:|\\s*$)`, 'm').test(clean)
   if (!/Running with dbt=/.test(clean) || !named(clean, view.name) || (raw as { interrupted?: unknown } | undefined)?.interrupted || !(settled || compiled || /\bDone\./.test(clean))) return
   const text = await $.fs.read(await fullPath($, view.file)).catch(() => '')
-  const reads = [...new Set([...text.matchAll(/\bref\(\s*(?:'([^']+)'|"([^"]+)")\s*(?:,\s*(?:'([^']+)'|"([^"]+)")\s*)?\)/g)].map(m => (m[3] ?? m[4] ?? m[1] ?? m[2])!))]
+  const reads = [...new Set(refsIn(text))]
   const sources = [...text.matchAll(/\bsource\(\s*(?:'([^']+)'|"([^"]+)")\s*,\s*(?:'([^']+)'|"([^"]+)")\s*\)/g)].map(m => `${m[1] ?? m[2]}.${m[3] ?? m[4]}`)
   const columns = outputColumnCount(text) ?? 0
   const kept = view.sourceKept && view.source !== 'selection' ? await $.fs.exists(isAbsolute(view.source) || !root ? view.source : `${root.replace(/[\\/]$/, '')}/${view.source}`).catch(() => false) : false
   await apply(prev => ({ ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]] }, sourceKept: kept }))
+}
+
+/** The model a selector word names: a graph operator, a `fqn:`/`model:`/`path:` prefix, the package and a version suffix are not part of the name. */
+function selectedName(word: string): string {
+  const bare = word.replace(/^(?:\d*\+|@)|\+\d*$/g, '')
+  const method = /^([A-Za-z_]+):(.*)$/.exec(bare)
+  // `source:shop.orders` or `tag:x` select something else, whatever their last word is.
+  if (method && !['fqn', 'model', 'path', 'file'].includes(method[1]!)) return bare
+  const named = method ? method[2]! : bare
+  if (/[\\/]/.test(named)) return named.replace(/^.*[\\/]/, '').replace(/\.sql$/, '')
+  const dotted = named.replace(/\.sql$/, '').split('.')
+  while (dotted.length > 1 && /^v\d+$/.test(dotted.at(-1)!)) dotted.pop()
+  return dotted.at(-1)!
+}
+
+/** Whether the command writes the model after its last dbt compile, build or run (a write before it is what that run read). */
+function writtenAfterDbt(command: string, name: string, modelsDir: string | undefined, start: string): boolean {
+  const segments = splitCommand(withoutHeredocs(command))
+  let last = -1
+  segments.forEach((part, i) => void (parseDbtCommand(part).some(one => ['compile', 'build', 'run'].includes(one.subcommand ?? '')) && (last = i)))
+  return last >= 0 && shellWrite(segments.slice(0, last).join('\n'), name, modelsDir, start) === null
 }
 
 /** The parts of a command between `&&`, `||`, `;`, `|` and newlines that are not inside quotes. */

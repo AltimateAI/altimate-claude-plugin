@@ -358,7 +358,18 @@ export type TaskSummaryView = {
   /** `more`: changed columns past the three traced, counted only. `moreValues`: columns whose values may change past the
    * three shown, traced and in the report. */
   /** id: the model's unique_id when its name may also be another local project's (a package repo and integration_tests). */
-  models: { name: string; id?: string; /** The task created this model: its band line is one line, with its column count. */ created?: boolean; columnCount?: number; modelLevel: number | null; columns: SummaryColumn[]; more?: number; moreValues?: number }[]
+  models: {
+    name: string
+    id?: string
+    /** The task created this model: its band line is one line, with its column count. */
+    created?: boolean
+    /** How many columns the created model has. */
+    columnCount?: number
+    modelLevel: number | null
+    columns: SummaryColumn[]
+    more?: number
+    moreValues?: number
+  }[]
   /** Models whose SQL could not be read, across every column traced: the reach is a lower bound. */
   unresolved: number
   /** Models read in full that may pass a column on without naming it (`select *`), where no reach was traced. */
@@ -418,6 +429,8 @@ export type RunRecord = {
   skipped: number
   /** How many nodes warned, counted before the rows were cut. */
   warned?: number
+  /** The run had more nodes than the rows the plugin was given, so a warning among the rest is not counted in `warned`. */
+  cut?: boolean
   /** The rows kept: failures first, then the rest, at most as many as the plugin holds. */
   rows: RunRow[]
 }
@@ -473,8 +486,6 @@ export interface ToModelState {
   name: string
   /** Where the SQL came from: a file path, or "selection". */
   source: string
-  /** The dialect the tool read the SQL with; null when it did not say. */
-  dialect: string | null
   /** The folder the project keeps its models in, relative to the session's root, or whole when the project lies outside it; unset when neither the SQL's folder nor the session's root is in a dbt project. */
   modelsDir?: string
   /** One row per table; the rows that need a decision (no match, equal matches, the model itself) come first. */
@@ -595,7 +606,7 @@ export interface HealthState {
 export interface SqlGraphState {
   /** The model Claude last read or edited, which /sql-graph shows when it is given no name. */
   lastModel: string | null
-  /** The model the pane shows, with its graph once the tool answered; `request` is the ask that owns it, so an older ask's answer is dropped. */
+  /** The model the pane shows, with its graph once it is built from the model's compiled SQL; `request` is the ask that owns it, so an older ask's answer is dropped. */
   shown: {
     model: string
     request: number
@@ -623,7 +634,7 @@ export interface SqlGraphView {
 // Docs coverage and propagation: what the project documents.
 // Filled in by that feature alone (hooks/features/); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
-/** A downstream column that can take a description: the traced column reaches it unchanged (Original) or only renamed (Alias). */
+/** A downstream column that can take a description: the lineage confirms the traced column reaches it unchanged (Original) or only renamed (Alias), or does not confirm it (Not sure), and the person decides. */
 export interface DocsCandidate {
   model: string
   /** The model's unique_id: names repeat across packages and versions. */
@@ -632,9 +643,11 @@ export interface DocsCandidate {
   lens: 'Original' | 'Alias' | 'Not sure'
 }
 
-/** A description Claude wrote, and the downstream columns that can take it. */
+/** A description to copy, and the columns that can take it: one Claude wrote or /propagate was asked about, or a copy between a column and the one it comes from. */
 export interface DocsGroup {
   model: string
+  /** The model's unique_id, set on a copy offered between a column and the one it comes from. */
+  id?: string
   column: string
   description: string
   manifest: string

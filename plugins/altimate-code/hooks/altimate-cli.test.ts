@@ -127,6 +127,10 @@ test('creditsRefusal reads a 402 or a subscription-limit detail from any of the 
   expect(await creditsRefusal(none, [detail], 'x')).toEqual({ message: 'Your Altimate workspace has no credits left, so x. Credits renew 12 Dec. 2026. Add credits at https://acme.app.myaltimate.com/settings/credits.', url: 'https://acme.app.myaltimate.com/settings/credits' })
   for (const form of ['HTTP 402 Payment Required', '402 Client Error: Payment Required', 'request failed with status code 402', 'HTTP/1.1 402 Payment Required']) expect(await creditsRefusal(none, [form], 'x')).not.toBeNull()
   expect(await creditsRefusal(none, ['API POST /dbt/v3/sql_lineage failed with status 500', 4, null], 'x')).toBeNull()
+  // A link to another host in the server's text is not offered as the page to add credits at.
+  const foreign = await creditsRefusal(none, ['status 402 See https://evil.example.com/settings/credits and https://acme.app.myaltimate.com.evil.example/settings/credits'], 'x')
+  expect(foreign?.url).toBeNull()
+  expect(foreign?.message).not.toContain('evil')
 })
 
 test('the credits page comes from the CLI config\'s instance, found through HOME or USERPROFILE; an ${env:NAME} reference or an odd value gives no page', async () => {

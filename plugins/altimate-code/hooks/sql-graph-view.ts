@@ -192,7 +192,7 @@ export function flowRows(graph: SqlGraphView, flow: Flow, plain: (text: string) 
   return flow.nodes.map(node => {
     const type = node.type.toLowerCase()
     const reads = flow.edges.filter(([, to]) => to === node.id).map(([from]) => nameOf.get(from) ?? from)
-    const final = type !== 'cte' && !feeds.has(node.id) && reads.length > 0
+    const final = type !== 'cte' && !feeds.has(node.id)
     const kind = final ? 'final select' : type === 'cte' ? 'CTE' : plain(type).replace(/[_\s]+/g, ' ').toLowerCase()
     const notes = (flow.notes.get(node.id) ?? []).map(plain)
     return {
@@ -209,9 +209,10 @@ export function flowRows(graph: SqlGraphView, flow: Flow, plain: (text: string) 
 /** The header's summary: `2 refs · 4 CTEs · final select`. */
 export function flowSummary(flow: Flow): string {
   const feeds = new Set(flow.edges.map(([from]) => from))
-  const refs = flow.nodes.filter(node => node.type.toLowerCase() !== 'cte' && flow.edges.every(([, to]) => to !== node.id)).length
+  // A ref is a table something reads: the select that reads nothing is the model itself.
+  const refs = flow.nodes.filter(node => node.type.toLowerCase() !== 'cte' && feeds.has(node.id) && flow.edges.every(([, to]) => to !== node.id)).length
   const ctes = flow.nodes.filter(node => node.type.toLowerCase() === 'cte').length
-  const finals = flow.nodes.filter(node => node.type.toLowerCase() !== 'cte' && !feeds.has(node.id) && flow.edges.some(([, to]) => to === node.id)).length
+  const finals = flow.nodes.filter(node => node.type.toLowerCase() !== 'cte' && !feeds.has(node.id)).length
   return [`${refs} ${refs === 1 ? 'ref' : 'refs'}`, `${ctes} ${ctes === 1 ? 'CTE' : 'CTEs'}`, finals > 1 ? `${finals} final selects` : 'final select'].join(' · ')
 }
 
@@ -229,7 +230,7 @@ export function tableLines(rows: readonly FlowRow[], selected: string | null, co
   const line = (marker: string, laneText: string, name: string, kind: string, count: string, reads: string) =>
     clip(`${marker} ${laneText.padEnd(lane)} ${fitMiddle(name, nameW, true)}  ${fit(kind, kindW, true)}  ${count.padStart(colW)}  ${fit(reads, readsW)}`.trimEnd(), columns)
   return {
-    header: line(' ', '', 'name', 'kind', 'cols', 'reads').replace(/^( +)/, m => m),
+    header: line(' ', '', 'name', 'kind', 'cols', 'reads'),
     lines: rows.map(row => ({ id: row.id, text: line(row.id === selected ? '▸' : ' ', row.lane, row.name, row.kind, row.columns, row.reads) })),
   }
 }
@@ -308,6 +309,12 @@ export function shortPath(file: string): string {
 export type SqlRow = { no: string; text: string }
 
 const widthOf = (chars: readonly string[]) => chars.reduce((n, ch) => n + clusterCells(ch), 0)
+/** Whether the characters take at most `limit` cells, counted no further than that. */
+const fitsIn = (chars: readonly string[], limit: number) => {
+  let n = 0
+  for (const ch of chars) if ((n += clusterCells(ch)) > limit) return false
+  return true
+}
 const graphemes = clusters
 
 const isQuote = (ch: string) => ch === "'" || ch === '"' || ch === '`'
@@ -395,7 +402,7 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
       const width = first ? room : room - hang
       const pad = first ? '' : ' '.repeat(hang)
       const label = first ? no : ' '.repeat(digits)
-      if (widthOf(rest) <= width) {
+      if (fitsIn(rest, width)) {
         quote = scanQuote(lex(), quote, commentLen)
         rows.push({ no: label, text: pad + rest.join('') })
         break
@@ -444,23 +451,25 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
         while (rest[lead] === ' ') lead++
         // The word runs to the next place a row may end: a space, comma, parenthesis or operator.
         let token = lead
+        // Only a word that fits a row is moved, so a longer one is not read to its end.
+        const reach = lead + width + 1
         if (token < rest.length && isQuote(lx[token])) {
           // A quoted string is one word, up to its closing quote.
           const open = lx[token++]
-          while (token < rest.length) {
+          while (token < rest.length && token < reach) {
             if (lx[token++] !== open) continue
             // A doubled quote is a quote inside the string, not its end.
             if (lx[token] !== open) break
             token++
           }
         } else {
-          while (token < rest.length) {
+          while (token < rest.length && token < reach) {
             const ch = rest[token++]
             if (/[ ,(=<>+\-*/|]/.test(ch)) break
           }
         }
         const tokenWidth = widthOf(rest.slice(lead, token)) - (rest[token - 1] === ' ' ? 1 : 0)
-        if (!quote && lead > 0 && tokenWidth <= width && lead + tokenWidth > width) {
+        if (!quote && lead > 0 && token - lead <= width && tokenWidth <= width && lead + tokenWidth > width) {
           rest = rest.slice(lead + tokenWidth - width)
           offset += lead + tokenWidth - width
           continue

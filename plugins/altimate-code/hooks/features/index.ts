@@ -6,15 +6,17 @@
 // A plugin hooks each shared event once (a second hook on an event without a matcher is refused), and
 // the engine refuses `$` handed to anything but a function it can name, so this file calls every
 // feature's functions by name instead of looping over a list. A feature fills in its own file only.
-// A function that throws, at once or as a rejection, is logged and skipped: one feature's failure never stops another or the call. A `register` failure is silent (`$` is not available at load).
+// A function that throws, at once or as a rejection, is logged and skipped: one feature's failure never stops another or the call.
+// A `register` failure is silent (`$` is not available at load). Team comments, the one feature that needs a linked Altimate
+// workspace, are registered and called only when the `workspaceMods` setting is on (see workspace-mods.ts).
 import type { Args, EngineInterface, EventResult, On, PluginOptions, RenderElement, ToolCallInput, ToolCallResult } from 'claude-code'
 
 import { later } from '../altimate-cli'
 import { feedbackSessionEnd, feedbackSessionStart, registerFeedback } from '../feedback'
 import { noteProblem } from '../last-problem'
-import { workspaceModsShown } from '../workspace-mods'
 import { keepStatusParts, restoreStatusParts } from '../status-line'
 import type { BashCall, EditedFile, FileCall } from '../tool-chain'
+import { workspaceModsShown } from '../workspace-mods'
 import {
   CHECK_HOLD_MS as dbtModsCheckHoldMs,
   bandDbtMods,

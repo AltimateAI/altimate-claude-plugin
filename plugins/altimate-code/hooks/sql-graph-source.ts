@@ -17,7 +17,10 @@ type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byRelation:
 
 const cache = new Map<string, Loaded>()
 const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path
-const key = (parts: readonly string[]) => parts.join('.').replace(/["`[\]]/g, '').toLowerCase()
+// A table's name part by part: a dot inside a quoted part ("a.b") is not a dot between parts (a.b).
+const key = (parts: readonly string[]) => parts.map(part => part.toLowerCase()).join('\u0001')
+const relationParts = (name: string) =>
+  [...name.matchAll(/"((?:[^"]|"")+)"|`((?:[^`]|``)+)`|\[([^\]]+)\]|([^."`[\]\s]+)/g)].map(one => one[1]?.replace(/""/g, '"') ?? one[2]?.replace(/``/g, '`') ?? one[3] ?? one[4]!)
 const TABLES = new Set(['model', 'seed', 'snapshot', 'source'])
 
 async function load($: EngineInterface, manifest: string): Promise<Loaded | 'large' | null> {
@@ -36,11 +39,10 @@ async function load($: EngineInterface, manifest: string): Promise<Loaded | 'lar
   const byRelation = new Map<string, RawNode[]>()
   for (const node of nodes) {
     // A table is known by its full name, and by the shorter forms a model writes (schema.table, table).
-    const full = node.relation_name ? key(node.relation_name.split('.')) : null
-    if (!full) continue
-    const parts = full.split('.')
+    const parts = node.relation_name ? relationParts(node.relation_name) : []
+    if (parts.length === 0) continue
     for (let i = 0; i < parts.length; i++) {
-      const name = parts.slice(i).join('.')
+      const name = key(parts.slice(i))
       byRelation.set(name, [...(byRelation.get(name) ?? []), node])
     }
   }
@@ -71,8 +73,8 @@ function modelNode(loaded: Loaded, model: string, pkg: string | null, file: stri
   const isPath = /\.sql$/i.test(model)
   const wanted = (isPath ? model.replace(/\\/g, '/').split('/').pop()!.replace(/\.sql$/i, '') : model).toLowerCase()
   const at = file ? normalize(file) : ''
-  // A versioned model's file (orders_v2.sql) is not its name (orders): the manifest's path for the file says which it is.
-  const named = loaded.nodes.filter(node => (node.resource_type === 'model' || node.resource_type === 'snapshot') && (String(node.name).toLowerCase() === wanted || (isPath && !!node.original_file_path && at.endsWith(`/${node.original_file_path}`))))
+  // A versioned model's file (orders_v2.sql) is not its name (orders): the file given, however the model was named, says which it is.
+  const named = loaded.nodes.filter(node => (node.resource_type === 'model' || node.resource_type === 'snapshot') && (String(node.name).toLowerCase() === wanted || (!!at && !!node.original_file_path && at.endsWith(`/${node.original_file_path}`))))
   const own = pkg ? named.filter(node => node.package_name === pkg) : []
   const pool = own.length ? own : named
   if (pool.length <= 1) return pool[0] ?? null

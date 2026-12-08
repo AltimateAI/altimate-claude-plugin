@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
-import { statusRowShows } from '../clear-state.testkit'
+import { statusRowShows } from '../status-row.testkit'
 import { DEFER_ON_NOTICE, deferEnvName, explainAdded, effective, rewriteDefer, rewriteDeferCommand, runsHere, runsInProject, statusText } from './defer'
 
 const on = { stateDir: '/work/prod-state' }
@@ -264,6 +264,7 @@ let cwd = ROOT
 /** The toasts shown, and the files of the state folder the fake host holds. */
 const toasts: string[] = []
 let stateFiles: Record<string, string> = {}
+let fsReads: string[] = []
 let holdRead: Promise<void> | null = null
 let holdBash: Promise<void> | null = null
 
@@ -281,12 +282,14 @@ function start($: any, on: any, answer: Record<string, unknown>, fail: { times: 
   holdRead = null
   holdBash = null
   stateFiles = {}
+  fsReads = []
   on('session.cwd', () => ({ value: cwd }))
   on('ui.toast', (_: unknown, e: { text: string }) => {
     toasts.push(e.text)
     return { value: undefined }
   })
   on('fs.read', (_: unknown, e: { path: string }) => {
+    fsReads.push(e.path)
     if (!(e.path in stateFiles)) throw new Error('no such file')
     return { value: stateFiles[e.path] }
   })
@@ -620,6 +623,7 @@ test('the status names the environment from the state folder; its manifest is no
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'defer', args: 'status', ...composer })
   expect(await statusRowShows($, /target: dev · defer to prod$/)).toBe(true)
+  expect(fsReads.filter(path => path.startsWith('/work/prod-state/'))).toEqual([])
 })
 
 test('the first time defer is on in a session, one line says what it does, once', async ($, on) => {
