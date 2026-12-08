@@ -138,6 +138,16 @@ assert (want == "-" and not found) or want in found, found
   out="$("$YPY" -c "$(cat "$TMP/PROFILE_REDACT.py")" "$TMP/dbt_project.yml" "$TMP/profiles-folder.yml" 2>&1 <<<'{}')"
   [ "$(printf '%s' "$out" | field ready)" = "False" ] || fail "redact: an unreadable profiles.yml must answer ready false ($out)"
   printf 'shop:\n  target: dev\n  outputs:\n    dev: {type: duckdb}\n' > "$TMP/profiles.yml"
+  # A profiles.yml with a YAML error is not ready either.
+  printf 'shop:\n  target: dev\n  outputs: [unclosed\n' > "$TMP/profiles-broken.yml"
+  out="$("$YPY" -c "$(cat "$TMP/PROFILE_REDACT.py")" "$TMP/dbt_project.yml" "$TMP/profiles-broken.yml" 2>&1 <<<'{}')"
+  [ "$(printf '%s' "$out" | field ready)" = "False" ] || fail "redact: a profiles.yml with a YAML error must answer ready false ($out)"
+  # Without PyYAML the script still lists the env_var values it found, and says it is not ready.
+  mkdir -p "$TMP/no-yaml" && printf 'raise ImportError("none")\n' > "$TMP/no-yaml/yaml.py"
+  printf "shop:\n  outputs:\n    dev:\n      password: \"{{ env_var('SHOP_PASSWORD') }}\"\n" > "$TMP/profiles-noyaml.yml"
+  out="$(PYTHONPATH="$TMP/no-yaml" python3 -c "$(cat "$TMP/PROFILE_REDACT.py")" "$TMP/dbt_project.yml" "$TMP/profiles-noyaml.yml" 2>&1 <<<'{"env": {"SHOP_PASSWORD": "SENTINEL_NO_YAML"}}')"
+  [ "$(printf '%s' "$out" | field ready)" = "False" ] || fail "redact: without PyYAML the script must answer ready false ($out)"
+  printf '%s' "$out" | grep -q SENTINEL_NO_YAML || fail "redact: without PyYAML the env_var value must still be listed ($out)"
   out="$("$YPY" -c "$(cat "$TMP/PROFILE_REDACT.py")" "$TMP/dbt_project.yml" "$TMP/profiles.yml" 2>&1 <<<'{}')"
   [ "$(printf '%s' "$out" | field ready)" = "True" ] || fail "redact: a readable profiles.yml must answer ready true ($out)"
 else

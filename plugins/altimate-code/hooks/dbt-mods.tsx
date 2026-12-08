@@ -1606,7 +1606,7 @@ async function profilesPath($: EngineInterface, root: string): Promise<string | 
 }
 
 // What was loaded for a profiles.yml (and the profile asked for): when, and the file's time then.
-const redactionLoaded = new Map<string, { mtimeMs: number; at: number; done: Promise<boolean> }>()
+const redactionLoaded = new Map<string, { mtimeMs: number; at: number; done: Promise<'ready' | 'partial' | 'failed'> }>()
 const REDACTION_REFRESH_MS = 30_000
 
 /**
@@ -1639,26 +1639,27 @@ async function ensureRedactions($: EngineInterface, root: string, from?: Profile
       const seen = redactionLoaded.get(key)
       // A load still running is waited for, not skipped: a caller that gets ahead of it would read dbt's output with no values yet.
       if (seen && stat && seen.mtimeMs === stat.mtimeMs && now - seen.at < REDACTION_REFRESH_MS) {
-        if (!(await seen.done)) all = false
+        if ((await seen.done) !== 'ready') all = false
         continue
       }
       const done = (async () => {
         const run = await $.process.run([await pythonFor($, root), '-c', PROFILE_REDACT, `${root}/dbt_project.yml`, path, ...(from?.profile ? [from.profile] : [])], { cwd: root, timeoutMs: 30_000, stdin: JSON.stringify({ env }) })
-        if (run.exitCode !== 0) return false
+        if (run.exitCode !== 0) return 'failed' as const
         const answer = JSON.parse(run.stdout) as { redact?: unknown; ready?: unknown }
-        if (!Array.isArray(answer.redact)) return false
+        if (!Array.isArray(answer.redact)) return 'failed' as const
         // What the script did find is kept even when it could not finish (no PyYAML: the env_var values still come out): every
         // consumer that cleans text uses it. Only a caller that needs the whole profile reads the false.
         setRedactions(key, answer.redact.filter((one): one is string => typeof one === 'string'))
-        return answer.ready === true
-      })().catch(() => false)
+        return answer.ready === true ? ('ready' as const) : ('partial' as const)
+      })().catch(() => 'failed' as const)
       const entry = { mtimeMs: stat?.mtimeMs ?? 0, at: now, done }
       redactionLoaded.set(key, entry)
-      // A load that failed is tried again by the next caller, not remembered for 30 seconds.
-      void done.then(ok => {
-        if (!ok && redactionLoaded.get(key) === entry) redactionLoaded.delete(key)
+      // A load that failed is tried again by the next caller. One that answered but could not read the whole profile (no PyYAML,
+      // a YAML error) answers the same until the file changes: it is kept like a full one, not rerun on every dbt call.
+      void done.then(result => {
+        if (result === 'failed' && redactionLoaded.get(key) === entry) redactionLoaded.delete(key)
       })
-      if (!(await done)) all = false
+      if ((await done) !== 'ready') all = false
     }
     return all
   } catch {
