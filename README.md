@@ -33,11 +33,13 @@ If `claude plugin list` shows an older copy from Anthropic's directory as well, 
 ## Try it
 
 1. Open the folder that contains `dbt_project.yml` in Claude Code.
-2. Run `dbt compile` so lineage has compiled SQL.
+2. Run `dbt compile` so lineage has compiled SQL (this can access your warehouse).
 3. Run `/lineage <model>` to open the lineage pane on one of your models.
 4. Run `/dbt-show <model>` to preview its rows (this runs a warehouse query).
 
 Or ask Claude in plain language, for example: *"Trace the revenue column in fct_orders back to its sources and show which downstream models depend on it."*
+
+Source queries are read-only by default: database-enforced on Postgres, SQLite and DuckDB, classification-only elsewhere, so use a read-only database user. A few dbt helpers start the project's dbt adapter, which can write; see [How it works](./plugins/altimate-code/README.md#how-it-works) and [Data handling](./plugins/altimate-code/README.md#data-handling).
 
 ## Update
 
