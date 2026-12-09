@@ -11,15 +11,22 @@ import type {
   LineageGraph,
   WarehouseView,
 } from '../types'
-import { later, parseJson, runTool, textOf, within } from './altimate-cli'
+import { creditsRefusal, later, parseJson, runTool, textOf, within } from './altimate-cli'
 import { openTracked } from './usage'
 import { localPackages, manifestFile, projectName, runnerManifest } from './package-runner'
 import { featuresSessionEnd, featuresTurnComplete, featuresTurnStart } from './features'
 import { bashChanged, commandDir, forgetProjects, normalize, projectRoot, projectsBelow, SKIP_DIRS, WRITES, MTIME_SLACK_MS, type BashStart } from './bash-edits'
-import { forgetPaneSizes, loadPaneSizesOnce, noteTerminal, paneTerminalColumns, paneRequest, sizeControls, type PaneSpec } from './pane-size'
+import { traceLog } from './trace-log'
+import { dbtBusyNow, runDbtSubcommand } from './dbt-mods'
+import { desktopTable, type Cell } from './desktop-table'
+import { emptyState, facts, isApp, notice, paneHeader, section, type Tone } from './desktop-kit'
+import { forgetTerminal, noteTerminal, paneTerminalColumns, paneRequest, type PaneSpec } from './pane-size'
 import { columnOf, drawingSize, drawLayered, drawStack, endsView, foldersView, graphView, sliceRows, type Layered, type ViewKind } from './lineage-layout'
 import {
   FOLLOWABLE,
+  nextWalk,
+  walkTargets,
+  type Walk,
   packageOf,
   buildGraph,
   columnsFromMetadata,
@@ -38,7 +45,9 @@ import {
   projectLayout,
   reachFromMetadata,
   type Segment,
+  sourceName,
   subgraph,
+  svgColumns,
   toSvg,
   touchedColumns,
   upstreamArt,
@@ -77,6 +86,18 @@ const narrowAtom = atom({ plugin: 'altimate-code', key: 'lineageNarrow' } as con
 const columnAtom = atom({ plugin: 'altimate-code', key: 'lineageColumn' } as const, null as string | null)
 const reachAtom = atom({ plugin: 'altimate-code', key: 'lineageReach' } as const, null, { shape: 'lineage-reach-1' })
 const warehouseAtom = atom({ plugin: 'altimate-code', key: 'lineageWarehouse' } as const, null, { shape: 'lineage-warehouse-1' })
+const allColumnsAtom = atom({ plugin: 'altimate-code', key: 'lineageAllColumns' } as const, false)
+// A seed or a source has no columns to trace: the tool's 'not found in manifest' reply is no warning for a model the walk reached.
+export const colNote = (columns: { note?: string | null } | null | undefined, node: { type?: string } | null | undefined): string | null =>
+  columns?.note && !(/not found in manifest/i.test(columns.note) && (node?.type === 'seed' || node?.type === 'source')) ? columns.note : null
+
+/** A model the graph lacks, or one only a ref() names: no manifest entry and no SQL file stand behind it. */
+const isGone = (node: { type: string; path: string | null } | undefined) => !node || (node.type === 'model' && node.path === null)
+
+// The last u or d walk: u/d re-centre the pane one step up or down, b goes back to where the walk began.
+const walkAtom = atom({ plugin: 'altimate-code', key: 'lineageWalk' } as const, null as Walk | null)
+// The newest u or d press: an older press whose follow lost the pane must not end the walk a newer one began.
+let walkSeq = 0
 const expandedAtom = atom({ plugin: 'altimate-code', key: 'lineageExpanded' } as const, { up: false, down: false })
 // How the pane draws the graph: boxes and arrows, only its ends, folders, or the text lists.
 const viewAtom = atom({ plugin: 'altimate-code', key: 'lineageView' } as const, 'graph' as ViewKind | 'list')
@@ -141,15 +162,17 @@ const newConversation = () => {
   projectSeen = false
   forgetProjects()
   askedFor = null
+  lastAsked = null
+  failedAsk = null
   // A follow started in the last conversation refuses at its claim: the new one owns the pane.
   conversationSeq = claimedSeq = ++startedSeq
 }
 
 const VIEWS: (ViewKind | 'list')[] = ['graph', 'ends', 'folders', 'list']
-const VIEW_TITLE: Record<ViewKind | 'list', string> = { graph: 'GRAPH', ends: 'ENDS ONLY', folders: 'FOLDERS', list: 'LIST' }
+const VIEW_TITLE: Record<ViewKind | 'list', string> = { graph: 'GRAPH', ends: 'SOURCES AND SELECTED', folders: 'FOLDERS', list: 'LIST' }
 // Narrower than this, boxes do not fit and the text lists stand in.
 const MIN_GRAPH_COLUMNS = 48
-// Boxes per layer before the rest fold into "+N more"; u/d raise it to UNFOLDED, which still bounds
+// Boxes per layer before the rest fold into "+N more"; the ] key raises it to UNFOLDED, which still bounds
 // the rows a very wide layer draws.
 const BOX_CAP = 4
 const UNFOLDED = 40
@@ -182,6 +205,10 @@ const relative = (root: string, path: string) => path.slice(root.length).replace
 
 // The model the person last asked for (/lineage, a press, r): the only one warehouse lineage is asked about.
 let askedFor: string | null = null
+// The model the person last asked for by name: what Try again looks up when nothing is shown.
+let lastAsked: string | null = null
+// The ask that did not land and whose failure the pane still shows: Try again repeats it, not the model shown meanwhile.
+let failedAsk: string | null = null
 // The follow sequence when this conversation began: a follow from before it sets nothing of this one's.
 let conversationSeq = 0
 // Set once a dbt project is seen this session: until then an answer never walks the session's folder.
@@ -507,12 +534,46 @@ type FollowInput = {
   reload?: boolean
   /** `model` may end in `.column`: read so only when the whole text is not itself a model (a unique_id or path has dots). */
   dottedColumn?: boolean
+  /** A walk with u or d: the target may be a source or a seed, which a name or file never reaches. */
+  walk?: boolean
   /** The manifest a tool call named (Claude's own dbt_lineage call): its project is the one to follow. */
   manifest?: string
 }
 
+/**
+ * The person's own ask for a model. When it fails by itself (not overtaken by a newer follow, nor ended with its
+ * conversation), it is kept for Try again and r to repeat, however late the failure comes.
+ */
+function askFollow($: EngineInterface, model: string, refresh = false): Promise<boolean> {
+  const session = followSession
+  // The next follow to start is this one: a later start overtakes it.
+  const mine = startedSeq + 1
+  const landed = follow($, { model, dottedColumn: true, open: true, refresh })
+  void landed.then(
+    ok => {
+      if (!ok && startedSeq === mine && session === followSession) failedAsk = model
+    },
+    () => undefined,
+  )
+  return landed
+}
+
+/** Try again and r: the ask that failed, else a fresh read of the model shown. */
+async function retryPane($: EngineInterface, shown: string): Promise<void> {
+  const asked = failedAsk
+  if (!asked) {
+    await follow($, { model: shown, refresh: true, walk: true })
+    return
+  }
+  failedAsk = null
+  // The caches were read before the ask failed: read again, so a model made since is found.
+  await askFollow($, asked, true)
+}
+
 /** A follow; one Claude or the person started counts for the turn it started in, once it lands. */
 async function follow($: EngineInterface, given: FollowInput): Promise<boolean> {
+  // Only the person's own ask (/lineage <model>) keeps a failure to repeat; any other follow replaces what the pane shows.
+  if (!(given.open && given.dottedColumn)) failedAsk = null
   // A file spelled through `..` (a shell read from integration_tests) is the file it names.
   const input = given.file ? { ...given, file: normalize(given.file) } : given
   if (input.fromAnswer !== undefined) {
@@ -549,6 +610,12 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   }
   const seq = ++startedSeq
   if (input.reload) reloadsStarted++
+  // A refresh forgets what was read before the project is chosen: the choice itself reads those caches.
+  if (input.refresh) {
+    clearSqlGraphs()
+    forgetProjects()
+    manifestCache = null
+  }
   const current = await read($, focusAtom)
   const sessionRoot = await $.session.root().catch(() => '.')
   const given = input.manifest ? normalize(/^([\\/]|[A-Za-z]:)/.test(input.manifest) ? input.manifest : `${sessionRoot}/${input.manifest}`) : null
@@ -556,7 +623,7 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   // in the project already shown when its graph has it; otherwise the project is found from the
   // session's folder, or below it in a monorepo, the shown one first.
   const shown = !given && !input.file && !input.root && current && input.model ? await read($, graphAtom) : null
-  const inShown = !!shown && !!input.model && !!findModelOrColumn(shown, input.model)
+  const inShown = !!shown && !!input.model && (!!findModelOrColumn(shown, input.model) || (!!input.walk && !!shown.nodes[input.model]))
   // A model asked for by its path (/lineage models/orders.sql[.column]): the session's path, in the project it lies in,
   // whatever project the pane shows.
   const pathArg = !input.file && !given && !input.root && input.model ? /^(.+?\.sql)(?:\.([A-Za-z_]\w*))?$/i.exec(input.model) : null
@@ -598,9 +665,6 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   }
   const mtimeMs = stat?.mtimeMs ?? 0
   if (input.refresh) {
-    clearSqlGraphs()
-    forgetProjects()
-    manifestCache = null
     for (const key of toolsCache.keys()) if (key.startsWith(`${manifest}\u0000`)) toolsCache.delete(key)
   }
   let wanted = input.file ? relative(root, input.file) : argFile && argRoot ? `${relative(root, argFile)}${pathArg![2] ? `.${pathArg![2]}` : ''}` : input.model!
@@ -622,7 +686,7 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   const pkg = await projectName($, root)
   // A file, or a model asked for by its path (/lineage models/orders.sql): the project's own node or none.
   const asPath = !!input.file || /[\\/]|\.sql$/i.test(wanted)
-  let id = graph ? findModel(graph, wanted, pkg, asPath) : null
+  let id = graph ? findModel(graph, wanted, pkg, asPath, !!input.walk) : null
   if (graph && !id) {
     const split = withoutColumn()
     const model = split ? findModel(graph, split.model, pkg, /[\\/]|\.sql$/i.test(split.model)) : null
@@ -656,6 +720,8 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
     via = 'tools'
   }
   if (!graph || !id) {
+    // A refresh that cannot find the model the walk is on ends the walk; the pane stays on the model it shows.
+    if (input.refresh) await update($, walkAtom, prev => (prev && prev.model === input.model ? null : prev))
     await say(`No dbt model matches "${wanted}" in the ${fromSql ? "project's SQL files" : 'manifest'}.`)
     return false
   }
@@ -693,9 +759,25 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   await update($, focusAtom, prev => (superseded() ? prev : ({ model: id!, root: owner, manifest, via, readMs, mtimeMs, stamp: began })))
   if (superseded()) return false
   await update($, messageAtom, prev => (superseded() ? prev : fromSql ? `No target/manifest.json: lineage from the SQL files' ref() and source()${graph!.partial ? ', the first 5000 files only' : ''}. Run \`dbt parse\` for columns and dashboards.` : null))
+  if (input.refresh) {
+    // The sibling list a walk cycles through was read before this refresh: read it again from the whole graph, and end the walk when its anchor or the model it landed on is gone.
+    await update($, walkAtom, prev => {
+      if (superseded() || !prev) return prev
+      // A walk whose origin is gone has no way back: it ends. A node with no file that other models still ref() is a placeholder, not the origin. A graph cut around the model cannot say the origin is gone.
+      if (via !== 'tools' && prev.origin !== id && isGone(graph!.nodes[prev.origin])) return null
+      // A graph read through altimate-code is cut around the model and cannot vouch for the anchor's other neighbours: the cycle starts again from this model.
+      if (via === 'tools') return graph!.nodes[prev.model] ? { ...prev, anchor: prev.model, siblings: [graph!.nodes[prev.model]!] } : null
+      // The anchor the cycle runs through is a placeholder once its file is deleted, though its children still ref it: the walk ends.
+      if (isGone(graph!.nodes[prev.anchor])) return null
+      const siblings = walkTargets(graph!, prev.anchor, prev.dir).filter(sibling => !isGone(sibling))
+      return siblings.some(sibling => sibling.id === prev.model) ? { ...prev, siblings } : null
+    })
+  }
   if (isNew) {
     if (latest?.model !== id) await update($, expandedAtom, prev => (superseded() ? prev : ({ up: false, down: false })))
     // A new model's canvas opens centred on it.
+    // A walk's own step stays in its manifest; another project's graph never carries the walk's siblings.
+    if ((latest?.model !== id && !input.walk) || latest?.manifest !== manifest) await update($, walkAtom, prev => (superseded() ? prev : null))
     if (latest?.model !== id) await update($, panAtom, prev => (superseded() ? prev : null))
     if (latest?.model !== id) revealFor = id
     await update($, columnsAtom, prev => (superseded() ? prev : null))
@@ -703,8 +785,8 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
     await update($, warehouseAtom, prev => (superseded() ? prev : null))
     await update($, staleAtom, prev => (superseded() ? prev : null))
     if (latest?.model !== id) await update($, columnAtom, prev => (superseded() ? prev : null))
-    if (latest?.model !== id) $.ui.log(`lineage-pane · following ${node.name} →`)
-    $.ui.log(`lineage-pane · ${relative(root, manifest)} · ${elapsed(readMs)}${via === 'tools' ? ' · via altimate-code' : via === 'sql' ? ' · from the SQL files' : ' · offline'}`)
+    if (latest?.model !== id) await traceLog($, `lineage-pane · following ${node.name} →`)
+    await traceLog($, `lineage-pane · ${relative(root, manifest)} · ${elapsed(readMs)}${via === 'tools' ? ' · via altimate-code' : via === 'sql' ? ' · from the SQL files' : ' · offline'}`)
   }
   if (superseded()) return false
   if (column !== undefined && column !== (await read($, columnAtom))) {
@@ -716,7 +798,7 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   // While the pane waits on a narrow terminal each follow asks again: it may have been widened.
   if (input.open || (!paneOpened && input.auto) || (input.auto && (await read($, narrowAtom)))) {
     paneOpened = true
-    const opened = await $.ui.open({ id: PANE, title: PANE_TITLE, ...(await paneRequest($, PANE, PANE_SIZES)), ...(input.open ? { focus: true as const } : {}), closeOnEscape: true }).catch(() => null)
+    const opened = await $.ui.open({ id: PANE, title: PANE_TITLE, ...(paneRequest(PANE_SIZES)), ...(input.open ? { focus: true as const } : {}), closeOnEscape: true }).catch(() => null)
     if (opened && opened.isPlaced === false && !input.open) await narrowHint($, opened.reason)
     else if (opened) await update($, narrowAtom, () => null)
   }
@@ -756,9 +838,12 @@ async function loadDetails($: EngineInterface, preloaded: ColumnLineage | null, 
       const columns = answer
       if (columns) rememberColumns(columnsKey(focus.manifest, focus.mtimeMs, focus.model), namesOf(columns))
       await update($, columnsAtom, prev => (mine() ? columns : prev))
-      if (!result?.ok) await update($, messageAtom, prev => (mine() ? `dbt_lineage failed: ${firstLine(result?.text) ?? 'altimate-code did not answer'}` : prev))
+      if (!result?.ok) {
+        const credits = await creditsRefusal($, [result?.text, result?.metadata?.error], "the lineage can't be read")
+        await update($, messageAtom, prev => (mine() ? (credits?.message ?? `dbt_lineage failed: ${firstLine(result?.text) ?? 'altimate-code did not answer'}`) : prev))
+      }
       const ms = Math.round((await $.clock.now()) - began)
-      if (columns) $.ui.log(`lineage-pane · dbt_lineage(${node.name}) · ${columns.columns.length} columns · ${elapsed(ms)}`)
+      if (columns) await traceLog($, `lineage-pane · dbt_lineage(${node.name}) · ${columns.columns.length} columns · ${elapsed(ms)}`)
     }
     if ((await read($, columnAtom)) && (isNew || !(await read($, reachAtom)))) await loadReach($)
     if (isNew || !(await read($, warehouseAtom))) await loadWarehouse($)
@@ -794,9 +879,14 @@ async function loadReach($: EngineInterface) {
   if (!sameFocus(await read($, focusAtom), focus) || (await read($, columnAtom)) !== column) return
   const reach = result?.ok ? reachFromMetadata(result.metadata, node.name, column) : null
   await update($, reachAtom, prev => (mine() ? reach : prev))
-  if (!result?.ok) await update($, messageAtom, prev => (mine() ? `impact_analysis failed: ${firstLine(result?.text) ?? 'altimate-code did not answer'}` : prev))
-  else if (reach) $.ui.log(`lineage-pane · column ${column} · impact_analysis(${node.name}, column: ${column}) · read by ${reach.models.length} model${reach.models.length === 1 ? '' : 's'}`)
-  else if (result.metadata?.column_reach_error) await update($, messageAtom, prev => (mine() ? `Column reach failed: ${firstLine(String(result.metadata.column_reach_error))}` : prev))
+  if (!result?.ok) {
+    const credits = await creditsRefusal($, [result?.text, result?.metadata?.error], "the column reach can't be traced")
+    await update($, messageAtom, prev => (mine() ? (credits?.message ?? `impact_analysis failed: ${firstLine(result?.text) ?? 'altimate-code did not answer'}`) : prev))
+  } else if (reach) await traceLog($, `lineage-pane · column ${column} · impact_analysis(${node.name}, column: ${column}) · read by ${reach.models.length} model${reach.models.length === 1 ? '' : 's'}`)
+  else if (result.metadata?.column_reach_error) {
+    const credits = await creditsRefusal($, [String(result.metadata.column_reach_error)], "the column reach can't be traced")
+    await update($, messageAtom, prev => (mine() ? (credits?.message ?? `Column reach failed: ${firstLine(String(result.metadata.column_reach_error))}`) : prev))
+  }
   else if (result.metadata && result.metadata.severity === undefined) await update($, messageAtom, prev => (mine() ? `impact_analysis: ${firstLine(result.text) ?? 'no answer'}` : prev))
   else await update($, messageAtom, prev => (mine() ? 'Column reach needs an altimate-code build whose impact_analysis reports column_reach.' : prev))
 }
@@ -833,7 +923,7 @@ async function loadWarehouse($: EngineInterface) {
   const view: WarehouseView = { server, tool, table: node.relation, edges: warehouseEdges(body), complete: records?.truncated !== true && !records?.next_cursor }
   await update($, warehouseAtom, prev => (mine() ? view : prev))
   const ms = Math.round((await $.clock.now()) - began)
-  $.ui.log(`lineage-pane · ${server} · ${tool}(${node.relation}) · ${elapsed(ms)}`)
+  await traceLog($, `lineage-pane · ${server} · ${tool}(${node.relation}) · ${elapsed(ms)}`)
 }
 
 /**
@@ -876,14 +966,15 @@ async function reloadIfRewritten($: EngineInterface, focus: LineageFocus): Promi
   const session = followSession
   reloadSession = session
   try {
-    return await followOnce($, { model: focus.model, refresh: true, reload: true })
+    return await followOnce($, { model: focus.model, refresh: true, reload: true, walk: true })
   } finally {
     if (reloadSession === session) reloadSession = null
   }
 }
 
 /** The shown model's file or manifest may have changed since the pane read them (an edit, a dbt command): checked again. */
-async function recheckStale($: EngineInterface) {
+let staleRechecked = 0
+export async function recheckStale($: EngineInterface) {
   const focus = await read($, focusAtom)
   const graph = await read($, graphAtom)
   if (!focus || !graph) return
@@ -893,6 +984,9 @@ async function recheckStale($: EngineInterface) {
   const stale = await staleSql($, focus.root, graph.nodes[focus.model], focus.mtimeMs)
   if (sameFocus(await read($, focusAtom), focus)) await update($, staleAtom, prev => (prev === stale ? prev : stale))
 }
+
+/** The out-of-date note as one short line for the terminal; the refresh key is in the footer. */
+const terseStale = (text: string) => text.replace(/ after the manifest was written: run `dbt (compile|parse)`, then press r$/, ' since the last $1').replace(/ was removed after the manifest was written: run `dbt (compile|parse)`, then press r$/, ' was removed since the last $1')
 
 /**
  * Claude Code draws a pane a plugin opens on its own only in a wide enough terminal, and below that it
@@ -906,7 +1000,7 @@ async function narrowHint($: EngineInterface, reason: string) {
   const floor = /below (\d+) columns/.exec(reason)?.[1]
   const now = /\((\d+) now\)/.exec(reason)?.[1]
   // The band stays until the pane can open, so the reason is not lost with the toast.
-  const text = `◆ lineage · the pane needs ${floor ? `${floor} columns` : 'a wider terminal'}${now ? ` (${now} now)` : ''}: make the text smaller (Cmd -) or type /lineage`
+  const text = `◆ lineage · the pane opens by itself from ${floor ? `${floor} columns` : 'a wider terminal'}${now ? ` (${now} now)` : ''}; open it now at this width:`
   await update($, narrowAtom, () => ({ text, floor: floor ? Number(floor) : null }))
   if (narrowHintShown) return
   narrowHintShown = true
@@ -915,17 +1009,23 @@ async function narrowHint($: EngineInterface, reason: string) {
 }
 
 /** The band line that keeps the narrow-terminal reason on screen; null once the terminal is wide enough or the pane was opened. */
-export async function narrowBand($: EngineInterface, ui: { Text: any }, viewportColumns?: number) {
+export async function narrowBand($: EngineInterface, ui: { Box: any; Button: any; Text: any }, viewportColumns?: number) {
   const narrow = await read($, narrowAtom)
   if (!narrow || (narrow.floor !== null && typeof viewportColumns === 'number' && viewportColumns >= narrow.floor)) return null
-  return <ui.Text key="lineage-narrow" color="warning">{narrow.text}</ui.Text>
+  // A pane the person asks for opens at any width: the button is that ask.
+  return (
+    <ui.Box key="lineage-narrow" flexWrap="wrap" columnGap={1}>
+      <ui.Text color="warning">{narrow.text}</ui.Text>
+      <ui.Button key="lineage-narrow-open" label="Open lineage" onPress={() => later($, () => openPane($))} />
+    </ui.Box>
+  )
 }
 
 /** The pane a person opens (/lineage, the summary's Open lineage): counted as a use of it, unlike the pane following Claude. */
 export async function openPane($: EngineInterface) {
   paneOpened = true
   await update($, narrowAtom, () => null)
-  const request = await paneRequest($, PANE, PANE_SIZES)
+  const request = paneRequest(PANE_SIZES)
   await openTracked($, 'lineage', () => $.ui.open({ id: PANE, title: PANE_TITLE, ...request, focus: true, closeOnEscape: true }))
 }
 
@@ -1031,14 +1131,16 @@ async function impactFirst($: EngineInterface, e: any, edited: string, deadline:
   const { before, after } = await editTexts($, e)
   // Every column the edit touches is traced (up to three): picking one from raw dbt SQL is a guess,
   // and a wrong guess would hide the column that changed.
-  let everyTouched = touchedColumns(before, after, [...new Set([...(known ?? []), ...node.columns])])
+  // A graph built from the project's SQL files, or through altimate-code for a manifest over 4 MiB, has no adapter to say: `[` is then read as SQL.
+  const brackets = graph.brackets === true
+  let everyTouched = touchedColumns(before, after, [...new Set([...(known ?? []), ...node.columns])], brackets)
   if (!known) {
     // Not known yet: dbt_lineage through the CLI. Waited for only when the declared columns find nothing the
     // edit touches (a column schema.yml leaves out); otherwise it runs on, for the next edit of this model.
     const fetching = modelColumnsFromCli($, manifest, stat.mtimeMs, id)
     if (everyTouched.length === 0) {
       const own = await waitForColumns($, fetching, id, deadline)
-      if (own.length) everyTouched = touchedColumns(before, after, [...new Set([...own, ...node.columns])])
+      if (own.length) everyTouched = touchedColumns(before, after, [...new Set([...own, ...node.columns])], brackets)
     }
   }
   const touched = everyTouched.slice(0, MAX_EDIT_COLUMNS)
@@ -1244,7 +1346,7 @@ export async function startLineage($: EngineInterface) {
   drawnCache = null
   contextGiven.clear()
   newConversation()
-  forgetPaneSizes()
+  forgetTerminal()
   // A new conversation's answers start empty.
   await update($, answerAtom, () => [])
   await $.command.register({
@@ -1252,17 +1354,53 @@ export async function startLineage($: EngineInterface) {
     description: 'Show dbt lineage for a model beside the chat: upstream, downstream, columns and column reach',
     argumentHint: '<model>[.column]',
   })
-  await loadPaneSizesOnce($)
 }
 
 type Ui = { Box: any; Button: any; Text: any }
+
+/**
+ * A pane note as the desktop says it: the "run X, then press r" hint becomes a short line and the command a button.
+ * The notes themselves stay as they are, for the terminal and for Claude.
+ */
+export function desktopNote(text: string): { text: string; run: 'compile' | 'parse' | null; retry: boolean } {
+  const then = /^(.*?): run `dbt (compile|parse)`, then press r$/.exec(text)
+  if (then) return { text: `${then[1]}.`, run: then[2] as 'compile' | 'parse', retry: false }
+  const partial = /, the first (\d+) files only\. Run `dbt parse` for columns and dashboards\.$/.exec(text)
+  if (partial) return { text: `No target/manifest.json: lineage from the first ${partial[1]} SQL files only, so some models may be missing.`, run: 'parse', retry: false }
+  if (/ Run `dbt parse` for columns and dashboards\.$/.test(text)) return { text: 'No target/manifest.json: lineage from the SQL files only.', run: 'parse', retry: false }
+  if (/ Press r to retry\.$/.test(text)) return { text: `${text.replace(/ Press r to retry\.$/, '').replace(/: is dbt still writing it\?$/, '')}.`, run: null, retry: true }
+  const failed = /^(dbt_lineage|impact_analysis) failed: (.*)$/.exec(text)
+  if (failed) return { text: `${failed[1] === 'dbt_lineage' ? "Couldn't read column lineage" : "Couldn't trace the column"}: ${plainWords(failed[2]!)}`, run: null, retry: true }
+  if (/^Column reach failed: /.test(text)) return { text: text.replace(/^Column reach failed: /, "Couldn't trace the column: "), run: null, retry: true }
+  return { text: plainWords(text), run: null, retry: false }
+}
+
+/** Tool names read as plain words on an app. */
+const plainWords = (text: string) =>
+  text
+    .replace(/^Column reach needs an altimate-code build whose impact_analysis reports column_reach\.$/, 'Column reach needs a newer Altimate version.')
+    .replace(/needs an altimate-code build whose dbt_lineage supports include_graph/, 'needs a newer Altimate version')
+    .replace(/\bcolumn_reach\b/g, 'column reach')
+    .replace(/\bdbt_lineage\b/g, 'column lineage')
+    .replace(/\bimpact_analysis\b/g, 'impact analysis')
+    .replace(/\baltimate-code did not answer\b/g, 'Altimate did not answer')
+
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+const RISK: Record<ImpactView['severity'], { text: string; tone: Tone }> = {
+  SAFE: { text: 'Safe', tone: 'success' },
+  LOW: { text: 'Low', tone: 'success' },
+  MEDIUM: { text: 'Medium', tone: 'warning' },
+  HIGH: { text: 'High', tone: 'error' },
+}
+
+const DESKTOP_LIST_ROWS = 12
 
 function drawRow(ui: Ui, $: EngineInterface, graph: LineageGraph, segments: Segment[], key: string) {
   const { Box, Button, Text } = ui
   return (
     <Box key={key} flexDirection="row">
       {segments.map((one, i) =>
-        // A "+N more" box unfolds its side, as u and d do.
+        // A "+N more" box unfolds its side, as the ] key does.
         one.node === 'more:up' || one.node === 'more:down' ? (
           <Button
             key={`${key}-${one.node}-${i}`}
@@ -1357,35 +1495,42 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     return out
   })
 
-  on('command.run', { command: COMMAND }, async ($, e) => {
-    const model = e.args.trim()
-    noteTerminal(e.presentation?.columns)
-    const current = await read($, focusAtom)
-    if (!model && !current) {
-      await update($, messageAtom, () => 'Read or edit a dbt model, or run /lineage <model>[.column].')
-    }
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      await openPane($)
-    } catch (error) {
-      return { text: `Could not open Altimate lineage: ${String(error)}` }
+      const model = e.args.trim()
+      noteTerminal(e.presentation?.columns)
+      const current = await read($, focusAtom)
+      if (!model && !current) {
+        await update($, messageAtom, () => 'Read or edit a dbt model, or run /lineage <model>[.column].')
+      }
+      try {
+        await openPane($)
+      } catch (error) {
+        return { text: `Could not open Altimate lineage: ${String(error)}` }
+      }
+      // Fullscreen docks the pane beside the chat from 110 columns; otherwise it sits above the prompt.
+      const where = e.presentation?.isFullscreen && e.presentation.columns >= DOCK_COLUMNS ? 'beside the chat' : 'above the prompt'
+      if (model) {
+        lastAsked = model
+        // The reply says what the lookup found, when it lands in time; a slow one (a manifest read through
+        // altimate-code) goes on, and the pane shows its answer. A message left from before is not this one's.
+        await update($, messageAtom, () => null)
+        failedAsk = null
+        const landed = await within($, COMMAND_WAIT_MS, askFollow($, model))
+        // It did not land: the pane's message says why (no such model), else a newer lookup took the pane.
+        if (landed === false) return { text: (await read($, messageAtom)) ?? `Altimate lineage did not open ${model}: a newer lookup took the pane.` }
+        return { text: landed === null ? `Altimate lineage is looking up ${model}; the pane is ${where}.` : `Altimate lineage for ${model} is open ${where}.` }
+      }
+      if (current) {
+        // Bare /lineage is the person asking for the model shown.
+        askedFor = `${current.model}\u0000${current.manifest}`
+        later($, () => loadDetails($, null, false))
+      }
+      return { text: `Altimate lineage is open ${where}.` }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    // Fullscreen docks the pane beside the chat from 110 columns; otherwise it sits above the prompt.
-    const where = e.presentation?.isFullscreen && e.presentation.columns >= DOCK_COLUMNS ? 'beside the chat' : 'above the prompt'
-    if (model) {
-      // The reply says what the lookup found, when it lands in time; a slow one (a manifest read through
-      // altimate-code) goes on, and the pane shows its answer. A message left from before is not this one's.
-      await update($, messageAtom, () => null)
-      const landed = await within($, COMMAND_WAIT_MS, follow($, { model, dottedColumn: true, open: true }))
-      // It did not land: the pane's message says why (no such model), else a newer lookup took the pane.
-      if (landed === false) return { text: (await read($, messageAtom)) ?? `Altimate lineage did not open ${model}: a newer lookup took the pane.` }
-      return { text: landed === null ? `Altimate lineage is looking up ${model}; the pane is ${where}.` : `Altimate lineage for ${model} is open ${where}.` }
-    }
-    if (current) {
-      // Bare /lineage is the person asking for the model shown.
-      askedFor = `${current.model}\u0000${current.manifest}`
-      later($, () => loadDetails($, null, false))
-    }
-    return { text: `Altimate lineage is open ${where}.` }
   })
 
   // Follow the model Claude reads or edits; before an edit lands, look up what it reaches.
@@ -1587,6 +1732,10 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
     const Svg = 'Svg' in ui ? (ui as any).Svg : null
+    const Select = (ui as any).Select
+    // Every surface but the terminal draws proportional text: no character art there, the Svg or a plain list instead.
+    const onDesktop = isApp(e)
+    const useSvg = !!Svg && onDesktop
     const focus = await read($, focusAtom)
     const graph = await read($, graphAtom)
     const columns = await read($, columnsAtom)
@@ -1594,8 +1743,19 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const reach = await read($, reachAtom)
     const warehouse = await read($, warehouseAtom)
     const expanded = await read($, expandedAtom)
+    const walkState = await read($, walkAtom)
+    const allColumns = await read($, allColumnsAtom)
     const message = await read($, messageAtom)
     const stale = await read($, staleAtom)
+    // A warning from before a compile (the plugin's own Compile & validate, or the person's) clears once the manifest is newer:
+    // checked once for each manifest write, so the pane's own redraw never loops.
+    if (stale && focus) {
+      const written = (await $.fs.stat(focus.manifest).catch(() => null))?.mtimeMs ?? 0
+      if (written > focus.mtimeMs && staleRechecked !== written) {
+        staleRechecked = written
+        later($, () => recheckStale($))
+      }
+    }
     const loading = await read($, loadingAtom)
     const chosenView = await read($, viewAtom)
     const viewChosen = await read($, viewChosenAtom)
@@ -1604,6 +1764,41 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const node = focus && graph ? graph.nodes[focus.model] : null
 
     if (!focus || !graph || !node) {
+      if (onDesktop && (e.props as { placement?: string } | undefined)?.placement === 'widget') {
+        return (
+          <Box flexDirection="column">
+            <Text bold>lineage</Text>
+            <Text dimColor>{message ?? 'No model open.'}</Text>
+          </Box>
+        )
+      }
+      if (onDesktop) {
+        const busy = await dbtBusyNow($)
+        const again = () => later($, async () => void (lastAsked ? await follow($, { model: lastAsked, dottedColumn: true, open: true }) : await openPane($)))
+        const parse = () =>
+          later($, async () => {
+            const root = (await projectRoot($, await $.session.root().catch(() => '.'), false).catch(() => null)) ?? (await $.session.root().catch(() => '.'))
+            if ((await runDbtSubcommand($, root, 'parse')) && lastAsked) await follow($, { model: lastAsked, dottedColumn: true, open: true })
+          })
+        const body = !message
+          ? emptyState(ui, { key: 'lineage-empty', title: 'Open or mention a dbt model to see its lineage.' })
+          : /^No dbt manifest/.test(message)
+            ? emptyState(ui, {
+                key: 'lineage-no-manifest',
+                title: 'No dbt manifest yet',
+                body: 'dbt writes one when it parses the project. Lineage fills in once it exists.',
+                action: busy ? <Text dimColor>Running {busy}…</Text> : <Button key="lineage-run-parse" label="Run dbt parse" variant="primary" onPress={parse} />,
+              })
+            : /^Not inside a dbt project/.test(message) || /^No dbt model matches/.test(message)
+              ? emptyState(ui, { key: 'lineage-empty', title: /^No dbt model matches/.test(message) ? message : 'Open or mention a dbt model to see its lineage.', body: /^Not inside/.test(message) ? "This folder isn't inside a dbt project." : undefined })
+              : notice(ui, { key: 'lineage-load-error', tone: 'error', text: desktopNote(message).text, action: <Button key="lineage-try-again" label="Try again" variant="secondary" onPress={again} /> })
+        return (
+          <Box flexDirection="column">
+            {paneHeader(ui, { key: 'lineage-header', title: 'Lineage' })}
+            {body}
+          </Box>
+        )
+      }
       return (
         <Box flexDirection="column">
           <Text bold>lineage</Text>
@@ -1613,6 +1808,17 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     }
 
     const counts = impactOf(graph, focus.model)
+    // A minimised pane on the desktop app is a glance: the model, what a change reaches, nothing to press.
+    if ((e.props as { placement?: string } | undefined)?.placement === 'widget') {
+      return (
+        <Box flexDirection="column">
+          <Text bold>lineage · {node.name}</Text>
+          <Text dimColor>
+            {counts.direct} direct · {counts.transitive}{graph.truncated ? '+' : ''} transitive · <Text color={SEVERITY_COLOR[counts.severity]}>{counts.severity}</Text>
+          </Text>
+        </Box>
+      )
+    }
     const columnNames = columns?.columns.length ? columns.columns.map(one => one.name) : node.columns
     const lensOf = (name: string) => columns?.edges.find(edge => edge.target === name && edge.lineageType === 'direct')?.lens ?? null
     const selectColumn = (name: string | null) =>
@@ -1628,7 +1834,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     }
     const source = focus.via === 'tools' ? 'altimate-code' : focus.via === 'sql' ? 'SQL files' : 'manifest'
     const width = e.props.bodyColumns || 80
-    let view = chosenView !== 'list' && width < MIN_GRAPH_COLUMNS ? 'list' : chosenView
+    // The desktop draws an Svg that scales, so a narrow pane does not push it to the list.
+    let view = onDesktop && !useSvg ? 'list' : chosenView !== 'list' && !onDesktop && width < MIN_GRAPH_COLUMNS ? 'list' : chosenView
     const capUp = expanded.up ? UNFOLDED : BOX_CAP
     const capDown = expanded.down ? UNFOLDED : BOX_CAP
     // The pane redraws on every state change (loading, messages, columns); the drawing depends only on these.
@@ -1697,17 +1904,24 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // dashboards at the end, rather than a window with edges running off the right.
     const fitting = !viewChosen && view === 'graph' && !!drawn && drawn.canvas > room
     const fitted = fitting || knownWide !== undefined
-    const wide = fitting ? drawn!.canvas : (knownWide ?? 0)
     if (fitting) {
       if (tooWideCache.size >= 8) tooWideCache.delete(tooWideCache.keys().next().value!)
       tooWideCache.set(graphWindowKey, drawn!.canvas)
       view = 'ends'
       ;({ drawn, room, maxPan, from, shownRows } = draw())
     }
+    // The desktop app draws the graph as one Svg, so the text rows would be a second copy of it; the list view, which
+    // reaches every node and folds nothing away, replaces the Svg instead of joining it (the View choice switches).
+    const desktopSvg = useSvg && view !== 'list'
     // Dashboards downstream that the drawing leaves out (past the pane, or folded): named under it.
     const drawnIds = new Set(shownRows.flatMap(row => row.map(one => one.node).filter(Boolean)))
     const dashboards = view === 'list' ? [] : downstreamOf(graph, focus.model).rows.filter(row => row.node.type === 'exposure')
-    const unseenDashboards = dashboards.filter(row => !drawnIds.has(row.node.id))
+    // On the desktop the Svg draws two levels each side: a dashboard it does not draw is named under it.
+    const followable = [...(graph.parents[focus.model] ?? []), ...(graph.children[focus.model] ?? [])].filter(id => FOLLOWABLE.has(graph.nodes[id]?.type ?? ''))
+    const neighbours = followable.slice(0, 12)
+    const allNeighbours = followable.length
+    const svgIds = desktopSvg ? new Set(svgColumns(graph, focus.model).flat().map(one => one.id)) : drawnIds
+    const unseenDashboards = dashboards.filter(row => !svgIds.has(row.node.id))
     // From what is shown: a stored pan past the edge (a narrower pane, a right-clamped start) is not the start.
     const panBy = (step: number) => update($, panAtom, () => Math.min(maxPan, Math.max(0, from + step)))
     // Once a new model's graph is drawn, scroll the pane to it: the canvas can be taller than the pane.
@@ -1748,21 +1962,356 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           </Box>
         </Box>
       ) : null
+    noteTerminal(paneTerminalColumns(e))
     const relationNames = new Map(Object.values(graph.nodes).filter(one => one.relation).map(one => [one.relation!.toLowerCase(), one]))
 
-    const sizes = await sizeControls($, { Box, Button, Text }, { id: PANE, title: PANE_TITLE, spec: PANE_SIZES, keyPrefix: 'lineage', terminal: paneTerminalColumns(e), placement: (e.props as { placement?: string } | undefined)?.placement }, work => later($, work))
+    // A dbt command run from the pane, then the reload r does.
+    // The pane reloads only if it still shows the model the command was run for, in the conversation it was run in.
+    const runThenReload = (sub: 'compile' | 'parse') =>
+      later($, async () => {
+        const session = followSession
+        if (!(await runDbtSubcommand($, focus.root, sub))) return
+        const now = await read($, focusAtom)
+        if (session !== followSession || now?.model !== focus.model || now.manifest !== focus.manifest) return
+        await follow($, { model: focus.model, refresh: true, walk: true })
+      })
+    const reload = () => later($, () => retryPane($, focus.model))
+    const dbtBusy = await dbtBusyNow($)
+    // The desktop's note: a short line, and the command it asks for as a button.
+    const noteLine = (text: string, key: string, mark = '', built?: ReturnType<typeof desktopNote>) => {
+      const note = built ?? desktopNote(text)
+      const action = note.run ? (dbtBusy ? <Text dimColor>Running {dbtBusy}…</Text> : <Button key={`${key}-run`} label={`Run dbt ${note.run}`} variant="secondary" onPress={() => runThenReload(note.run!)} />) : note.retry ? <Button key={`${key}-retry`} label="Try again" variant="secondary" onPress={reload} /> : undefined
+      return notice(ui, { key, text: `${mark}${note.text}`, action })
+    }
+    // Rows of one direction as a table: no drawn boxes, so nothing depends on the font.
+    const nodeTable = (key: string, rows: { node: GraphNode; depth: number }[], side: 'up' | 'down') => {
+      const shown = expanded[side] ? rows : rows.slice(0, DESKTOP_LIST_ROWS)
+      return (
+        <Box key={key} flexDirection="column">
+          {rows.length === 0 ? (
+            <Text dimColor>none</Text>
+          ) : (
+            desktopTable(
+              { Box, Text },
+              {
+                key: `${key}-table`,
+                headers: ['Name', 'Type', 'Depth'],
+                rows: shown.map(row => {
+                  const name = row.node.label ?? row.node.name
+                  return [
+                    FOLLOWABLE.has(row.node.type) ? { node: <Button key={`${key}-${row.node.id}`} plain label={name} onPress={() => later($, async () => void (await follow($, { model: row.node.id })))} />, text: name } : name,
+                    row.node.type,
+                    String(row.depth),
+                  ] as Cell[]
+                }),
+              },
+            )
+          )}
+          {expanded[side] && rows.length > DESKTOP_LIST_ROWS && <Button key={`${key}-fold`} plain label="Show fewer" onPress={() => update($, expandedAtom, current => ({ ...current, [side]: false }))} />}
+          {rows.length > shown.length && <Button key={`${key}-more`} plain label={`+ ${rows.length - shown.length} more`} onPress={() => update($, expandedAtom, current => ({ ...current, [side]: true }))} />}
+        </Box>
+      )
+    }
+    const upstreamRows = () => {
+      const rows: { node: GraphNode; depth: number }[] = []
+      const seen = new Set([focus.model])
+      let frontier = [focus.model]
+      for (let depth = 1; frontier.length > 0; depth++) {
+        const next: string[] = []
+        for (const id of frontier) {
+          for (const parent of graph.parents[id] ?? []) {
+            if (seen.has(parent) || graph.nodes[parent]?.type === 'test') continue
+            seen.add(parent)
+            next.push(parent)
+            rows.push({ node: graph.nodes[parent] ?? { id: parent, name: parent, type: 'node' } as GraphNode, depth })
+          }
+        }
+        frontier = next
+      }
+      return rows
+    }
+    // The walk is live only while the pane still shows the model it landed on.
+    const walkLive = walkState && walkState.model === focus.model ? walkState : null
+    const walkHint = (dir: 'up' | 'down') => {
+      const next = nextWalk(graph, focus.model, dir, walkLive)
+      return next ? `to ${next.target.name}${next.count > 1 ? ` (${next.index + 1}/${next.count})` : ''}` : null
+    }
+    const walkTo = (dir: 'up' | 'down') =>
+      later($, async () => {
+        const now = await read($, focusAtom)
+        const g = await read($, graphAtom)
+        if (!now || !g) return
+        const last = await read($, walkAtom)
+        const live = last && last.model === now.model ? last : null
+        const next = nextWalk(g, now.model, dir, live)
+        if (!next) return
+        const walk: Walk = { origin: live?.origin ?? now.model, originName: live?.originName ?? g.nodes[now.model]?.name ?? now.model, dir, anchor: next.anchor, model: next.target.id, siblings: next.siblings }
+        const mine = ++walkSeq
+        await update($, walkAtom, () => walk)
+        // A press that lost the pane to a newer press leaves that press's walk alone.
+        if (!(await follow($, { model: next.target.id, walk: true }))) await update($, walkAtom, prev => (mine === walkSeq && prev && prev.model === walk.model && prev.anchor === walk.anchor && prev.dir === walk.dir ? null : prev))
+      })
+    const backTo = walkLive && walkLive.origin !== focus.model ? { name: walkLive.originName } : null
+    const goBack = () =>
+      later($, async () => {
+        const last = await read($, walkAtom)
+        if (!last) return
+        await update($, walkAtom, () => null)
+        await follow($, { model: last.origin, walk: true })
+      })
+    // A side folds only when it has more than BOX_CAP models to hide (or is unfolded and can fold back).
+    const foldable = (side: 'up' | 'down') => {
+      if (view !== 'ends' && view !== 'list') return false
+      // Pressing changes the pane only when the folded drawing of this side hides something, whatever it is drawn as now.
+      if (view === 'ends') return (drawn?.folded[side].length ?? 0) > 0 || (expanded[side] && foldedOf(endsView(graph, focus.model, { capUp: BOX_CAP, capDown: BOX_CAP }))[side].length > 0)
+      const art = (open: boolean) => JSON.stringify((side === 'up' ? upstreamArt(graph, focus.model, open, width - 4) : downstreamArt(graph, focus.model, open)).map(row => row.map(cell => cell.text)))
+      return art(false) !== art(true)
+    }
+    if (onDesktop) {
+      const fromText = focus.via === 'tools' ? 'From Altimate column lineage' : focus.via === 'sql' ? 'From SQL files' : 'From dbt manifest'
+      const cut = [graph.upTruncated && 'upstream', graph.truncated && 'downstream'].filter(Boolean).join(' and ')
+      const kind = node.materialized ? sentence(node.materialized) : node.type === 'model' ? 'Model' : sentence(node.type)
+      const risk = RISK[counts.severity]
+      const ask = () => later($, async () => void (await $.prompt.submit({ text: `Explain the lineage of ${node.name}${column ? `.${column}` : ''} and what a change to it would affect.` })))
+      const pickView = async (value: string) => {
+        await update($, viewAtom, () => (value === 'list' ? 'list' : 'graph'))
+        await update($, viewChosenAtom, () => true)
+      }
+      const dashboardsLine =
+        unseenDashboards.length > 0 ? (
+          <Text key="lineage-dashboards" color="warning">
+            ◆ {plural(dashboards.length, 'dashboard')} downstream{unseenDashboards.length < dashboards.length ? ` (${unseenDashboards.length} not drawn)` : ''}: {unseenDashboards.slice(0, 6).map(row => row.node.label ?? row.node.name).join(' · ')}
+            {unseenDashboards.length > 6 ? ` · +${unseenDashboards.length - 6} more` : ''}
+          </Text>
+        ) : null
+      const chip = (id: string) => <Button key={`follow-${id}`} plain label={graph.nodes[id]!.name} onPress={() => later($, async () => void (await follow($, { model: id })))} />
+      const graphBody = desktopSvg ? (
+        <Box flexDirection="column" rowGap={1}>
+          <Svg key="lineage-svg" source={toSvg(graph, focus.model)} alt={describeGraph(graph, focus.model)} isInteractive />
+          {neighbours.length > 0 && (
+            <Box key="lineage-follow" flexDirection="row" flexWrap="wrap" columnGap={1} alignItems="center">
+              <Text dimColor>Related models</Text>
+              {neighbours.map(chip)}
+              {allNeighbours > neighbours.length && <Text dimColor>+ {allNeighbours - neighbours.length} more</Text>}
+              {allNeighbours > neighbours.length && <Button key="lineage-show-list" plain label="Show list" onPress={() => pickView('list')} />}
+            </Box>
+          )}
+          {dashboardsLine}
+        </Box>
+      ) : (
+        <Box flexDirection="column" rowGap={1}>
+          <Box flexDirection="column">
+            <Text weight="bold">Upstream · {upstreamRows().length}</Text>
+            {nodeTable('lineage-up-list', upstreamRows(), 'up')}
+          </Box>
+          <Box flexDirection="column">
+            <Text weight="bold">Downstream · {downstreamOf(graph, focus.model).rows.length}</Text>
+            {nodeTable('lineage-down-list', downstreamOf(graph, focus.model).rows, 'down')}
+          </Box>
+        </Box>
+      )
+      const stateNotes = [
+        stale && noteLine(stale, 'lineage-stale', '⚠ '),
+        message && noteLine(message, 'lineage-message'),
+        colNote(columns, node) && (/no compiled sql/i.test(colNote(columns, node)!) ? noteLine('', 'lineage-columns-note', '⚠ ', { text: `No compiled SQL for ${node.name}, so column lineage is unknown.`, run: 'compile', retry: false }) : <Text key="lineage-columns-note" color="warning">⚠ {plainWords(colNote(columns, node)!)}</Text>),
+      ].filter(Boolean)
+      const reachCard = (key: string) => (
+        <Box key={key} flexDirection="column" rowGap={0}>
+          {reach ? (
+            <Box flexDirection="column" rowGap={0}>
+              <Text weight="bold">
+                {column} · used by {plural(reach.models.length, 'model')}
+                {reach.uncertain.length + reach.untraced.length > 0 ? ` (+${reach.uncertain.length + reach.untraced.length} may)` : ''} ·{' '}
+                {countText(reach.exposures.length, 0, !!reach.exposuresError, 'dashboard')}
+                {reach.truncated ? ' (stopped early)' : ''}
+              </Text>
+              {reach.exposuresError ? <Text color="warning">Dashboards could not be read: {firstLine(reach.exposuresError)}</Text> : null}
+              {reach.exposures.length > 0 ? <Text dimColor>{reach.exposures.join(' · ')}</Text> : null}
+              {reach.uncertainExposures.length > 0 ? (
+                <Text color="warning">
+                  + {plural(reach.uncertainExposures.length, 'dashboard')} on models that may read it: {reach.uncertainExposures.slice(0, 3).join(' · ')}
+                </Text>
+              ) : null}
+              {reach.uncertain.length > 0 ? (
+                <Text color="warning">
+                  + {reach.uncertain.length} may read it: {reach.uncertain.slice(0, 4).map(one => one.name).join(', ')}
+                </Text>
+              ) : null}
+              {reach.untraced.length > 0 ? (
+                <Box flexDirection="row" flexWrap="wrap" columnGap={1} alignItems="center">
+                  <Text color="warning">
+                    {reach.untraced.length} not traced ({/no compiled sql/i.test(reach.untraced[0]!.reason) ? 'no compiled SQL' : reach.untraced[0]!.reason}): {reach.untraced.slice(0, 4).map(one => one.name).join(', ')}
+                  </Text>
+                  {/no compiled sql/i.test(reach.untraced[0]!.reason) && (dbtBusy ? <Text dimColor>Running {dbtBusy}…</Text> : <Button key="reach-compile" label="Run dbt compile" variant="secondary" onPress={() => runThenReload('compile')} />)}
+                </Box>
+              ) : null}
+              {reach.models.length > 0 ? (
+                <Text dimColor>
+                  {reach.models.slice(0, 6).map(one => one.name).join(', ')}
+                  {reach.models.length > 6 ? `, +${reach.models.length - 6}` : ''}
+                </Text>
+              ) : null}
+            </Box>
+          ) : focus.via === 'sql' ? (
+            <Box flexDirection="row" flexWrap="wrap" columnGap={1} alignItems="center">
+              <Text dimColor>Column reach needs a compiled manifest.</Text>
+              {dbtBusy ? <Text dimColor>Running {dbtBusy}…</Text> : <Button key="reach-needs-compile" label="Run dbt compile" variant="secondary" onPress={() => runThenReload('compile')} />}
+            </Box>
+          ) : (
+            <Text dimColor>Tracing {column} through downstream models…</Text>
+          )}
+        </Box>
+      )
+      const confidence = columns ? `${sentence(String(columns.confidence))}-confidence column lineage` : loading ? 'Reading column lineage…' : null
+      return (
+        <Box flexDirection="column" gap={1}>
+          {paneHeader(ui, {
+            key: 'lineage-header',
+            title: node.name,
+            subtitle: `${kind} · ${node.path ?? node.id}`,
+            actions: [
+              walkHint('up') && <Button key="lineage-up" variant="secondary" label={`Upstream: ${walkHint('up')}`} onPress={() => walkTo('up')} />,
+              walkHint('down') && <Button key="lineage-down" variant="secondary" label={`Downstream: ${walkHint('down')}`} onPress={() => walkTo('down')} />,
+              backTo && <Button key="lineage-back" variant="secondary" label={`Back to ${backTo.name}`} onPress={goBack} />,
+              <Button key="lineage-refresh" variant="secondary" label="Refresh" onPress={reload} />,
+              <Button key="lineage-ask" variant="secondary" label="Ask Claude" onPress={ask} />,
+            ],
+          })}
+          {stateNotes}
+          {answer.length > 0 &&
+            section(ui, {
+              key: 'lineage-answer',
+              title: "Models in Claude's answer",
+              count: answer.length,
+              children: (
+                <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+                  {answer.map(one => (
+                    <Button key={`answer-${one.id}`} plain label={one.id === focus.model ? `▸${one.name}` : one.name} onPress={() => later($, async () => void (await follow($, { model: one.id, root: one.root, manifest: one.manifest, open: true })))} />
+                  ))}
+                </Box>
+              ),
+            })}
+          {section(ui, {
+            key: 'lineage-graph-section',
+            title: 'Graph',
+            children: (
+              <Box flexDirection="column" rowGap={1}>
+                <Box flexDirection="row" justifyContent="space-between" alignItems="center" columnGap={2} flexWrap="wrap">
+                  <Text dimColor>
+                    {fromText}
+                    {cut ? ` · ${cut} cut at 500 nodes` : ''}
+                  </Text>
+                  {useSvg &&
+                    (Select ? (
+                      <Select
+                        key="lineage-view"
+                        label="View"
+                        value={desktopSvg ? 'graph' : 'list'}
+                        options={[
+                          { value: 'graph', label: 'Graph' },
+                          { value: 'list', label: 'List' },
+                        ]}
+                        onSelect={pickView}
+                      />
+                    ) : (
+                      <Button key="lineage-view" label={desktopSvg ? 'Show list' : 'Show graph'} onPress={() => pickView(desktopSvg ? 'list' : 'graph')} />
+                    ))}
+                </Box>
+                {graphBody}
+              </Box>
+            ),
+          })}
+          {facts(ui, {
+            key: 'lineage-facts',
+            items: [
+              { label: 'Downstream', value: `${counts.direct} direct, ${counts.transitive}${graph.truncated ? '+' : ''} further` },
+              { label: 'Tests', value: column ? testCountText(graph, focus.model, column, counts.tests).replace(/ tests?\b/, '') : String(counts.tests) },
+              { label: 'Risk', value: risk.text, tone: risk.tone },
+            ],
+          })}
+          {warehouse &&
+            section(ui, {
+              key: 'lineage-warehouse',
+              title: 'Observed in the warehouse',
+              children: (
+                <Box flexDirection="column">
+                  <Text dimColor>{warehouse.server}</Text>
+                  {warehouse.edges.length === 0 ? (
+                    <Text dimColor>No warehouse lineage for {warehouse.table}</Text>
+                  ) : (
+                    warehouse.edges.slice(0, 8).map((edge, i) => {
+                      const table = edge.target ?? '(stage)'
+                      const known = edge.target ? relationNames.get(edge.target.toLowerCase()) : undefined
+                      return (
+                        <Box key={`wh-${i}`} justifyContent="space-between">
+                          <Text>{known ? known.name : table}</Text>
+                          <Text dimColor>hop {edge.hop}</Text>
+                        </Box>
+                      )
+                    })
+                  )}
+                  {warehouse.complete &&
+                    (graph.children[focus.model] ?? [])
+                      .map(child => graph.nodes[child])
+                      .filter(child => FOLLOWABLE.has(child?.type ?? '') && child!.relation && !warehouse.edges.some(edge => edge.target?.toLowerCase() === child!.relation))
+                      .slice(0, 3)
+                      .map(child => (
+                        <Box key={`wh-miss-${child!.id}`} justifyContent="space-between">
+                          <Text>{child!.name}</Text>
+                          <Text color="error">not seen in the warehouse</Text>
+                        </Box>
+                      ))}
+                </Box>
+              ),
+            })}
+          {section(ui, {
+            key: 'lineage-columns',
+            title: 'Columns',
+            count: columnNames.length,
+            children: (
+              <Box flexDirection="column" rowGap={1}>
+                {confidence && <Text dimColor>{confidence}</Text>}
+                {columnNames.length === 0 ? (
+                  <Text dimColor>No columns known for {node.name}.</Text>
+                ) : (
+                  desktopTable(
+                    { Box, Text },
+                    {
+                      key: 'lineage-columns-table',
+                      headers: ['Column', 'Comes from', 'Used by'],
+                      rows: (allColumns ? columnNames : columnNames.slice(0, 12)).map(name => {
+                        const sources = columns?.columns.find(one => one.name === name)?.sources ?? []
+                        const label = `${name === column ? '▸ ' : ''}${name}`
+                        const used: Cell = name === column ? (reach ? plural(reach.models.length, 'model') : '…') : { node: <Button key={`col-${name}-reach`} plain label="Show downstream" onPress={() => selectColumn(name)} />, text: 'Show downstream' }
+                        return [{ node: <Button key={`col-${name}-pick`} plain label={label} onPress={() => selectColumn(name === column ? null : name)} />, text: label }, sources.map(sourceName).join(', '), used] as Cell[]
+                      }),
+                    },
+                  )
+                )}
+                {columnNames.length > 12 && <Button key="lineage-columns-all" plain label={allColumns ? 'Show fewer columns' : `Show all ${columnNames.length} columns`} onPress={() => update($, allColumnsAtom, prev => !prev)} />}
+                {column && (
+                  <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1}>
+                    {reachCard('lineage-column-card')}
+                  </Box>
+                )}
+              </Box>
+            ),
+          })}
+        </Box>
+      )
+    }
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
           <Box justifyContent="space-between">
             <Text bold>lineage · {node.name}</Text>
-            <Text color="suggestion">mod · lineage-pane</Text>
+            <Text color="suggestion">Lineage</Text>
           </Box>
           <Text dimColor>
             {node.path ?? node.id}
             {node.materialized ? ` · ${node.materialized}` : ''}
           </Text>
-          {stale && <Text color="warning">⚠ {stale}</Text>}
+          {stale && <Text color="warning">⚠ {terseStale(stale)}</Text>}
           {message && <Text color="warning">{message}</Text>}
           {answer.length > 0 && (
             // What Claude's last answer is about, each one a press away.
@@ -1774,8 +2323,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             </Box>
           )}
           {/* altimate-code's "No compiled SQL found" says what to run, not why or what then: a `dbt parse` manifest, and the reload. */}
-          {columns?.note && <Text color="warning">⚠ {/no compiled sql/i.test(columns.note) ? `no compiled SQL for ${node.name} in this manifest (\`dbt parse\` writes none), so its column lineage is unknown: run \`dbt compile\`, then press r (a compile Claude runs reloads the pane by itself)` : columns.note}</Text>}
-          {sizes}
+          {colNote(columns, node) && <Text color="warning">⚠ {/no compiled sql/i.test(colNote(columns, node)!) ? `No compiled SQL for ${node.name}: run \`dbt compile\` to see its columns.` : colNote(columns, node)}</Text>}
         </Box>
 
         {view !== 'list' && foldedList('up')}
@@ -1787,8 +2335,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
               {drawn.hidden ? ` · ${drawn.hidden} level${drawn.hidden === 1 ? '' : 's'} past the pane's width` : ''}
               {graph.upTruncated || graph.truncated ? ` · ${[graph.upTruncated && 'upstream', graph.truncated && 'downstream'].filter(Boolean).join(' and ')} cut at 500 nodes` : ''}
             </Text>
-            {tooBig && <Text color="warning">⚠ the whole graph is more than Claude Code can draw in a pane, so it is shown as folders · v: ends only, list</Text>}
-            {fitted && <Text dimColor>the whole graph is {wide} columns wide, wider than the pane: ends only · v for the whole graph</Text>}
+            {tooBig && <Text color="warning">⚠ The whole graph is too big for this pane, so it is shown as folders. Press v to change the view.</Text>}
+            {fitted && <Text dimColor>Showing sources and the selected model only. Press v for the whole graph.</Text>}
             {view === 'graph' && (
               <Box flexDirection="row" gap={2}>
                 {drawn.canvas > room && <Button key="lineage-pan-left" plain hotkey="h" label="◀ pan" onPress={() => panBy(-Math.max(8, Math.floor(room / 2)))} />}
@@ -1821,7 +2369,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           <Box flexDirection="column" gap={1}>
             <Box flexDirection="column">
               <Text dimColor>UPSTREAM · {source}</Text>
-              {upstreamArt(graph, focus.model, expanded.up).map((row, i) => drawRow(ui, $, graph, row, `up-${i}`))}
+              {upstreamArt(graph, focus.model, expanded.up, width - 4).map((row, i) => drawRow(ui, $, graph, row, `up-${i}`))}
             </Box>
             <Box flexDirection="column">
               <Text dimColor>DOWNSTREAM · {source}</Text>
@@ -1836,10 +2384,6 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             <Text color={SEVERITY_COLOR[counts.severity]}>{counts.severity}</Text>
           </Text>
         </Box>
-
-        {Svg && e.surface === 'desktop' && (
-          <Svg key="lineage-svg" source={toSvg(graph, focus.model)} alt={describeGraph(graph, focus.model)} isInteractive />
-        )}
 
         {warehouse && (
           <Box flexDirection="column" borderStyle="round" borderDimColor paddingX={1}>
@@ -1872,7 +2416,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         )}
 
         <Box flexDirection="column">
-          <Text dimColor>COLUMNS · dbt_lineage{columns ? ` · confidence ${columns.confidence}` : loading ? ' · reading…' : ''}</Text>
+          <Text dimColor>COLUMNS{columns ? ` · ${String(columns.confidence)} confidence` : loading ? ' · reading…' : ''}</Text>
           {columnNames.length === 0 && <Text dimColor>  no columns known</Text>}
           {columnNames.slice(0, 12).map(name => {
             const lens = lensOf(name)
@@ -1888,7 +2432,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
               </Box>
             )
           })}
-          {columnNames.length > 12 && <Text dimColor>  + {columnNames.length - 12} more · [c] cycles through all</Text>}
+          {columnNames.length > 12 && <Text dimColor>{`  + ${columnNames.length - 12} more · [c] cycles through all`}</Text>}
         </Box>
 
         {column && (
@@ -1897,8 +2441,13 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             {reach ? (
               <Box flexDirection="column">
                 <Text>
-                  read by <Text color="warning">{countText(reach.models.length, reach.uncertain.length + reach.untraced.length, reach.truncated)}</Text> ·{' '}
-                  <Text color="warning">{countText(reach.exposures.length, reach.uncertainExposures.length, !!reach.exposuresError, 'dashboard')}</Text>
+                  {reach.models.length === 0 && reach.uncertain.length + reach.untraced.length > 0 ? '' : 'read by '}
+                  <Text color="warning">
+                    {reach.models.length === 0 && reach.uncertain.length + reach.untraced.length > 0
+                      ? `${plural(reach.uncertain.length + reach.untraced.length, 'model')} may read it`
+                      : countText(reach.models.length, reach.uncertain.length + reach.untraced.length, reach.truncated)}
+                  </Text>{' '}·{' '}
+                  <Text color="warning">{countText(reach.exposures.length, 0, !!reach.exposuresError, 'dashboard')}</Text>
                   {reach.truncated ? <Text dimColor> (stopped early)</Text> : null}
                 </Text>
                 {reach.exposuresError ? <Text color="warning">dashboards could not be read: {firstLine(reach.exposuresError)}</Text> : null}
@@ -1915,7 +2464,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                 ) : null}
                 {reach.untraced.length > 0 ? (
                   <Text color="warning">
-                    {reach.untraced.length} not traced ({/no compiled sql/i.test(reach.untraced[0]!.reason) ? "no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`" : reach.untraced[0]!.reason}): {reach.untraced.slice(0, 4).map(one => one.name).join(', ')}
+                    {reach.untraced.slice(0, 4).map(one => one.name).join(', ')} could not be traced ({/no compiled sql/i.test(reach.untraced[0]!.reason) ? 'no compiled SQL: run `dbt compile` to check' : reach.untraced[0]!.reason})
                   </Text>
                 ) : null}
                 {reach.models.length > 0 ? (
@@ -1936,10 +2485,14 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
 
         {/* The keys wrap to a second line in a narrow pane rather than squeezing the last ones a letter a line. */}
         <Box key="lineage-keys" flexDirection="row" flexWrap="wrap" columnGap={2}>
-          {/* Only the ends and list views fold; the graph and folders draw everything. */}
-          {(view === 'ends' || view === 'list') && <Button key="lineage-up" plain hotkey="u" label="upstream" onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
-          {(view === 'ends' || view === 'list') && <Button key="lineage-down" plain hotkey="d" label="downstream" onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
-          <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />
+          {/* u and d walk the pane one model up or down; only a direction with somewhere to go is shown. */}
+          {walkHint('up') && <Button key="lineage-up" plain hotkey="u" label={walkHint('up')!} onPress={() => walkTo('up')} />}
+          {walkHint('down') && <Button key="lineage-down" plain hotkey="d" label={walkHint('down')!} onPress={() => walkTo('down')} />}
+          {backTo && <Button key="lineage-back" plain hotkey="b" label={`back to ${backTo.name}`} onPress={goBack} />}
+          {/* [ and ] fold a side's long list (a hotkey is a lowercase letter, a digit or a punctuation mark, so not U and D); the graph and folders draw everything, so there is nothing to fold there. */}
+          {foldable('up') && <Button key="lineage-fold-up" plain hotkey="[" label={expanded.up ? 'fold upstream' : 'all upstream'} onPress={() => update($, expandedAtom, current => ({ ...current, up: !current.up }))} />}
+          {foldable('down') && <Button key="lineage-fold-down" plain hotkey="]" label={expanded.down ? 'fold downstream' : 'all downstream'} onPress={() => update($, expandedAtom, current => ({ ...current, down: !current.down }))} />}
+          {(columnNames.length > 1 || (columnNames.length === 1 && column !== columnNames[0])) && <Button key="lineage-column" plain hotkey="c" label="column" onPress={nextColumn} />}
           {width >= MIN_GRAPH_COLUMNS && (
             <Button
               key="lineage-view"
@@ -1958,9 +2511,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             plain
             hotkey="r"
             label="refresh"
-            onPress={() =>
-              later($, async () => void (await follow($, { model: focus.model, refresh: true })))
-            }
+            onPress={() => later($, () => retryPane($, focus.model))}
           />
           <Button
             key="lineage-ask"

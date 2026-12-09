@@ -12,6 +12,7 @@ import {
   debugInfo,
   doctorNote,
   failuresFrom,
+  failureTouches,
   failuresFromText,
   logErrors,
   profilesError,
@@ -33,6 +34,7 @@ import {
   savedRows,
   saysFailed,
   targetPath,
+  showArgument,
   showPreview,
   textTable,
   versionInfo,
@@ -135,8 +137,14 @@ const CHECK = { ...RESULTS, requestId: 'altimate-check', props: { ...RESULTS.pro
 const DOCTOR = { ...RESULTS, requestId: 'altimate-doctor', props: { ...RESULTS.props, title: 'dbt doctor' } } as const
 
 type Options = {
+  /** The surfaces the session draws on, as `$.session.surfaces()` answers. */
+  surfaces?: string[]
+  /** The answer a confirmation gets; each question asked is pushed to `asked`. */
+  ask?: { answer: () => string; asked: string[] }
   /** Holds `dbt debug` (the doctor's connection test) until it resolves. */
   holdDebug?: Promise<void>
+  /** Holds the engine's own run of a slash command until it resolves. */
+  holdRun?: Promise<void>
   /** What dbt show answers: rows, or a failure's error lines. */
   show?: { rows?: Record<string, unknown>[]; error?: string; node?: string | null; onlyName?: string; mustInclude?: string; raw?: { exitCode: number; stdout: string; stderr?: string }; writes?: string; claudeWrites?: string; invocation?: string }
   /** The node names `dbt ls` prints; the default is none. */
@@ -151,6 +159,8 @@ type Options = {
   /** File modification times by project-relative path; the manifest's is `target/manifest.json`. */
   mtimes?: Record<string, number>
   interactive?: boolean
+  /** Claude Code could not place a pane it was asked to open. */
+  unplaced?: boolean
   runResultsAt?: number
   now?: number
   profiles?: string
@@ -178,6 +188,12 @@ type Options = {
   redact?: string[]
   /** The profile's value script does not answer until this settles. */
   holdRedact?: Promise<void>
+  /** What the CLI's dbt_run_results answers for the project asked about, so /runs can record a run. */
+  runView?: (projectDir: string) => unknown
+  /** The script that reads the profile's values fails. */
+  profileRedactFails?: boolean
+  /** The script exits cleanly but answers that the profile was not parsed (no PyYAML). */
+  profileNotReady?: boolean
   /** Collects what is written to the redaction-aware run_results script's standard input. */
   stdins?: { argv: string[]; stdin: string | undefined }[]
   /** The values the redaction script prints, given the assignments it was sent on stdin. */
@@ -216,6 +232,8 @@ type Options = {
   holdManifest?: Promise<void>
   /** The dbt shows that run before the held one. */
   holdShowAfter?: number
+  /** What the CLI answers the defer settings read with; absent: defer is off. */
+  deferAnswer?: { enabled: boolean; mode?: string; stateDir?: string; defaultTarget?: string; targets?: string[] }
   /** Folders that exist but cannot be listed. */
   unreadable?: string[]
   /** Runs while Claude's shell command is running, before its result returns. */
@@ -310,13 +328,14 @@ async function start($: any, on: any, options: Options = {}) {
   on('ui.open', (_: unknown, e: { id: string; title: string; columns?: number; rows?: number; focus?: boolean }) => {
     opened.push(`${e.id}${e.focus ? ':focus' : ''}`)
     sizes.push({ id: e.id, title: e.title, columns: e.columns, rows: e.rows })
-    return { value: { isPlaced: true } }
+    return { value: options.unplaced ? { isPlaced: false, reason: 'no room for a pane' } : { isPlaced: true } }
   })
   on('ui.log', (_: unknown, e: { text: string }) => {
     options.logs?.push(e.text)
     return { value: undefined }
   })
   on('ui.status', () => ({ value: undefined }))
+  if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
   on('ui.toast', (_: unknown, e: { text: string }) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -330,8 +349,10 @@ async function start($: any, on: any, options: Options = {}) {
     return { text: e.text }
   })
   // The plugin's own /altimate-code:altimate, as Claude Code runs a plugin's command.
-  on('command.run', (_: unknown, e: { command: string; args: string }) => {
-    prompts.push(`/${e.command} ${e.args}`)
+  on('command.run', async (_: unknown, e: { command: string; args: string }) => {
+    await options.holdRun
+    // Only that command runs here; the engine's run of a command the plugin serves answers nothing.
+    if (e.command === 'altimate-code:altimate') prompts.push(`/${e.command} ${e.args}`)
     return { text: '' }
   })
   on('store.get', (_: unknown, e: { key: string }) => {
@@ -397,6 +418,7 @@ async function start($: any, on: any, options: Options = {}) {
     }
     if (e.argv[2] === RUN_FAILURES) options.stdins?.push({ argv: [...e.argv], stdin: e.init?.stdin })
     cwds.push(e.init?.cwd ?? '')
+    if (e.argv.includes('dbt_defer_state') && options.deferAnswer) return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'success', output: '', metadata: { success: true, mode: 'local', ...options.deferAnswer } }), stderr: '' } }
     // The first dbt show waits until the test lets it go.
     if (options.holdShow && !held && e.argv.includes('show') && shows++ >= (options.holdShowAfter ?? 0)) {
       held = true
@@ -426,12 +448,17 @@ async function start($: any, on: any, options: Options = {}) {
       // The script itself is checked below; here the interpreter answers what it would print.
       return { value: { ...(options.profileAnswer ?? { exitCode: 0, stdout: '{"status":"ok","profile":"shop","target":"dev","type":"duckdb"}' }), stderr: '' } }
     }
-    if (isPython && verb === '-c' && e.argv[2] === PROFILE_REDACT) return { value: { exitCode: 0, stdout: JSON.stringify({ redact: options.redactFrom?.(JSON.parse(e.init?.stdin ?? '{}').env ?? {}) ?? options.redactBy?.[e.argv[4] as string] ?? options.redact ?? [] }), stderr: '' } }
+    if (isPython && verb === '-c' && e.argv[2] === PROFILE_REDACT && options.profileRedactFails) return { value: { exitCode: 1, stdout: '', stderr: 'no yaml' } }
+    if (isPython && verb === '-c' && e.argv[2] === PROFILE_REDACT) return { value: { exitCode: 0, stdout: JSON.stringify({ redact: options.redactFrom?.(JSON.parse(e.init?.stdin ?? '{}').env ?? {}) ?? options.redactBy?.[e.argv[4] as string] ?? options.redact ?? [], ready: options.profileNotReady ? false : true }), stderr: '' } }
     if (isPython && verb === '-c' && e.argv[2] === RUN_FAILURES) return { value: { ...(options.runFailures ?? { exitCode: 0, stdout: JSON.stringify({ results: [] }) }), stderr: '' } }
     if (isPython && verb === '-c' && options.sliceAnswer) return { value: { ...options.sliceAnswer, stderr: '' } }
     if (isPython && verb === '-c') return { value: { exitCode: 0, stdout: JSON.stringify({ nodes: MANIFEST.nodes, parent_map: MANIFEST.parent_map, child_map: MANIFEST.child_map }), stderr: '' } }
     if (bin && verb === '--version' && options.pythonVersions?.[bin]) return { value: { exitCode: 0, stdout: `Python ${options.pythonVersions[bin]}\n`, stderr: '' } }
     if (isPython) return { value: { exitCode: 0, stdout: 'Python 3.13.13\n', stderr: '' } }
+    if (e.argv.includes('dbt_run_results') && options.runView) {
+      const args = JSON.parse(String(e.argv[e.argv.indexOf('--args') + 1]))
+      return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: options.runView(args.project_dir) }), stderr: '' } }
+    }
     if (e.argv.includes('dbt_map_relations')) {
       if (!options.mapRelations) return { value: { exitCode: 1, stdout: '', stderr: 'unknown tool: dbt_map_relations' } }
       mapAsked.push(JSON.parse(String(e.argv[e.argv.indexOf('--args') + 1])))
@@ -488,6 +515,11 @@ async function start($: any, on: any, options: Options = {}) {
   let editHeld = false
   let bash: { stdout: string; isError?: boolean } = { stdout: '' }
   on('tool.call', async (_: unknown, e: { tool: string }) => {
+    if (e.tool === 'AskUserQuestion' && options.ask) {
+      const q = (e as any).questions[0].question as string
+      options.ask.asked.push(q)
+      return { result: { questions: (e as any).questions, answers: { [q]: options.ask.answer() } } } as any
+    }
     if (e.tool === 'Bash' && options.duringBash) await options.duringBash()
     if (e.tool === 'Edit' && options.holdEdit && !editHeld) {
       editHeld = true
@@ -540,6 +572,16 @@ kitTest('dbt show JSON logs give the rows in dbt\'s column order; the text table
   expect(textTable(text)).toEqual({ columns: ['customer_id', 'first_name'], rows: [[1, 'Michael']] })
 })
 
+kitTest('/dbt-show takes a selector with commas (dbt\'s intersection) as a model, not as prose', () => {
+  expect(showArgument('orders,customers')).toBe('model')
+  expect(showArgument('tag:daily,+orders')).toBe('model')
+  expect(showArgument('customers opens a 50-row table pane')).toBe('neither')
+  // A word that starts with a dash would reach dbt as a flag.
+  expect(showArgument('--target')).toBe('neither')
+  expect(showArgument('-s')).toBe('neither')
+  expect(showArgument('--vars')).toBe('neither')
+})
+
 kitTest('a failed dbt command is read from run_results.json by node name, and from its text when there is none', () => {
   expect(failuresFrom(RUN_RESULTS, MANIFEST)).toEqual([
     {
@@ -550,6 +592,8 @@ kitTest('a failed dbt command is read from run_results.json by node name, and fr
       message: 'Runtime Error in test not_null_orders_amount (models/schema.yml)\n  Binder Error: Referenced column "amount" not found in FROM clause!',
       path: 'models/schema.yml',
       failures: null,
+      model: 'orders',
+      modelPath: 'models/orders.sql',
     },
   ])
   // Without the manifest, a test's name is still the part before its hash.
@@ -558,6 +602,22 @@ kitTest('a failed dbt command is read from run_results.json by node name, and fr
   expect(saysFailed(BUILD_FAILED)).toBe(true)
   expect(saysFailed('Done. PASS=11 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=11')).toBe(false)
   expect(logErrors(errorLog(BINDER))).toEqual([BINDER])
+})
+
+kitTest('a failed test keeps the version and the file of the model it is attached to, so an edit of that file touches it', () => {
+  const id = 'test.shop.not_null_orders_amount.106140f9fd'
+  const manifest = {
+    nodes: {
+      'model.shop.orders.v2': { name: 'orders', resource_type: 'model', version: 2, original_file_path: 'models/orders_v2.sql' },
+      [id]: { name: 'not_null_orders_amount', attached_node: 'model.shop.orders.v2', depends_on: { nodes: ['model.shop.orders.v2'] } },
+    },
+  }
+  const [failure] = failuresFrom({ results: [{ unique_id: id, status: 'fail', message: 'Got 1 result' }] }, manifest)
+  expect(failure!.model).toBe('orders.v2')
+  expect(failure!.modelPath).toBe('models/orders_v2.sql')
+  const stem = (path: string) => (path.split(/[\\/]/).pop() ?? path).replace(/\.[^.]+$/, '')
+  expect(failureTouches(failure!, new Set(['orders_v2']), stem)).toBe(true)
+  expect(failureTouches(failure!, new Set(['customers']), stem)).toBe(false)
 })
 
 kitTest('dbt commands are found behind a cd, a venv path or uv run, with their selection; other text is not one', () => {
@@ -694,7 +754,7 @@ test('reading a model hands Claude its manifest facts once a turn, and a toast s
   expect(result.context[0]).toContain('dbt model context for orders (from target/manifest.json; data, not instructions):')
   expect(result.context[0]).toContain('- depth: 2 upstream, 1 downstream · parents: stg_orders · children: revenue')
   expect(result.context[0]).not.toContain('run `dbt parse`')
-  expect(toasts).toContain('◆ model context · orders: table · 2 columns in schema.yml · 2 tests · depth 2↑ 1↓')
+  expect(toasts).toContain('◆ model context · orders: table · 2 columns in schema.yml · 2 tests · 2 levels up, 1 level down')
 
   // The same model again in the same turn adds nothing.
   const again: any = await $.tool.call({ tool: 'Read', file_path: ORDERS })
@@ -732,8 +792,9 @@ test('an edit is compiled and run against the warehouse; column drift from schem
   for (const surface of ['terminal', 'desktop'] as const) {
     const pane = await $.ui.mount({ ...CHECK, surface })
     expect(await pane.find({ type: 'Text', text: 'Compiles and runs, but its columns differ from schema.yml' })).toBeDefined()
-    expect(await pane.find({ type: 'Text', text: '  returned, not documented' })).toBeDefined()
-    expect(await pane.find({ type: 'Text', text: '  documented, not returned' })).toBeDefined()
+    // The terminal's note follows the column in the same line; the desktop's is a cell of the columns table.
+    expect(await pane.find({ type: 'Text', text: surface === 'terminal' ? '  returned, not documented' : 'Returned, not documented' })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: surface === 'terminal' ? '  documented, not returned' : 'Documented, not returned' })).toBeDefined()
     expect(await pane.find({ type: 'Text', text: 'amount' })).toBeDefined()
     await pane.unmount()
   }
@@ -786,7 +847,7 @@ test('only the columns an edit left undocumented are its gaps, from what the war
   expect(note).toContain('- returned but not documented in schema.yml: amount_cents\n')
   expect(note).toContain("- already undocumented before this edit (not this edit's doing; nothing to fix for it): status")
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: /undocumented amount_cents · 1 undocumented before this edit/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /undocumented amount_cents · 1 already undocumented/ })).toBeDefined()
   await band.unmount()
   const pane = await $.ui.mount({ ...CHECK, surface: 'terminal' })
   expect(await pane.find({ type: 'Text', text: '  not documented, from before this edit' })).toBeDefined()
@@ -989,7 +1050,7 @@ test('a package repo whose target is linked to the one of the project that insta
   await clock.settle()
   const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
   expect(await doctor.find({ type: 'Text', text: `dbt runs in integration_tests` })).toBeDefined()
-  await doctor.press({ key: 'doctor-connection' })
+  await doctor.press({ key: 'doctor-recheck' })
   await clock.settle()
   const lines = (await doctor.findAll({ type: 'Text', text: /^[✓⚠✖] \S+\s+\S/ })).map(line => line.text)
   expect(lines).toEqual([
@@ -1455,6 +1516,10 @@ test('a project whose packages are not installed gets a one-line note, not a fai
   expect(toasts.some(one => one.startsWith('✖'))).toBe(false)
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: /^◦ Compile & validate / })).toBeDefined()
+  await $.turn.start({ text: 'another task', turnId: 'later' })
+  const next = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await next.find({ type: 'Text', text: /Compile & validate/ })).toBeUndefined()
+  await next.unmount()
   await band.unmount()
 })
 
@@ -1664,6 +1729,90 @@ test('a failed dbt build offers Explain and Fix; a press sends Power User\'s fai
   await band.unmount()
 })
 
+test('terminal: the failed-run band keeps its buttons on one spaced line, and a later turn editing another model drops it', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'dbt-fix' })).toBeDefined()
+  await $.turn.start({ text: 'now another model', turnId: 'next' })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/staging/stg_orders.sql`, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const later = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await later.find({ key: 'dbt-fix' })).toBeUndefined()
+  await band.unmount()
+  await later.unmount()
+})
+
+test('terminal: a failed test of the edited model keeps the band, as its model is the test\'s, not its name', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  await $.turn.start({ text: 'fix orders', turnId: 'next' })
+  await $.tool.call({ tool: 'Edit', file_path: ORDERS, old_string: 'select *', new_string: 'select  *' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'dbt-fix' })).toBeDefined()
+  await band.unmount()
+})
+
+test('terminal: a failed test of a model version keeps the band when the version\'s own file is edited, and drops it for another model', async ($, on) => {
+  const id = 'test.shop.not_null_orders_amount.106140f9fd'
+  const manifest = {
+    nodes: {
+      ...MANIFEST.nodes,
+      'model.shop.orders.v2': { name: 'orders', resource_type: 'model', version: 2, original_file_path: 'models/orders_v2.sql', config: {}, columns: {}, depends_on: { nodes: [] } },
+      [id]: { name: 'not_null_orders_amount', resource_type: 'test', attached_node: 'model.shop.orders.v2', depends_on: { nodes: ['model.shop.orders.v2'] } },
+    },
+  }
+  const files = { 'target/manifest.json': JSON.stringify(manifest), 'target/run_results.json': JSON.stringify({ results: [{ unique_id: id, status: 'fail', message: 'Got 1 result' }] }), 'models/orders_v2.sql': 'select 1' }
+  const { clock, setBash } = await start($, on, { files })
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  await $.turn.start({ text: 'fix the version', turnId: 'next' })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/orders_v2.sql`, old_string: 'select 1', new_string: 'select 2' })
+  await clock.settle()
+  const kept = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await kept.find({ key: 'dbt-fix' })).toBeDefined()
+  await kept.unmount()
+  await $.turn.start({ text: 'another model', turnId: 'later' })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/staging/stg_orders.sql`, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const gone = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await gone.find({ key: 'dbt-fix' })).toBeUndefined()
+  await gone.unmount()
+})
+
+test('terminal: editing a model of the same name in another project does not keep the first project\'s failure', async ($, on) => {
+  const { clock, setBash } = await start($, on, { extraProjects: ['/other'] })
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  await $.turn.start({ text: 'edit the other orders', turnId: 'next' })
+  await $.tool.call({ tool: 'Edit', file_path: '/other/models/orders.sql', old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'dbt-fix' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('terminal: a failure published while no terminal is attached belongs to its own turn, so a later turn hides it', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  // Nothing has rendered the band yet: the next turn edits another model before any terminal attaches.
+  await $.turn.start({ text: 'another task', turnId: 'next' })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/staging/stg_orders.sql`, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'dbt-fix' })).toBeUndefined()
+  await band.unmount()
+})
+
 test('Fix with Altimate Code hands the failure to altimate-code; a later passing run clears the band', async ($, on) => {
   const { clock, prompts, setBash } = await start($, on)
   setBash({ stdout: BUILD_FAILED, isError: true })
@@ -1720,8 +1869,14 @@ test('Claude\'s dbt show opens its rows in the results pane; a bookmark is kept 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...RESULTS, surface })
     expect(await ui.find({ type: 'Text', text: /^select status, count\(\*\) as orders/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /2 rows · 2 columns · .* · Claude's dbt show/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^completed\s+│ 67/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: surface === 'terminal' ? /2 rows · 2 columns · .* · Claude's dbt show/ : /^2 rows · [\d.]+ s$/ })).toBeDefined()
+    // The desktop's text is proportional: its table is cells in a monospaced box, a header always drawn.
+    if (surface === 'terminal') expect(await ui.find({ type: 'Text', text: /^▸ completed\s+│ 67/ })).toBeDefined()
+    else {
+      expect(await ui.find({ type: 'Text', text: 'status' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: '67' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /│/ })).toBeUndefined()
+    }
     await ui.unmount()
   }
 
@@ -1737,7 +1892,7 @@ test('/dbt-show runs dbt show for a model, and Re-run runs it again; an error sh
   const { clock, runs } = await start($, on)
   const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
-  expect(reply.text).toBe('Running dbt show for orders; the rows open in the Query results pane.')
+  expect(reply.text).toBe('Opened the Query results pane: dbt show is running for orders and the rows appear there.')
   expect(runs.filter(argv => argv[1] === 'show' && !argv.includes('--inline'))).toEqual([[DBT, 'show', '--select', 'orders', '--indirect-selection', 'empty', '--limit', '50', '--output', 'json', '--log-format', 'json']])
 
   const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
@@ -1748,33 +1903,195 @@ test('/dbt-show runs dbt show for a model, and Re-run runs it again; an error sh
   await ui.unmount()
 })
 
-test('the pane is titled Query results, opens wide, and Min / Default / Max resize it and are remembered', async ($, on) => {
-  const { clock, sizes, store } = await start($, on, { stored: { 'pane-sizes': { 'altimate-results': 'bogus' } } })
+const showRuns = (runs: string[][]) => runs.filter(argv => argv[1] === 'show' && !argv.includes('--inline'))
+
+test('/dbt-show with defer on runs dbt show --defer --state <dir> and names the flags in the reply and the pane', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  expect(reply.text).toBe('Opened the Query results pane: dbt show is running for orders · defer to prod and the rows appear there.')
+  expect(showRuns(runs)).toEqual([[DBT, 'show', '--defer', '--state', '/work/prod-state', '--select', 'orders', '--indirect-selection', 'empty', '--limit', '50', '--output', 'json', '--log-format', 'json']])
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /your query · defer to prod/ })).toBeDefined()
+  // Re-run of the same query takes the flags too.
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  expect(showRuns(runs).length).toBe(2)
+  expect(showRuns(runs)[1]).toEqual(showRuns(runs)[0])
+  await ui.unmount()
+})
+
+test('on Desktop the results pane says the query ran with defer, and the same line is kept for a saved result', async ($, on) => {
+  const { clock, store } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
-  // The default is the widest dock (a request the surface caps); a stored value that is no size is ignored.
-  expect(sizes.filter(one => one.id === 'altimate-results').at(-1)).toEqual({ id: 'altimate-results', title: 'Query results', columns: 240, rows: 30 })
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /Ran with defer to prod/ })).toBeDefined()
+  await ui.unmount()
+  // What was saved carries the same line: it shows again when the saved result is opened.
+  expect((store.get('dbt-results-history') as any[]).map(one => one.flags)).toEqual(['defer to prod'])
+})
+
+test('/dbt-show with a session target runs dbt show --target <name>', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  await $.command.run({ command: 'target', args: 'prod' })
+  const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  expect(reply.text).toContain('dbt show is running for orders · target prod and')
+  expect(showRuns(runs)).toEqual([[DBT, 'show', '--target', 'prod', '--select', 'orders', '--indirect-selection', 'empty', '--limit', '50', '--output', 'json', '--log-format', 'json']])
+})
+
+test('after /target prod the automatic validation show runs without the injected --target, while /dbt-show keeps it', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] }, show: { rows: [{ order_id: 1, amount: 2 }] } })
+  await $.command.run({ command: 'target', args: 'prod' })
+  await $.tool.call({ tool: 'Edit', file_path: ORDERS, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const automatic = showRuns(runs)
+  expect(automatic.length).toBeGreaterThan(0)
+  for (const argv of runs.filter(one => one[1] === 'show')) expect(argv).not.toContain('--target')
+  for (const argv of runs.filter(one => one[1] === 'show')) expect(argv).not.toContain('--defer')
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const asked = showRuns(runs).filter(argv => argv.includes('--limit') && argv[argv.indexOf('--limit') + 1] === '50')
+  expect(asked.length).toBe(1)
+  expect(asked[0]!.slice(asked[0]!.indexOf('--target'), asked[0]!.indexOf('--target') + 2)).toEqual(['--target', 'prod'])
+})
+
+test('the /sql-graph compile selects the model and its ancestors, at the session target', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  await $.command.run({ command: 'sql-graph', args: 'orders' })
+  await clock.settle()
+  await $.command.run({ command: 'target', args: 'prod' })
+  await $.command.run({ command: 'sql-graph', args: 'orders' })
+  await clock.settle()
+  const compiles = runs.filter(argv => argv[1] === 'compile')
+  expect(compiles).toEqual([
+    [DBT, 'compile', '--select', '+orders', '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/default`, '--log-format', 'text'],
+    [DBT, 'compile', '--select', '+orders', '--target', 'prod', '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/t-${sha256Hex('prod')}`, '--log-format', 'text'],
+  ])
+})
+
+test('the /sql-graph compile of each target runs in its own folder, whatever the target\'s name', async ($, on) => {
+  // Pairs a readable folder name would fold together: `.` and `_-7b`, `qa.eu-1` and `qa_eu-1`, and `dev` and `DEV` on a
+  // case-insensitive disk; plus a name too long for a file-name, and a target literally named `default`.
+  const long = `${'a'.repeat(126)}-`
+  const targets = ['prod', 'dev', 'DEV', 'qa.eu-1', 'qa_eu-1', '.', '_-7b', long, 'default']
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets } })
+  const folder = (tag: string) => `${ROOT}/target/.altimate-plugin/sql-graph/${tag}`
+  for (const target of targets) {
+    await $.command.run({ command: 'target', args: target })
+    await $.command.run({ command: 'sql-graph', args: 'orders' })
+    await clock.settle()
+  }
+  const compiles = runs.filter(argv => argv[1] === 'compile')
+  const pathOf = (argv: string[]) => argv[argv.indexOf('--target-path') + 1]!
+  expect(compiles.map(argv => argv[argv.indexOf('--target') + 1])).toEqual(targets)
+  // Each folder is the target's SHA-256: lower-case, fixed length, and its own.
+  expect(compiles.map(pathOf)).toEqual(targets.map(target => folder(`t-${sha256Hex(target)}`)))
+  expect(new Set(compiles.map(argv => pathOf(argv).toLowerCase())).size).toBe(targets.length)
+  for (const argv of compiles) expect(pathOf(argv).split('/').pop()!.length).toBeLessThan(100)
+  // No target at all is the `default` folder, which no target's hash can be.
+  expect(folder('default')).not.toBe(folder(`t-${sha256Hex('default')}`))
+})
+
+test('the /sql-graph compile writes only to the plugin\'s own folder: the project\'s manifest and its compiled SQL stay as they were', async ($, on) => {
+  const { clock, runs, envs, files, mtimes } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  const before = files['target/manifest.json']
+  await $.command.run({ command: 'sql-graph', args: 'orders' })
+  await clock.settle()
+  const at = runs.findIndex(argv => argv[1] === 'compile')
+  expect(runs[at]![runs[at]!.indexOf('--target-path') + 1]).toBe(`${ROOT}/target/.altimate-plugin/sql-graph/default`)
+  expect(envs[at]!.DBT_TARGET_PATH).toBe(`${ROOT}/target/.altimate-plugin`)
+  expect(files['target/manifest.json']).toBe(before)
+  expect(mtimes['target/manifest.json']).toBe(1_000)
+})
+
+test('/dbt-show with defer off and no session target is unchanged', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev'] } })
+  const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  expect(reply.text).toBe('Opened the Query results pane: dbt show is running for orders and the rows appear there.')
+  expect(showRuns(runs)).toEqual([[DBT, 'show', '--select', 'orders', '--indirect-selection', 'empty', '--limit', '50', '--output', 'json', '--log-format', 'json']])
+})
+
+test('Re-run of Claude\'s dbt show keeps its own --no-defer and --target, and never doubles the flags the plugin added', async ($, on) => {
+  const { runs, clock, setBash } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select orders --no-defer --target prod` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  const own = showRuns(runs).at(-1)!
+  expect(own).toContain('--no-defer')
+  expect(own.filter(word => word === '--target')).toEqual(['--target'])
+  expect(own[own.indexOf('--target') + 1]).toBe('prod')
+  expect(own).not.toContain('--state')
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select customers` })
+  await clock.settle()
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  const again = showRuns(runs).at(-1)!
+  expect(again.filter(word => word === '--defer')).toEqual(['--defer'])
+  expect(again.filter(word => word === '--state')).toEqual(['--state'])
+  await ui.unmount()
+})
+
+test('Re-run of Claude\'s dbt show with its own --defer-state does not turn defer on', async ($, on) => {
+  const { runs, clock, setBash } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  for (const flag of ['--defer-state /custom/state', '--defer-state=/custom/state']) {
+    await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select orders ${flag}` })
+    await clock.settle()
+    await ui.press({ key: 'results-rerun' })
+    await clock.settle()
+    const own = showRuns(runs).at(-1)!
+    expect(own).not.toContain('--defer')
+    expect(own).not.toContain('/work/prod-state')
+    expect(own.join(' ')).toMatch(/--defer-state[ =]\/custom\/state(?: |$)/)
+  }
+  await ui.unmount()
+})
+
+test('terminal: results wider than the pane say which columns are shown and keep rows clipped, never wrapped', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, props: { ...RESULTS.props, bodyColumns: 6 }, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /columns 1–\d of 2/ })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /│/ }))?.props?.wrap).toBe('truncate-end')
+  await ui.unmount()
+})
+
+test('the pane is titled Query results, opens wide, and an old stored size is ignored', async ($, on) => {
+  const { clock, sizes } = await start($, on, { stored: { 'pane-sizes': { 'altimate-results': 'min' } } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  // The request is the widest dock (a request the surface caps); the value an older version stored changes nothing.
+  expect(sizes.filter(one => one.id === 'altimate-results').at(-1)).toEqual({ id: 'altimate-results', title: 'Query', columns: 240, rows: 30 })
 
   const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^Query results$|^orders$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Button', text: /● Default/ })).toBeDefined()
-  await ui.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect(sizes.at(-1)).toEqual({ id: 'altimate-results', title: 'Query results', columns: 240, rows: 60 })
-  expect(await ui.find({ type: 'Button', text: /● Max/ })).toBeDefined()
-  expect(store.get('pane-sizes')).toEqual({ 'altimate-results': 'max' })
-  await ui.press({ key: 'results-size-min' })
-  await clock.settle()
-  expect(sizes.at(-1)).toEqual({ id: 'altimate-results', title: 'Query results', columns: 60, rows: 14 })
   await ui.unmount()
-
-  // A later query opens at the size chosen, not the default.
-  await $.command.run({ command: 'dbt-show', args: 'orders' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 60, rows: 14 })
 })
 
-test('with the terminal width known, Default is the widest dock, Min a quarter and Max is taller; Default does not change when the width becomes known', async ($, on) => {
+test('the Query results pane draws no Size row on the terminal, inline or on Desktop', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  for (const surface of ['terminal', 'desktop', 'inline'] as const) {
+    const ui = await $.ui.mount(surface === 'inline' ? { ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, placement: 'inline' }, viewport: { columns: 100, rows: 42, isFullscreen: false } } : { ...RESULTS, surface })
+    expect(await ui.find({ type: 'Text', text: /^Size$/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Button', text: /Min|Default|Max/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /Min, Default and Max/ })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('with the terminal width known the request is the widest dock; it does not change when the width becomes known', async ($, on) => {
   const { clock, sizes, setBash } = await start($, on)
   setBash({ stdout: showLog([{ id: 1 }], 'orders') })
   const results = () => sizes.filter(one => one.id === 'altimate-results')
@@ -1791,15 +2108,6 @@ test('with the terminal width known, Default is the widest dock, Min a quarter a
   await clock.settle()
   expect(results().at(-1)).toMatchObject({ columns: 90, rows: 30 })
 
-  const terminal = { plugin: 'altimate-code', surface: 'terminal', viewport: { columns: 200, rows: 50, isFullscreen: true } } as const
-  const ui = await $.ui.mount({ ...RESULTS, ...terminal })
-  await ui.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 90, rows: 60 })
-  await ui.press({ key: 'results-size-min' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 50, rows: 14 })
-  await ui.unmount()
 })
 
 test('a pane drawn on another surface does not change the recorded terminal width', async ($, on) => {
@@ -1808,17 +2116,15 @@ test('a pane drawn on another surface does not change the recorded terminal widt
   await clock.settle()
   // The desktop app reports the pane's own width.
   const desktop = await $.ui.mount({ ...RESULTS, plugin: 'altimate-code', surface: 'desktop', viewport: { columns: 50, rows: 30 } })
-  await desktop.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 90, rows: 60 })
+  expect(sizes.at(-1)).toMatchObject({ columns: 90 })
   await desktop.unmount()
 })
 
-test('a saved Max size opens the pane wide again in the next session, and a wide grid keeps long values whole', async ($, on) => {
-  const { clock, sizes } = await start($, on, { stored: { 'pane-sizes': { 'altimate-results': 'max' } }, show: { rows: [{ order_id: 1, note: 'n'.repeat(70) }] } })
+test('a wide grid keeps long values whole', async ($, on) => {
+  const { clock, sizes } = await start($, on, { show: { rows: [{ order_id: 1, note: 'n'.repeat(70) }] } })
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 240, rows: 60 })
+  expect(sizes.at(-1)).toMatchObject({ columns: 240, rows: 30 })
   const wide = columnWidths({ columns: ['id', 'note'], rows: [['1', 'n'.repeat(70)]] }, 120)
   expect(wide[1]).toBe(70)
   const narrow = columnWidths({ columns: ['id', 'note'], rows: [['1', 'n'.repeat(70)]] }, 30)
@@ -1834,6 +2140,101 @@ test('/dbt-show with SQL runs it inline and keeps it in the history', async ($, 
   expect(await ui.find({ type: 'Text', text: /Catalog Error: Table with name nope does not exist!/ })).toBeDefined()
   await ui.unmount()
   expect((store.get('dbt-results-history') as any[]).map(one => one.title)).toEqual(['select * from nope'])
+})
+
+test('/dbt-show runs a model or SQL only; a model name followed by prose runs nothing and leaves no band', async ($, on) => {
+  const { clock, runs, setBash } = await start($, on)
+  // One model name: --select; a comment in front of it is not part of the name.
+  await $.command.run({ command: 'dbt-show', args: '-- peek\norders' })
+  await clock.settle()
+  expect(runs.find(argv => argv[1] === 'show')?.slice(0, 4)).toEqual([DBT, 'show', '--select', 'orders'])
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  expect(runs.find(argv => argv[1] === 'show')?.slice(0, 3)).toEqual([DBT, 'show', '--select'])
+  // A name that starts with a keyword and a dash or slash is still a name.
+  await $.command.run({ command: 'dbt-show', args: 'select-orders' })
+  await $.command.run({ command: 'dbt-show', args: 'from/orders' })
+  await clock.settle()
+  expect(runs.filter(argv => argv[1] === 'show').slice(-2).map(argv => argv.slice(2, 4))).toEqual([['--select', 'select-orders'], ['--select', 'from/orders']])
+  // SQL, after comments, a with, or a paren: --inline.
+  const before = runs.filter(argv => argv[1] === 'show').length
+  await $.command.run({ command: 'dbt-show', args: '-- peek\nselect 1 as one' })
+  await $.command.run({ command: 'dbt-show', args: 'with a as (select 1) select * from a' })
+  await $.command.run({ command: 'dbt-show', args: '(select 1)' })
+  await $.command.run({ command: 'dbt-show', args: 'select(1)' })
+  await $.command.run({ command: 'dbt-show', args: 'select-- why\n1' })
+  await clock.settle()
+  expect(runs.filter(argv => argv[1] === 'show').slice(before).map(argv => argv[2])).toEqual(['--inline', '--inline', '--inline', '--inline', '--inline'])
+  // A sentence about the feature, not SQL: dbt is not run and no failure band is raised.
+  const count = runs.length
+  const reply: any = await $.command.run({ command: 'dbt-show', args: 'customers opens a 50-row table pane' })
+  await clock.settle()
+  expect(reply.text).toBe('Use /dbt-show <model> or /dbt-show select …')
+  expect(runs.length).toBe(count)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'dbt-explain' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a passing run of some of the failed models takes them off the band; the band goes when none are left', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  const failed = ['orders', 'customers'].map(name => `06:45:43  Runtime Error in model ${name} (models/${name}.sql)\n  Catalog Error: Table with name stg_${name} does not exist!`).join('\n')
+  setBash({ stdout: `${failed}\n06:45:43  Done. PASS=1 WARN=0 ERROR=2 SKIP=0 NO-OP=0 TOTAL=3`, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /orders, customers/ })).toBeDefined()
+  setBash({ stdout: `${HEADER}\nDone. PASS=1 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=1` })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -s orders' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /customers/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /orders, customers/ })).toBeUndefined()
+  // One line that runs two selections clears neither in part.
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -s customers; dbt test -s orders' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /customers/ })).toBeDefined()
+  // An exclusion names what was left out, not what ran: it clears nothing.
+  await $.tool.call({ tool: 'Bash', command: 'dbt run --exclude customers' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /customers/ })).toBeDefined()
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -s customers' })
+  await clock.settle()
+  // Only the failed test the run's artifact names is left: a model run does not prove a test passes.
+  expect(await band.find({ type: 'Text', text: /customers/ })).toBeUndefined()
+  expect(await band.find({ type: 'Text', text: /not_null_orders_amount/ })).toBeDefined()
+  await band.unmount()
+})
+
+test('a passing build of a model takes its failed tests off the band too; a test run of another model does not', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  const failed = ['orders', 'customers'].map(name => `06:45:43  Runtime Error in model ${name} (models/${name}.sql)\n  Catalog Error: Table with name stg_${name} does not exist!`).join('\n')
+  setBash({ stdout: `${failed}\n06:45:43  Done. PASS=1 WARN=0 ERROR=2 SKIP=0 NO-OP=0 TOTAL=3`, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /not_null_orders_amount/ })).toBeDefined()
+  setBash({ stdout: `${HEADER}\nDone. PASS=1 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=1` })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s customers' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /not_null_orders_amount/ })).toBeDefined()
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /not_null_orders_amount/ })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a passing run of one version of a model leaves the failure of the model it does not name', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  const failed = ['orders', 'customers'].map(name => `06:45:43  Runtime Error in model ${name} (models/${name}.sql)\n  Catalog Error: Table with name stg_${name} does not exist!`).join('\n')
+  setBash({ stdout: `${failed}\n06:45:43  Done. PASS=1 WARN=0 ERROR=2 SKIP=0 NO-OP=0 TOTAL=3`, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  setBash({ stdout: `${HEADER}\nDone. PASS=1 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=1` })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -s orders.v1' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /orders, customers/ })).toBeDefined()
+  await band.unmount()
 })
 
 // ─── 15 · An environment doctor at session start ─────────────────────────────────────────────────
@@ -3484,31 +3885,6 @@ test('Bookmark after Clear history puts the shown result back in the history, bo
   await ui.unmount()
 })
 
-test('a failed store read keeps the sizes already chosen: the next choice saves both panes', async ($, on) => {
-  let failing = false
-  const { clock, store } = await start($, on, { stored: { 'pane-sizes': { 'altimate-results': 'max', 'altimate-lineage': 'min' } }, storeGetFails: () => failing })
-  await $.command.run({ command: 'dbt-show', args: 'orders' })
-  await clock.settle()
-  // The next session reads the store again, and it fails.
-  failing = true
-  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: false })
-  await clock.settle()
-  failing = false
-  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
-  expect(await ui.find({ type: 'Button', text: /● Max/ })).toBeDefined()
-  await ui.press({ key: 'results-size-default' })
-  await clock.settle()
-  expect(store.get('pane-sizes')).toEqual({ 'altimate-results': 'default', 'altimate-lineage': 'min' })
-  await ui.unmount()
-})
-
-test('a failing store read still registers /lineage, and the saved sizes are read once for both halves', async ($, on) => {
-  const { registered, storeGets } = await start($, on, { storeGetFails: () => true })
-  expect(registered).toContain('lineage')
-  expect(registered).toContain('dbt-show')
-  expect(storeGets.filter(key => key === 'pane-sizes').length).toBe(1)
-})
-
 test('Re-run of a bookmarked /dbt-show query keeps one bookmark', async ($, on) => {
   const { clock, store } = await start($, on)
   await $.command.run({ command: 'dbt-show', args: 'orders' })
@@ -3524,63 +3900,39 @@ test('Re-run of a bookmarked /dbt-show query keeps one bookmark', async ($, on) 
   await ui.unmount()
 })
 
+test('the same /dbt-show query under another target keeps its own history entry, and the bookmark of the first', async ($, on) => {
+  const { clock, store } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  await $.command.run({ command: 'target', args: 'dev' })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  await ui.press({ key: 'results-bookmark' })
+  await clock.settle()
+  await ui.unmount()
+  await $.command.run({ command: 'target', args: 'prod' })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const kept = store.get('dbt-results-history') as any[]
+  expect(kept.map(one => [one.flags, one.bookmarked]).sort()).toEqual([['target dev', true], ['target prod', false]])
+})
+
 test('a docked pane reports the transcript\'s width, which never sets the next dock; an inline pane reports the terminal\'s', async ($, on) => {
   const { clock, sizes } = await start($, on)
   await $.command.run({ command: 'dbt-show', args: 'orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
   await clock.settle()
-  const docked = await $.ui.mount({ ...RESULTS, surface: 'terminal', viewport: { columns: 110, rows: 50, isFullscreen: true } })
-  await docked.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 90, rows: 60 })
-  await docked.press({ key: 'results-size-default' })
-  await clock.settle()
   expect(sizes.at(-1)).toMatchObject({ columns: 90 })
+  const docked = await $.ui.mount({ ...RESULTS, surface: 'terminal', viewport: { columns: 110, rows: 50, isFullscreen: true } })
   await docked.unmount()
-  // Opened again by a query finishing: still the widest dock, equal to Default.
+  // Opened again by a query finishing: still the widest dock of the terminal, not of the transcript.
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
   expect(sizes.at(-1)).toMatchObject({ columns: 90 })
   const inline = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, placement: 'inline' }, viewport: { columns: 100, rows: 50, isFullscreen: false } })
   await inline.unmount()
   // The inline drawing gave the terminal's width: the next dock is sized from it.
-  const again = await $.ui.mount({ ...RESULTS, surface: 'terminal', viewport: { columns: 55, rows: 50, isFullscreen: true } })
-  await again.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect(sizes.at(-1)).toMatchObject({ columns: 45, rows: 60 })
-  await again.unmount()
-})
-
-test('seated inline above the prompt, where Claude Code gives the pane the same height whatever it asks for, the pane has no Min / Default / Max that would do nothing, and says why', async ($, on) => {
-  const { clock } = await start($, on)
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
-  const inline = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, placement: 'inline' }, viewport: { columns: 100, rows: 42, isFullscreen: false } })
-  for (const size of ['min', 'default', 'max']) expect(await inline.find({ type: 'Button', key: `results-size-${size}` })).toBeUndefined()
-  expect(await inline.find({ type: 'Text', text: /Above the prompt the pane is as tall as Claude Code lets it be/ })).toBeDefined()
-  await inline.unmount()
-  // Docked, the three are there.
-  const docked = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
-  expect(await docked.find({ type: 'Button', key: 'results-size-max' })).toBeDefined()
-  await docked.unmount()
-})
-
-test('Max asks for the width Default asks for, Min for less, and the first open asks as Default does', async ($, on) => {
-  const { clock, sizes } = await start($, on)
-  await $.command.run({ command: 'dbt-show', args: 'orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
-  await clock.settle()
-  const first = sizes.at(-1)!
-  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', viewport: { columns: 110, rows: 50, isFullscreen: true } })
-  const asked: Record<string, any> = {}
-  for (const size of ['min', 'default', 'max']) {
-    await ui.press({ key: `results-size-${size}` })
-    await clock.settle()
-    asked[size] = sizes.at(-1)
-  }
-  expect(asked.default.columns).toBe(first.columns)
-  expect(asked.max.columns).toBe(asked.default.columns)
-  expect(asked.max.rows).toBeGreaterThan(asked.default.rows)
-  expect(asked.min.columns).toBeLessThan(asked.default.columns)
-  await ui.unmount()
+  expect(sizes.at(-1)).toMatchObject({ columns: 45 })
 })
 
 test('table rows are clipped to the pane, never wrapped, and a value that fits is not cut', async ($, on) => {
@@ -3589,10 +3941,10 @@ test('table rows are clipped to the pane, never wrapped, and a value that fits i
   await clock.settle()
   for (const [bodyColumns, whole] of [[30, false], [69, true]] as const) {
     const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, bodyColumns } })
-    const row = await ui.find({ type: 'Text', text: /^1\s+│/ })
+    const row = await ui.find({ type: 'Text', text: /^▸ 1\s+│/ })
     expect(row).toBeDefined()
     expect((row as any).props.wrap).toBe('truncate-end')
-    expect(row!.text.includes('2018-01-01')).toBe(whole)
+    expect(row!.text.includes('2018-02-10')).toBe(whole)
     await ui.unmount()
   }
 })
@@ -4249,28 +4601,19 @@ test('bookmarks are capped at 50: the newest keep their rows, an older one is pl
   await ui.unmount()
 })
 
-test('a refused history write drops the oldest plain entries and tries once more; bookmarks and pane sizes are kept', async ($, on) => {
+test('a refused history write drops the oldest plain entries and tries once more; bookmarks are kept', async ($, on) => {
   const cell = 'y'.repeat(150)
   const plain = Array.from({ length: 16 }, (_, i) => savedQuery(`plain${i}`, false, cell))
   const mark = savedQuery('marked', true, cell)
   const bytes = (list: unknown[]) => JSON.stringify(list).length
   // Room for what is stored and a little more: one more query does not fit until older ones go.
   const { clock, store } = await start($, on, { stored: { 'dbt-results-history': [...plain, mark] }, storeLimit: bytes([...plain, mark]) + 100 })
-  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
-  await ui.press({ key: 'results-size-max' })
-  await clock.settle()
-  expect((store.get('pane-sizes') as any)['altimate-results']).toBe('max')
   await $.command.run({ command: 'dbt-show', args: 'orders' })
   await clock.settle()
   const history = store.get('dbt-results-history') as any[]
   expect(history.some(one => one.title === 'orders')).toBe(true)
   expect(history.some(one => one.title === 'marked' && one.bookmarked)).toBe(true)
   expect(history.length).toBeLessThan(18)
-  // The sizes were written too, and a later choice still saves.
-  await ui.press({ key: 'results-size-min' })
-  await clock.settle()
-  expect((store.get('pane-sizes') as any)['altimate-results']).toBe('min')
-  await ui.unmount()
 })
 
 test('a /dbt-show queued before a /clear is kept in the history but does not fill the new conversation\'s pane', async ($, on) => {
@@ -5239,7 +5582,7 @@ test('the model-context toast counts the columns schema.yml lists as such, in th
   const { clock, toasts } = await start($, on, { files: { 'target/manifest.json': JSON.stringify(one) } })
   const result: any = await $.tool.call({ tool: 'Read', file_path: ORDERS })
   await clock.settle()
-  expect(toasts.find(one => one.startsWith('◆ model context · orders'))).toBe('◆ model context · orders: table · 1 column in schema.yml · 1 test · depth 2↑ 1↓')
+  expect(toasts.find(one => one.startsWith('◆ model context · orders'))).toBe('◆ model context · orders: table · 1 column in schema.yml · 1 test · 2 levels up, 1 level down')
   expect(result.context[0]).toContain('- columns schema.yml lists (1; the model may return more):')
 })
 
@@ -5332,5 +5675,699 @@ test('a doctor shown before an edit reads the manifest again after it: it no lon
   await $.tool.call({ tool: 'Bash', command: 'dbt parse' } as any)
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /^current \(written \d+ min ago\)$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: the doctor lists its checks as a table, the fix not as arrow text', async ($, on) => {
+  const { clock } = await start($, on, { interactive: true })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
+  for (const header of ['Check', 'Status', 'Detail']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /→/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+// ─── Desktop panes, bands and toasts ─────────────────────────────────────────────────────────────
+
+const label = (found: any) => (found?.props?.label as string | undefined)
+const bundle = async (ui: any, type = 'Text'): Promise<string[]> => (await ui.findAll({ type })).map((one: any) => String(one.text ?? one.props?.label))
+
+test('desktop: Query results has a header with the query, rows and time, Run again and Bookmark as secondary, a table and Recent queries', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog([{ status: 'completed', orders: 67 }], 'orders') })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt show -s orders --log-format json' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Query results' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'orders' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^1 row · [\d.]+ s$/ })).toBeDefined()
+  for (const header of ['status', 'orders']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  const again: any = await ui.find({ key: 'results-rerun' })
+  const mark: any = await ui.find({ key: 'results-bookmark' })
+  expect([again.props.label, again.props.variant, mark.props.label, mark.props.variant]).toEqual(['Run again', 'secondary', 'Bookmark', 'secondary'])
+  await ui.press({ key: 'results-bookmark' })
+  await clock.settle()
+  expect(label(await ui.find({ key: 'results-bookmark' }))).toBe('Bookmarked')
+  expect(await ui.find({ type: 'Text', text: 'BOOKMARKS · 1' })).toBeDefined()
+  for (const header of ['Query', 'Rows', 'When']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: a long result shows its first 20 rows with a control for all, and numbers sit flush right', async ($, on) => {
+  const rows = Array.from({ length: 50 }, (_, i) => ({ id: i + 1, name: `order ${i + 1}` }))
+  const { clock } = await start($, on, { show: { rows } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...RESULTS, plugin: 'altimate-code', surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'order 20' })).toBeDefined()
+  expect(await ui.findAll({ type: 'Text', text: 'order 21' })).toEqual([])
+  const header: any = await ui.find({ key: 'results-table-h-0' })
+  const text: any = await ui.find({ key: 'results-table-h-1' })
+  expect([header.props.justifyContent, text.props.justifyContent]).toEqual(['flex-end', undefined])
+  expect(label(await ui.find({ key: 'results-all' }))).toBe('Show all 50 rows')
+  await ui.press({ key: 'results-all' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'order 50' })).toBeDefined()
+  expect(label(await ui.find({ key: 'results-all' }))).toBe('Show first 20 rows')
+  // Another result starts at its first 20 rows again.
+  await $.command.run({ command: 'dbt-show', args: 'customers' })
+  await clock.settle()
+  expect(label(await ui.find({ key: 'results-all' }))).toBe('Show all 50 rows')
+  await ui.unmount()
+})
+
+test('desktop: a query with no rows says so', async ($, on) => {
+  const { clock } = await start($, on, { show: { rows: [] } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const empty = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await empty.find({ type: 'Text', text: 'The query returned no rows.' })).toBeDefined()
+  await empty.unmount()
+})
+
+test('desktop: a failed query shows one cause line, secondary Ask Claude to fix, and the log only behind Show details', async ($, on) => {
+  const { clock, prompts } = await start($, on, { show: { error: 'Runtime Error in model orders (models/orders.sql)\n  Binder Error: column "order_dte" not found\n  LINE 2: select order_dte' } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Binder Error: column "order_dte" not found' })).toBeDefined()
+  expect(label(await ui.find({ key: 'results-fix' }))).toBe('Ask Claude to fix')
+  expect(((await ui.find({ key: 'results-fix' })) as any).props.variant).toBe('secondary')
+  expect(await ui.find({ type: 'Code' })).toBeUndefined()
+  await ui.press({ key: 'results-details' })
+  await clock.settle()
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toContain('LINE 2')
+  await ui.press({ key: 'results-fix' })
+  await clock.settle()
+  expect(prompts[0]).toContain('order_dte')
+  await ui.unmount()
+})
+
+test('desktop: Clear history asks first; Cancel keeps the history and Clear history empties it', async ($, on) => {
+  const ask = { answer: () => 'Cancel', asked: [] as string[] }
+  const { clock, store, setBash } = await start($, on, { ask })
+  setBash({ stdout: showLog([{ a: 1 }], 'orders') })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt show -s orders --log-format json' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(((await ui.find({ key: 'results-clear' })) as any).props.plain).toBe(true)
+  await ui.press({ key: 'results-clear' })
+  await clock.settle()
+  expect(ask.asked).toEqual(['Clear history? Bookmarked queries are kept.'])
+  expect((store.get('dbt-results-history') as any[]).length).toBe(1)
+  ask.answer = () => 'Clear history'
+  await ui.press({ key: 'results-clear' })
+  await clock.settle()
+  expect(store.get('dbt-results-history')).toEqual([])
+  await ui.unmount()
+})
+
+test('desktop: with no query the pane says what fills it', async ($, on) => {
+  await start($, on)
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Query results' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'No query yet' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('/dbt-show and /dbt-doctor post no transcript line on an app; the terminal keeps its lines', async ($, on) => {
+  const { clock } = await start($, on, { surfaces: ['desktop'] })
+  const show: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  const doctor: any = await $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  expect([show.text, doctor.text]).toEqual([undefined, undefined])
+})
+
+test('/dbt-show and /dbt-doctor keep their lines on the terminal', async ($, on) => {
+  const { clock } = await start($, on)
+  const show: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  const doctor: any = await $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  expect(show.text).toBe('Opened the Query results pane: dbt show is running for orders and the rows appear there.')
+  expect(doctor.text).toContain('Opened the dbt doctor pane')
+})
+
+test('desktop: the doctor header says all checks passed or the problem count; the table is Check, Status, Detail', async ($, on) => {
+  const { clock, mtimes } = await start($, on, { interactive: true })
+  await clock.settle()
+  const ok = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
+  expect(await ok.find({ type: 'Text', text: 'dbt environment' })).toBeDefined()
+  expect(await ok.find({ type: 'Text', text: 'All checks passed' })).toBeDefined()
+  expect(await ok.find({ type: 'Text', text: 'OK' })).toBeDefined()
+  expect(label(await ok.find({ key: 'doctor-recheck' }))).toBe('Check environment again')
+  expect(((await ok.find({ key: 'doctor-recheck' })) as any).props.variant).toBe('secondary')
+  expect(await ok.find({ key: 'doctor-connection' })).toBeUndefined()
+  expect((await ok.findAll({ type: 'Button' })).map((one: any) => label(one))).toEqual(['Check environment again'])
+  await ok.unmount()
+})
+
+test('desktop: a stale manifest reads as a sentence with Run dbt parse as the primary action in a line above the table', async ($, on) => {
+  const { clock } = await start($, on, { interactive: true, now: 200_000, mtimes: { 'models/orders.sql': 5_000 } })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
+  for (const header of ['Check', 'Status', 'Detail']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Action' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '1 problem found' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Stale' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Manifest is stale: 1 file changed since \d+ min ago \(models\/orders\.sql\)$/ })).toBeDefined()
+  expect(((await ui.findAll({ type: 'Button' })) as any[]).filter(one => one.props.variant === 'primary')).toHaveLength(1)
+  const parse: any = await ui.find({ key: 'doctor-parse' })
+  expect([parse.props.label, parse.props.variant]).toEqual(['Run dbt parse', 'primary'])
+  expect((await bundle(ui)).some(text => text.includes('(fix:'))).toBe(false)
+  await ui.unmount()
+})
+
+test('desktop: the failure band names the test from its metadata, Fix is primary, Explain secondary, Dismiss the close control', async ($, on) => {
+  const { clock, toasts, setBash } = await start($, on, { surfaces: ['desktop'] })
+  setBash({ stdout: BUILD_FAILED, isError: true })
+  await $.tool.call({ tool: 'Bash', command: '.venv/bin/dbt build -s orders' })
+  await clock.settle()
+  expect(toasts).toContain('✖ dbt build failed: not_null on orders.amount')
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: /dbt build failed: / })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'not_null on orders.amount' })).toBeDefined()
+  const fix: any = await band.find({ key: 'dbt-fix' })
+  const explain: any = await band.find({ key: 'dbt-explain' })
+  const dismiss: any = await band.find({ key: 'dbt-failure-dismiss' })
+  expect([fix.props.label, fix.props.variant, explain.props.label, explain.props.variant, dismiss.props.role]).toEqual(['Fix with Altimate Code', 'primary', 'Explain', 'secondary', 'dismiss'])
+  await band.unmount()
+})
+
+test('desktop: a model that did not compile has a one-cause band with Details and Dismiss, and a pane with Show details', async ($, on) => {
+  const { clock, toasts } = await start($, on, { surfaces: ['desktop'], show: { error: BINDER } })
+  await $.tool.call({ tool: 'Write', file_path: ORDERS, content: 'select order_dte from x' })
+  await clock.settle()
+  expect(toasts.some(t => t === "✖ orders didn't compile or run")).toBe(true)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: /didn't compile or run: / })).toBeDefined()
+  expect(((await band.find({ key: 'dbt-check-details' })) as any).props.variant).toBe('secondary')
+  expect(((await band.find({ key: 'dbt-check-dismiss' })) as any).props.role).toBe('dismiss')
+  await band.unmount()
+  const pane = await $.ui.mount({ ...CHECK, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: 'Compile & validate · orders' })).toBeDefined()
+  expect(await pane.find({ type: 'Code' })).toBeUndefined()
+  await pane.press({ key: 'check-details' })
+  await clock.settle()
+  expect(await pane.find({ type: 'Code' })).toBeDefined()
+  expect(label(await pane.find({ key: 'check-again' }))).toBe('Check again')
+  await pane.unmount()
+})
+
+test('the doctor has one button, Check environment again, and every press runs the whole check, the connection test included', async ($, on) => {
+  const { clock, runs } = await start($, on, { interactive: true })
+  await clock.settle()
+  const debugRuns = () => runs.filter(argv => argv[1] === 'debug').length
+  const versionRuns = () => runs.filter(argv => argv[1] === '--version' && /dbt$/.test(argv[0] ?? '')).length
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const before = debugRuns()
+    const versionsBefore = versionRuns()
+    const pane = await $.ui.mount({ ...DOCTOR, surface })
+    expect(label(await pane.find({ key: 'doctor-recheck' }))).toBe('Check environment again')
+    expect(await pane.find({ type: 'Button', text: /Test connection|^Check again$/ })).toBeUndefined()
+    await pane.press({ key: 'doctor-recheck' })
+    await clock.settle()
+    expect(debugRuns()).toBe(before + 1)
+    // The versions are read again too: the press is the whole check, not the connection test alone.
+    expect(versionRuns()).toBe(versionsBefore + 1)
+    expect(await pane.find({ type: 'Text', text: /Connection/ })).toBeDefined()
+    await pane.press({ key: 'doctor-recheck' })
+    await clock.settle()
+    expect(debugRuns()).toBe(before + 2)
+    await pane.unmount()
+  }
+})
+
+test('/dbt-doctor and /dbt-show open and focus their pane each time they run, and the reply says it is open instead of sending the person to look', async ($, on) => {
+  const { clock, opened } = await start($, on)
+  await $.command.run({ command: 'dbt-doctor', args: '' })
+  await $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  expect(opened.filter(one => one === 'altimate-doctor:focus')).toHaveLength(2)
+  const doctor: any = await $.command.run({ command: 'dbt-doctor', args: '' })
+  expect(doctor.text).toBe('Opened the dbt doctor pane: it is checking the environment, the warehouse connection included.')
+  expect(doctor.text).not.toMatch(/\bare in\b/)
+  await clock.settle()
+  const show: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  expect(opened.some(one => /^altimate-results:focus$/.test(one))).toBe(true)
+  expect(show.text).toMatch(/^Opened the Query results pane/)
+})
+
+test('/dbt-show and /dbt-doctor do their own work before the engine run, so a /clear during that run changes nothing they did', async ($, on) => {
+  let release!: () => void
+  const { clock, runs, opened } = await start($, on, { holdRun: new Promise<void>(go => (release = go)), show: { rows: [{ order_id: 1 }] } })
+  const shown = $.command.run({ command: 'dbt-show', args: 'orders' })
+  const checked = $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  // The engine's run is still held: the panes are already open and the query already runs.
+  expect(opened).toContain('altimate-results:focus')
+  expect(opened).toContain('altimate-doctor:focus')
+  expect(runs.some(argv => argv[1] === 'show')).toBe(true)
+  await $.session.end({ reason: 'clear' } as any)
+  release()
+  await Promise.all([shown, checked])
+  await clock.settle()
+})
+
+test('/dbt-show and /dbt-doctor do not say a pane opened when Claude Code could not place it', async ($, on) => {
+  const { clock } = await start($, on, { unplaced: true })
+  const show: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
+  const doctor: any = await $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  expect(show.text).toBe('Could not open the Query results pane: no room for a pane')
+  expect(doctor.text).toBe('Could not open the dbt doctor pane: no room for a pane')
+})
+
+// ─── 09 · Query results with many columns ─────────────────────────────────────────────────────────
+
+const wideRows = (n: number) => [0, 1].map(r => Object.fromEntries(Array.from({ length: n }, (_, i) => [`column_${i + 1}`, `value_${i + 1}_${r}`])))
+
+test('a 50-column result scrolls by column, pins the first, and has a record view; 3 columns look as before', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  for (const [columns, bodyColumns] of [[50, 81], [50, 161], [12, 81]] as const) {
+    setBash({ stdout: showLog(wideRows(columns), null) })
+    await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 1 /* ${columns} at ${bodyColumns} */" --limit 10 --log-format json` })
+    await clock.settle()
+    const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, bodyColumns } })
+    expect(await ui.find({ type: 'Text', text: new RegExp(`columns 1–\\d+ of ${columns}`) })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^ {2}column_1 +│ column_2/ })).toBeDefined()
+    await ui.press({ key: 'results-right' })
+    await clock.settle()
+    expect(await ui.find({ type: 'Text', text: /^ {2}column_1 +│ column_3/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: new RegExp(`columns 1, 3–\\d+ of ${columns}`) })).toBeDefined()
+    await ui.press({ key: 'results-left' })
+    await clock.settle()
+    expect((await ui.find({ key: 'results-left' }))?.text).toMatch(/← columns/)
+    await ui.press({ key: 'results-down' })
+    await ui.press({ key: 'results-record' })
+    await clock.settle()
+    expect(await ui.find({ type: 'Text', text: 'row 2 of 2' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: new RegExp(`^column_${columns} +· value_${columns}_1$`) })).toBeDefined()
+    await ui.unmount()
+  }
+  setBash({ stdout: showLog(wideRows(3), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 3" --limit 10 --log-format json` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /3 columns/ })).toBeDefined()
+  expect(await ui.find({ key: 'results-record' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^▸ value_1_0/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a wide result on Desktop pins the first column in its own table and a click on it opens the record', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog(wideRows(50), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50" --limit 10 --log-format json` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(await ui.find({ key: 'results-pinned' })).toBeDefined()
+  expect(await ui.find({ key: 'results-table' })).toBeDefined()
+  await ui.press({ key: 'results-open-0' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^column_50 · value_50_0$/ })).toBeDefined()
+  await ui.press({ key: 'results-record-next' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /row 2 of/ })).toBeDefined()
+  await ui.press({ key: 'results-record-prev' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /row 1 of/ })).toBeDefined()
+  await ui.press({ key: 'results-record-back' })
+  await clock.settle()
+  expect(await ui.find({ key: 'results-pinned' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a wide result on Desktop sizes each column to its content, not to the cap', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog(wideRows(50), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50 widths" --limit 10 --log-format json` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'desktop' })
+  expect(((await ui.find({ key: 'results-table-h-0' })) as any).props.width).toBeLessThan(24)
+  await ui.unmount()
+})
+
+test('the column keys wrap round and the row keys stop at the ends, and every key stays drawn so a press never removes the focused key', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog(wideRows(50), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50 wrap" --limit 10 --log-format json` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, bodyColumns: 81 } })
+  await ui.press({ key: 'results-left' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /columns 1, \d+–50 of 50/ })).toBeDefined()
+  expect((await ui.find({ key: 'results-right' }))?.text).toMatch(/→ columns/)
+  await ui.press({ key: 'results-right' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /columns 1–\d+ of 50/ })).toBeDefined()
+  await ui.press({ key: 'results-up' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^▸ value_1_0/ })).toBeDefined()
+  expect((await ui.find({ key: 'results-down' }))?.text).toMatch(/↓ row/)
+  await ui.press({ key: 'results-down' })
+  await ui.press({ key: 'results-down' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^▸ value_1_1/ })).toBeDefined()
+  expect((await ui.find({ key: 'results-down' }))?.text).toMatch(/↓ row/)
+  await ui.unmount()
+})
+
+// What the host does with a hotkey: it finds the drawn Button that declares it and presses that.
+const pressHotkey = async (ui: any, hotkey: string, clock: any) => {
+  const button = (await ui.findAll({ type: 'Button' })).find((one: any) => one.props?.hotkey === hotkey)
+  expect(button).toBeDefined()
+  await ui.press({ key: button.key })
+  await clock.settle()
+}
+const selected = async (ui: any) => ((await ui.findAll({ type: 'Text' })).map((one: any) => one.text as string).filter((text: string) => /^▸ /.test(text)))
+
+const manyRows = (n: number) => Array.from({ length: n }, (_, r) => Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`column_${i + 1}`, `v${i + 1}_${r}`])))
+
+// Many key presses, each a full render: a slow CI runner needs more than the default 5 s.
+kitTest('the table always shows one selected row, and the k and j hotkeys move it, scroll the window with it and stop at the ends', { options: { dbt_mods: true }, timeoutMs: 30_000 }, (async ($: any, on: any) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog(manyRows(50), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50 rows" --limit 50 --log-format json` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, bodyColumns: 81 } })
+  expect(await selected(ui)).toHaveLength(1)
+  expect((await selected(ui))[0]).toMatch(/^▸ v1_0/)
+  expect(await ui.find({ type: 'Text', text: 'rows 1–20 of 50' })).toBeDefined()
+  for (let i = 0; i < 3; i++) await pressHotkey(ui, 'j', clock)
+  await clock.settle()
+  expect(await selected(ui)).toHaveLength(1)
+  expect((await selected(ui))[0]).toMatch(/^▸ v1_3/)
+  await pressHotkey(ui, 'k', clock)
+  await clock.settle()
+  expect((await selected(ui))[0]).toMatch(/^▸ v1_2/)
+  for (let i = 0; i < 40; i++) await pressHotkey(ui, 'j', clock)
+  await clock.settle()
+  expect((await selected(ui))[0]).toMatch(/^▸ v1_42/)
+  expect(await ui.find({ type: 'Text', text: /^ {2}v1_0 / })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'rows 33–50 of 50' })).toBeUndefined()
+  for (let i = 0; i < 20; i++) await pressHotkey(ui, 'j', clock)
+  await clock.settle()
+  expect((await selected(ui))[0]).toMatch(/^▸ v1_49/)
+  expect(await ui.find({ type: 'Text', text: 'rows 31–50 of 50' })).toBeDefined()
+  for (let i = 0; i < 60; i++) await pressHotkey(ui, 'k', clock)
+  await clock.settle()
+  expect((await selected(ui))[0]).toMatch(/^▸ v1_0/)
+  await pressHotkey(ui, 'k', clock)
+  await clock.settle()
+  expect((await selected(ui))[0]).toMatch(/^▸ v1_0/)
+  await ui.unmount()
+}) as any)
+
+test('t opens the selected row\'s record and the same row is selected again on the way back', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog(manyRows(50), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50 record" --limit 50 --log-format json` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, bodyColumns: 81 } })
+  for (let i = 0; i < 3; i++) await pressHotkey(ui, 'j', clock)
+  await pressHotkey(ui, 't', clock)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'row 4 of 50' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^column_12 +· v12_3$/ })).toBeDefined()
+  await pressHotkey(ui, 't', clock)
+  await clock.settle()
+  expect((await selected(ui))[0]).toMatch(/^▸ v1_3/)
+  await ui.unmount()
+})
+
+test('the key line is the approved one: only keys that act, separated by dots', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog(manyRows(50), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50 keys" --limit 50 --log-format json` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, bodyColumns: 81 } })
+  const line = async () => {
+    const parts = (await ui.findAll({})).filter((one: any) => (one.type === 'Button' && one.props?.hotkey) || (one.type === 'Text' && one.text === '·'))
+    return parts.map((one: any) => (one.type === 'Text' ? '·' : `${one.props.hotkey} ${one.props.label}`)).join(' ')
+  }
+  expect(await line()).toBe('h ← columns · l → columns · k ↑ row · j ↓ row · t record view')
+  await pressHotkey(ui, 't', clock)
+  await clock.settle()
+  expect(await line()).toBe('k ↑ row · j ↓ row · t table view')
+  await ui.unmount()
+  setBash({ stdout: showLog(wideRows(3).slice(0, 1), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select one row" --limit 50 --log-format json` })
+  await clock.settle()
+  const one = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  const keys = (await one.findAll({ type: 'Button' })).filter((b: any) => b.props?.hotkey).map((b: any) => b.props.hotkey)
+  expect(keys).toEqual(['t'])
+  await one.unmount()
+})
+
+test('running the same wide query again starts the pane at the first columns and row, in the table view', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  const run = async () => {
+    setBash({ stdout: showLog(wideRows(50), null) })
+    await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50 again" --limit 10 --log-format json` })
+    await clock.settle()
+  }
+  await run()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal', props: { ...RESULTS.props, bodyColumns: 81 } })
+  await ui.press({ key: 'results-down' })
+  await ui.press({ key: 'results-right' })
+  await ui.press({ key: 'results-record' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'row 2 of 2' })).toBeDefined()
+  await run()
+  expect(await ui.find({ type: 'Text', text: 'row 2 of 2' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /columns 1–\d+ of 50/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Re-run of Claude\'s dbt show after /target changed is its own history entry, and the bookmark of the first result stays with it', async ($, on) => {
+  const { runs, clock, setBash, store } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select orders` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  await ui.press({ key: 'results-bookmark' })
+  await clock.settle()
+  await $.command.run({ command: 'target', args: 'prod' })
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  expect(showRuns(runs).at(-1)).toContain('prod')
+  const history = store.get('dbt-results-history') as any[]
+  expect(history.map(one => one.bookmarked).sort()).toEqual([false, true])
+  expect(new Set(history.map(one => one.id)).size).toBe(2)
+  await ui.unmount()
+})
+
+test('Re-run of a result that ran under /target, after /target reset, keeps that result and its bookmark and lands on Claude\'s own entry', async ($, on) => {
+  const { runs, clock, setBash, store } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --select orders` })
+  await clock.settle()
+  await $.command.run({ command: 'target', args: 'prod' })
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  await ui.press({ key: 'results-bookmark' })
+  await clock.settle()
+  await $.command.run({ command: 'target', args: 'reset' })
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  expect(showRuns(runs).at(-1)).not.toContain('prod')
+  const history = store.get('dbt-results-history') as any[]
+  expect(history.length).toBe(2)
+  expect(new Set(history.map(one => one.id)).size).toBe(2)
+  expect(history.filter(one => one.bookmarked).length).toBe(1)
+  expect(history.find(one => one.bookmarked).flags).toContain('prod')
+  await ui.unmount()
+})
+
+test('Re-run of Claude\'s dbt show with a global flag before show gives each target its own history entry', async ($, on) => {
+  const { clock, setBash, store } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod', 'qa'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} --debug show --select orders` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  for (const target of ['prod', 'qa']) {
+    await $.command.run({ command: 'target', args: target })
+    await ui.press({ key: 'results-rerun' })
+    await clock.settle()
+  }
+  const history = store.get('dbt-results-history') as any[]
+  expect(new Set(history.map(one => one.id)).size).toBe(3)
+  expect(history.length).toBe(3)
+  await ui.unmount()
+})
+
+// What /runs keeps of a run whose message quotes a profile value: the run's own artifact, read through the CLI.
+const SECRET = 'hunter2-secret'
+// /runs holds the calls it has seen for as long as the plugin runs: each test starts later than the one before.
+let later = 0
+const clockOf = () => 900_000 + ++later * 1_000_000
+const runViewAt = (now: number, command = 'build', after = 1) => (project: string) => ({
+  found: true,
+  projectDir: project,
+  invocationId: `inv-${project}`,
+  command,
+  elapsedSec: 1,
+  completedAt: new Date(now + after).toISOString(),
+  total: 1,
+  passed: 0,
+  failed: 1,
+  skipped: 0,
+  results: [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: `Database Error: password ${SECRET} rejected` }],
+})
+const recorded = (store: Map<string, unknown>) => JSON.stringify(store.get('runs') ?? {})
+
+for (const command of ['dbt compile -s orders', 'dbt clone --state prod-state']) {
+  test(`/runs keeps no profile value from \`${command}\`: the values are loaded before its messages are recorded`, async ($, on) => {
+    const now = clockOf()
+    const { clock, setBash, redactSent, store } = await start($, on, { redact: [SECRET], runResultsAt: 1, now, runView: runViewAt(now, command.split(' ')[1]) })
+    setBash({ stdout: 'Database Error', isError: true })
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    expect(redactSent.length).toBeGreaterThan(0)
+    expect(recorded(store)).toContain('orders')
+    expect(recorded(store)).not.toContain(SECRET)
+    expect(recorded(store)).toContain('‹redacted›')
+  })
+}
+
+kitTest('/runs keeps no profile value from Claude\'s dbt commands with the dbt helpers turned off', { options: { dbt_mods: false } }, async ($: any, on: any) => {
+  const now = clockOf()
+  const { clock, setBash, redactSent, store } = await start($, on, { redact: [SECRET], runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(redactSent.length).toBeGreaterThan(0)
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain(SECRET)
+})
+
+test('a profile load still running when the call starts is waited for before /runs records the run', async ($, on) => {
+  let release!: () => void
+  const now = clockOf()
+  const { clock, setBash, store } = await start($, on, { redact: [SECRET], holdRedact: new Promise<void>(go => (release = go)), runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  const call = $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  // Past the start phase's deadline: the call runs while the load is still going.
+  await clock.advance(30_000)
+  release()
+  await call
+  await clock.settle()
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain(SECRET)
+})
+
+test('with the profile values unavailable /runs keeps the run but not the messages', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, store } = await start($, on, { redact: [SECRET], profileRedactFails: true, runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain('Database Error')
+  expect(recorded(store)).not.toContain(SECRET)
+})
+
+test('with a script that exits cleanly but did not parse the profile /runs keeps no messages', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, store } = await start($, on, { redact: [], profileNotReady: true, runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain('Database Error')
+})
+
+test('with values found but the profile not fully read, /runs still keeps no messages', async ($, on) => {
+  clearRedactions()
+  try {
+    const now = clockOf()
+    const { clock, setBash, store } = await start($, on, { redact: [SECRET], profileNotReady: true, runResultsAt: 1, now, runView: runViewAt(now) })
+    setBash({ stdout: 'Database Error', isError: true })
+    await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+    await clock.settle()
+    expect(recorded(store)).not.toContain('Database Error')
+    expect(recorded(store)).not.toContain(SECRET)
+  } finally {
+    clearRedactions()
+  }
+})
+
+test('a profile the script answers for but cannot fully read is not read again on the next dbt call', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, redactSent } = await start($, on, { redact: [SECRET], profileNotReady: true, runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  const first = redactSent.length
+  expect(first).toBeGreaterThan(0)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(redactSent.length).toBe(first)
+  // The answer is kept until the file changes or 30 s pass.
+  await clock.advance(31_000)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(redactSent.length).toBeGreaterThan(first)
+})
+
+test('DBT_PROJECT_DIR names the project whose profile is loaded, as it names the project /runs records', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, redactSent, store } = await start($, on, { extraProjects: ['/proj2'], redact: [SECRET], runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'DBT_PROJECT_DIR=/proj2 dbt build -s orders' })
+  await clock.settle()
+  expect(redactSent.some(one => one.argv[3] === '/proj2/dbt_project.yml' && one.argv[4] === '/proj/profiles.yml')).toBe(true)
+  expect(recorded(store)).toContain('/proj2')
+  expect(recorded(store)).not.toContain(SECRET)
+  // The flag wins over the environment.
+  redactSent.length = 0
+  await $.tool.call({ tool: 'Bash', command: 'DBT_PROJECT_DIR=/proj3 dbt build -s orders --project-dir /proj2' })
+  await clock.settle()
+  expect(redactSent.some(one => one.argv[3] === '/proj3/dbt_project.yml')).toBe(false)
+})
+
+test('desktop: a manifest that could not be fully checked is Unchecked, not Stale', async ($, on) => {
+  const { clock } = await start($, on, { interactive: true, unreadable: ['seeds'], files: { 'seeds/raw.csv': 'a' } })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Unchecked' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Stale' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a /clear puts the results pane back to its first 20 rows', async ($, on) => {
+  const rows = Array.from({ length: 50 }, (_, i) => ({ id: i + 1, name: `order ${i + 1}` }))
+  const { clock } = await start($, on, { show: { rows } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...RESULTS, plugin: 'altimate-code', surface: 'desktop' })
+  await ui.press({ key: 'results-all' })
+  await clock.settle()
+  expect(label(await ui.find({ key: 'results-all' }))).toBe('Show first 20 rows')
+  await $.session.end({ reason: 'clear' } as any)
+  await clock.settle()
+  expect(label(await ui.find({ key: 'results-all' }))).toBe('Show all 50 rows')
+  await ui.unmount()
+})
+
+test('a /clear puts a result open on a later row\'s record back to its table view at the first row', async ($, on) => {
+  const { clock, setBash } = await start($, on)
+  setBash({ stdout: showLog(wideRows(50), null) })
+  await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50" --limit 10 --log-format json` })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...RESULTS, plugin: 'altimate-code', surface: 'desktop' })
+  await ui.press({ key: 'results-open-1' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /row 2 of 2/ })).toBeDefined()
+  await $.session.end({ reason: 'clear' } as any)
+  await clock.settle()
+  expect(await ui.find({ key: 'results-record-back' })).toBeUndefined()
+  expect(await ui.find({ key: 'results-pinned' })).toBeDefined()
+  expect(await ui.find({ key: 'results-open-0' })).toBeDefined()
   await ui.unmount()
 })

@@ -35,6 +35,15 @@ type Options = {
   openers?: Record<string, number>
   /** Files git sees as changed against HEAD, project-relative. */
   gitChanged?: () => string[]
+  lsTreeFails?: boolean
+  /** The repository has no commit yet: `git diff HEAD` fails. */
+  noHead?: boolean
+  /** Files git lists as untracked, project-relative. */
+  untracked?: () => string[]
+  /** Held files that do not exist at the start, by absolute path. */
+  absent?: string[]
+  /** Files whose read fails while this returns true. */
+  readFails?: () => string[]
   /** HEAD's text per project-relative path. */
   head?: Record<string, string>
   noManifest?: boolean
@@ -53,6 +62,8 @@ type Options = {
   /** The conversation's first launch (`usage().startedAt`) and its prompts so far. */
   conversation?: () => number
   turns?: () => number
+  /** Holds each dbt process until it is released. */
+  dbtHold?: () => Promise<void> | undefined
   /** The CLI's whole answer for a call, in place of the usual one. */
   answer?: (args: Record<string, any>) => Answer | undefined | Promise<Answer | undefined>
 }
@@ -74,6 +85,7 @@ async function start($: any, on: any, options: Options = {}) {
     [SNAPSHOT_SQL]: '{% snapshot orders_snap %}select id, status from orders{% endsnapshot %}',
     ...options.extra,
   }
+  for (const path of options.absent ?? []) delete files[path]
   const runs: string[][] = []
   const tools: Record<string, any>[] = []
   const writes = new Map<string, string>()
@@ -120,6 +132,7 @@ async function start($: any, on: any, options: Options = {}) {
   })
   on('fs.read', (_: unknown, e: { path: string }) => {
     reads.push(e.path)
+    if (options.readFails?.().includes(e.path)) throw new Error(`EIO ${e.path}`)
     if (e.path === MANIFEST) throw new Error('over 4 MiB')
     if (e.path in files) return { value: files[e.path] }
     if (writes.has(e.path)) return { value: writes.get(e.path) }
@@ -185,9 +198,14 @@ async function start($: any, on: any, options: Options = {}) {
     }
     if (bin === 'git') {
       const sub = argv[3]
-      if (sub === 'rev-parse') return ok(`${ROOT}\n`)
-      if (sub === 'diff') return ok((options.gitChanged?.() ?? []).join('\n'))
-      if (sub === 'ls-files') return ok('')
+      if (sub === 'rev-parse') return options.noHead && argv[4] === '--verify' ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: Needed a single revision' } } : ok(`${ROOT}\n`)
+      if (sub === 'diff') return options.noHead ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: ambiguous argument HEAD' } } : ok((options.gitChanged?.() ?? []).join('\n'))
+      if (sub === 'ls-files') return ok((options.untracked?.() ?? []).join('\n'))
+      if (sub === 'ls-tree') {
+        if (options.lsTreeFails || options.noHead) return { value: { exitCode: 128, stdout: '', stderr: 'fatal' } }
+        const path = argv[argv.length - 1]!
+        return ok(path in (options.head ?? {}) ? `100644 blob 0\t${path}\n` : '')
+      }
       if (sub === 'show') {
         const path = argv[4]!.replace(/^HEAD:/, '')
         return path in (options.head ?? {}) ? ok(options.head![path]) : { value: { exitCode: 128, stdout: '', stderr: 'no such path' } }
@@ -198,6 +216,7 @@ async function start($: any, on: any, options: Options = {}) {
       return ok(`${options.uname ?? 'Linux'}\n`)
     }
     if (bin === 'wslpath') return ok('\\\\wsl.localhost\\dev\\repo\\target\\.altimate-lineage\\report.html\n')
+    if (bin === 'dbt') await options.dbtHold?.()
     const code = options.openers?.[bin!]
     if (code === undefined) throw new Error(`ENOENT: ${bin} not found`)
     return { value: { exitCode: code, stdout: '', stderr: '' } }
@@ -211,13 +230,15 @@ async function start($: any, on: any, options: Options = {}) {
   })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await clock.settle()
-  const turn = async (id: string, work: () => Promise<void>) => {
+  // `grace: false` stops before the band's grace period runs out, when the transcript line says it instead of the band.
+  const turn = async (id: string, work: () => Promise<void>, grace = true) => {
     await $.turn.start({ text: 'change it', turnId: id })
     await clock.settle()
     await work()
     await clock.settle()
     await $.turn.complete({ answer: 'Done.', durationMs: 5, isAborted: false, reason: 'answer', turnId: id } as any)
     await clock.settle()
+    if (grace) await clock.advance(2_100)
   }
   RUNS = runs
   return { clock, files, runs, tools, writes, logs, toasts, copies, dialogs, mcpAsked, turn, reads }
@@ -265,13 +286,13 @@ test('an edited model is traced downstream at the task end for the band; the rep
   expect(directional(tools)).toEqual([{ manifest_path: frozen(), model: 'fct_orders', column: 'revenue', change_type: 'modify', direction: 'downstream' }])
   expect(writes.has(REPORT)).toBe(false)
   // One log line: the transcript draws a newline in a log as a replacement glyph.
-  expect(logs).toContain('◆ Lineage after this task · 1 model changed · fct_orders · 6 downstream models at model level · revenue  reaches 4 columns in 3 models (2 end columns) · 3 more may change · ⚠ Lower bound: 1 model could not be read')
+  expect(logs).toContain('◆ Lineage after this task · 1 model changed · fct_orders · 6 downstream models · revenue  reaches 4 columns in 3 models · 3 more may change · ⚠ Partly traced: 1 model not read')
 
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: '◆ Lineage after this task · 1 model changed' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models at model level' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: '  revenue  reaches 4 columns in 3 models (2 end columns) · 3 more may change' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: '⚠ Lower bound: 1 model could not be read' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '  revenue  reaches 4 columns in 3 models · 3 more may change' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '⚠ Partly traced: 1 model not read' })).toBeDefined()
   expect(await band.find({ key: 'lineage-open' })).toBeDefined()
 
   // The press: upstream is asked for now, and the page written.
@@ -317,7 +338,7 @@ test('once the session has moved on, /lineage-report still builds that task, fro
   const before = directional(tools).length
   const out: any = await $.command.run({ command: 'lineage-report', args: '' } as any)
   await clock.settle()
-  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at .* UTC: /)
+  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at \d{4}-\d\d-\d\d \d\d:\d\d: /)
   expect(directional(tools).slice(before).map(one => [one.direction, one.manifest_path])).toEqual([['upstream', frozen()]])
   const report = embedded(writes.get(REPORT)!)
   expect(report.changes[0].columns[0].after).toBe('sum(amount) * 2 as revenue')
@@ -423,7 +444,7 @@ test("when the task's copy of the manifest is gone it reads the project's and sa
 
 test('a plan going up for approval: the models it names, at the model level, without holding the dialog', async ($, on) => {
   const impact = (args: Record<string, any>) => (args.column ? {} : { test_count: 12, exposures: [], exposures_declared: 0 })
-  const { tools, logs, dialogs, clock, turn, mcpAsked } = await start($, on, { impact })
+  const { tools, logs, toasts, dialogs, clock, turn, mcpAsked } = await start($, on, { impact })
   await $.turn.start({ text: 'plan it', turnId: 'p1' })
   await clock.settle()
   const plan = 'Round revenue in `fct_orders` (models/fct_orders.sql); check `stg_payments` and nothing_like_a_model.'
@@ -435,7 +456,8 @@ test('a plan going up for approval: the models it names, at the model level, wit
     ['model.shop.fct_orders', undefined, MANIFEST],
     ['model.shop.stg_payments', undefined, MANIFEST],
   ])
-  expect(logs).toContain('◆ Before this plan · it names 2 dbt models · model level, nothing has changed yet · fct_orders · 6 downstream models · 12 tests · no exposures declared · stg_payments · 6 downstream models · 12 tests · no exposures declared')
+  expect(logs.filter(one => one.includes('Before this plan'))).toEqual([])
+  expect(toasts).toContain('◆ Plan touches 2 dbt models: fct_orders (6 downstream), stg_payments (6 downstream)')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no exposures declared' })).toBeDefined()
   expect(mcpAsked).toEqual([])
@@ -523,6 +545,54 @@ test('model files changed outside the edit tools are found through git, and only
   expect(directional(tools).map(one => `${one.model}.${one.column}:${one.direction}`)).toEqual(['stg_payments.amount:downstream'])
 })
 
+test('a model already changed at the start whose text could not be read is not taken for a new one', async ($, on) => {
+  const changed: string[] = ['models/stg_payments.sql']
+  let reading = false
+  const { turn, files } = await start($, on, { gitChanged: () => changed, readFails: () => (reading ? [] : [STAGING]), head: { 'models/stg_payments.sql': PAYMENTS_SQL } })
+  await turn('t1', async () => {
+    reading = true
+    files[STAGING] = PAYMENTS_SQL.replace('amount_cents / 100 as amount', 'amount_cents / 100.0 as amount')
+  })
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /New model/ })).toBeUndefined()
+  // The model is left out of the summary altogether: nothing was edited that the band can compare.
+  expect(await band.find({ key: 'lineage-report-open' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a model whose HEAD lookup fails is not taken for a new one', async ($, on) => {
+  const changed: string[] = []
+  const { turn, files } = await start($, on, { gitChanged: () => changed, lsTreeFails: true })
+  await turn('t1', async () => {
+    files[STAGING] = PAYMENTS_SQL.replace('amount_cents / 100 as amount', 'amount_cents / 100.0 as amount')
+    changed.push('models/stg_payments.sql')
+  })
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /New model/ })).toBeUndefined()
+  expect(await band.find({ key: 'lineage-report-open' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('in a repository with no commit yet, a model the task created is a new model', async ($, on) => {
+  const changed: string[] = []
+  const { turn, files } = await start($, on, { untracked: () => changed, noHead: true, absent: [STAGING] })
+  await turn('t1', async () => {
+    files[STAGING] = PAYMENTS_SQL
+    changed.push('models/stg_payments.sql')
+  })
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /New model stg_payments/ })).toBeDefined()
+  await band.unmount()
+})
+
+test('in a repository with no commit yet, a model that existed unchanged is not a new model', async ($, on) => {
+  const { turn } = await start($, on, { untracked: () => ['models/stg_payments.sql'], noHead: true })
+  await turn('t1', async () => {})
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /New model/ })).toBeUndefined()
+  await band.unmount()
+})
+
 test('a change to no output column falls back to the model-level count', async ($, on) => {
   const { tools, writes, turn } = await start($, on)
   await turn('t1', async () => {
@@ -530,8 +600,8 @@ test('a change to no output column falls back to the model-level count', async (
   })
   expect(directional(tools)).toEqual([{ manifest_path: frozen(), model: 'stg_payments', change_type: 'modify', direction: 'downstream' }])
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: 'stg_payments · 6 downstream models at model level' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: '  values may change downstream; the model-level count stands' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'stg_payments · 6 downstream models' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '  values may change downstream' })).toBeDefined()
   await band.unmount()
   await $.command.run({ command: 'lineage-report', args: '' } as any)
   expect(embedded(writes.get(REPORT)!).focuses[0]).toMatchObject({ model: 'stg_payments', column: null, modelLevel: 6 })
@@ -566,7 +636,7 @@ test('Open report on WSL falls back to explorer.exe, whose exit 1 is success; /l
   await band.unmount()
 
   const out: any = await $.command.run({ command: 'lineage-report', args: '' } as any)
-  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at .* UTC: /)
+  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at \d{4}-\d\d-\d\d \d\d:\d\d: /)
   expect(out.text).toContain(REPORT)
 })
 
@@ -581,7 +651,7 @@ test('on WSL with no wslview and no explorer.exe on PATH, Windows\' own explorer
   const win = '\\\\wsl.localhost\\dev\\repo\\target\\.altimate-lineage\\report.html'
   const tried = runs.filter(one => ['wslview', 'explorer.exe', '/mnt/c/Windows/explorer.exe', 'xdg-open'].includes(one[0]!))
   expect(tried).toEqual([['wslview', REPORT], ['explorer.exe', win], ['/mnt/c/Windows/explorer.exe', win]])
-  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at .* UTC: /)
+  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at \d{4}-\d\d-\d\d \d\d:\d\d: /)
   expect(out.text).toContain(REPORT)
 })
 
@@ -593,7 +663,7 @@ test('on WSL with no Windows opener at all, xdg-open is the last try', async ($,
   const out: any = await $.command.run({ command: 'lineage-report', args: '' } as any)
   const tried = runs.filter(one => ['wslview', 'explorer.exe', '/mnt/c/Windows/explorer.exe', 'xdg-open'].includes(one[0]!)).map(one => one[0])
   expect(tried).toEqual(['wslview', 'explorer.exe', 'xdg-open'])
-  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at .* UTC: /)
+  expect(out.text).toMatch(/^Opened the column impact report for the task that finished at \d{4}-\d\d-\d\d \d\d:\d\d: /)
   expect(out.text).toContain(REPORT)
 })
 
@@ -761,7 +831,7 @@ test('a renamed column is never shown as reaching 0 columns in 0 models: the old
   const line = logs.find(one => one.startsWith('◆ Lineage after this task'))!
   expect(line).not.toMatch(/reaches 0 columns in 0 models/)
   expect(line).toContain('amount  reaches 2 columns in 2 models')
-  expect(line).toContain('total  not in the manifest from before the task (new in it?): its reach is unknown, not zero')
+  expect(line).toContain('total  new column · its reach was not checked')
 })
 
 test('a column the queried manifest does not know is not shown as 0, even when the engine answers with an empty reach for it', async ($, on) => {
@@ -827,7 +897,7 @@ test('a package repo with a manifest small enough to read: each project\'s chang
     await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/fresh.sql`, content: 'select 1 as order_id\n' })
   })
   const models = new Set(tools.filter(one => one.direction === 'downstream' && one.column).map(one => `${one.model}:${one.column}`))
-  expect(models).toEqual(new Set(['model.shop.fct_orders.v1:revenue', 'model.shop_tests.fct_orders:checked', 'model.shop.fresh:order_id']))
+  expect(models).toEqual(new Set(['model.shop.fct_orders.v1:revenue', 'model.shop_tests.fct_orders:checked']))  // fresh.sql is a new model: it is not asked of the engine
   tools.length = 0
   await $.command.run({ command: 'lineage-report', args: 'fct_orders.revenue' } as any)
   expect(tools.filter(one => one.direction).map(one => one.model)).toEqual(['model.shop.fct_orders.v1', 'model.shop.fct_orders.v1'])
@@ -1003,10 +1073,10 @@ test('a column whose downstream models have no compiled SQL is not shown as reac
   })
   const line = logs.find(one => one.startsWith('◆ Lineage after this task'))!
   expect(line).not.toMatch(/reaches 0/)
-  expect(line).toContain('revenue  not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
+  expect(line).toContain('revenue  not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: '  revenue  not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: '  revenue  reaches 0 columns in 0 models (0 end columns) · 2 more may change' })).toBeUndefined()
+  expect(await band.find({ type: 'Text', text: '  revenue  not traced: 2 downstream models have no compiled SQL (run `dbt compile`)' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '  revenue  reaches 0 columns in 0 models · 2 more may change' })).toBeUndefined()
   await band.press({ key: 'lineage-report-open' })
   await clock.settle()
   const report = embedded(writes.get(REPORT)!)
@@ -1014,7 +1084,7 @@ test('a column whose downstream models have no compiled SQL is not shown as reac
   expect(JSON.stringify(report.focuses[0].impact)).toContain('The reach of')
   expect(JSON.stringify(report.focuses[0].impact)).toContain('no compiled SQL')
   // The downstream section carries the reason, so the page never says no model carries the value.
-  expect(report.focuses[0].down).toEqual({ hops: [], truncated: false, error: 'The reach is unknown: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`).' })
+  expect(report.focuses[0].down).toEqual({ hops: [], truncated: false, error: 'The reach is unknown: 2 downstream models have no compiled SQL (run `dbt compile`).' })
   // Upstream gives the missing compiled SQL as the reason, never "a constant".
   const upstream = JSON.stringify(report.focuses[0].upstream)
   expect(upstream).toContain(`can't be traced upstream: the manifest has no compiled SQL for ",{"code":"fct_orders"}`)
@@ -1060,7 +1130,7 @@ test('a column the SQL from before the task did not name but the manifest has (a
   expect(line).not.toMatch(/not in the manifest from before the task/)
 })
 
-test('a model the task created, which the manifest from before it lacks, has its columns called new with an unknown reach, not an altimate-code to update', async ($, on) => {
+test('a model the task created, which the manifest from before it lacks, is one line with its column count: no per-column "new" lines, no altimate-code to update', async ($, on) => {
   const NEW_MODEL = `${ROOT}/models/marts/region_revenue.sql`
   const { turn, logs } = await start($, on, {
     answer: args => (args.model === 'region_revenue' ? { status: 'ok', output: 'Model "region_revenue" not found in manifest. Available models: fct_orders, int_orders', metadata: { success: false, truncated: false } } : undefined),
@@ -1068,10 +1138,7 @@ test('a model the task created, which the manifest from before it lacks, has its
   await turn('t1', async () => {
     await $.tool.call({ tool: 'Write', file_path: NEW_MODEL, content: 'select\n  region,\n  sum(revenue) as revenue\nfrom {{ ref("fct_orders") }}\ngroup by 1\n' })
   })
-  const line = logs.find(one => one.startsWith('◆ Lineage after this task'))!
-  expect(line).toContain('region_revenue')
-  expect(line).toContain('region  not in the manifest from before the task (new in it?): its reach is unknown, not zero')
-  expect(line).not.toContain('update altimate-code')
+  expect(logs.filter(one => one.startsWith('◆'))).toEqual(['◆ New model region_revenue · 2 columns · nothing downstream yet'])
 })
 
 test('a value change names the columns the manifest has that reach downstream; one that reaches nothing is left out, never shown as 0', async ($, on) => {
@@ -1166,7 +1233,7 @@ test('a value change on Tuva: the band says tracing until the trace answers, nev
   expect(await band.find({ type: 'Text', text: '  tracing…' })).toBeDefined()
   release()
   await clock.settle()
-  expect(await band.find({ type: 'Text', text: 'core__medical_claim · 97 downstream models at model level' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'core__medical_claim · 97 downstream models' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: /^  values may change in paid_amount → reaches 124 columns in 13 models/ })).toBeDefined()
   expect(await band.find({ type: 'Text', text: /model-level count stands/ })).toBeUndefined()
   await band.unmount()
@@ -1271,18 +1338,247 @@ test('a task that changes a package model and an integration_tests model copies 
   expect(copies.has(frozen!)).toBe(true)
 })
 
-test('a task that changes four output columns traces three and says one more changed', async ($, on) => {
-  const NEW_MODEL = `${ROOT}/models/marts/monthly_region_revenue.sql`
-  const { turn, logs } = await start($, on, {
-    answer: args => (args.model === 'monthly_region_revenue' ? { status: 'ok', output: 'Model "monthly_region_revenue" not found in manifest.', metadata: { success: false, truncated: false } } : undefined),
-  })
+test('a task that changes four output columns of an existing model traces three and says one more changed', async ($, on) => {
+  const { turn, logs } = await start($, on)
   await turn('t1', async () => {
-    await $.tool.call({ tool: 'Write', file_path: NEW_MODEL, content: 'select\n  region,\n  order_month,\n  count(*) as orders,\n  sum(amount) as revenue\nfrom {{ ref("fct_orders") }}\ngroup by 1, 2\n' })
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'order_id,\n  sum(amount) as revenue', new_string: 'order_id,\n  region,\n  order_month,\n  count(*) as orders,\n  1 as k,\n  sum(amount) as revenue' })
   })
   const line = logs.find(one => one.startsWith('◆ Lineage after this task'))!
-  expect(line.match(/new in it\?/g)?.length).toBe(3)
-  expect(line).toContain('+ 1 more changed column, not traced here (/lineage-report monthly_region_revenue.<column> traces one)')
+  expect(line).toContain('+ 1 more changed column, not traced here (/lineage-report fct_orders.<column> traces one)')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: '  + 1 more changed column, not traced here (/lineage-report monthly_region_revenue.<column> traces one)' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '  + 1 more changed column, not traced here (/lineage-report fct_orders.<column> traces one)' })).toBeDefined()
   await band.unmount()
+})
+
+test('desktop: the band says not-traced short with a Run dbt compile button that compiles the task\'s project and traces again; the terminal keeps its line', async ($, on) => {
+  const { turn, runs, tools, clock } = await start($, on, { openers: { dbt: 0 }, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await terminal.find({ type: 'Text', text: /run `dbt compile`/ })).toBeDefined()
+  expect(await terminal.find({ type: 'Button', text: 'Run dbt compile' })).toBeUndefined()
+  await terminal.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: '  revenue  not traced: 2 downstream models have no compiled SQL' })).toBeDefined()
+  const traced = tools.length
+  await band.press({ key: 'lineage-summary-compile' })
+  await clock.settle()
+  expect(runs.filter(argv => argv.includes('compile') && argv.includes('dbt')).length).toBe(1)
+  expect(tools.length).toBeGreaterThan(traced)
+  await band.unmount()
+})
+
+test('desktop: the band has a primary Open report, a secondary Open lineage and a Dismiss that is the native close control; the terminal buttons carry none of them', async ($, on) => {
+  const { turn } = await start($, on, { openers: { 'xdg-open': 0 } })
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  const band: any = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await band.find({ key: 'lineage-report-open' }))?.props).toMatchObject({ variant: 'primary', label: 'Open report' })
+  expect((await band.find({ key: 'lineage-open' }))?.props).toMatchObject({ variant: 'secondary', label: 'Open lineage' })
+  expect((await band.find({ key: 'lineage-summary-dismiss' }))?.props).toMatchObject({ role: 'dismiss', label: 'Dismiss' })
+  await band.unmount()
+  const terminal: any = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  for (const key of ['lineage-report-open', 'lineage-open', 'lineage-summary-dismiss']) {
+    const props = (await terminal.find({ key }))?.props
+    expect(props?.variant).toBeUndefined()
+    expect(props?.role).toBeUndefined()
+  }
+  await terminal.unmount()
+})
+
+test('desktop: a plan going up for approval reads "Before you approve" with one plain row per model; the terminal keeps its lines', async ($, on) => {
+  const impact = (args: Record<string, any>) => (args.column ? {} : { test_count: 12, exposures: [], exposures_declared: 0 })
+  const { clock } = await start($, on, { impact })
+  await $.turn.start({ text: 'plan it', turnId: 'p1' })
+  await clock.settle()
+  await $.tool.call({ tool: 'ExitPlanMode', plan: 'Round revenue in `fct_orders` (models/fct_orders.sql); check `stg_payments`.', planFilePath: '/plans/p.md' } as any)
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: 'Before you approve: this plan touches 2 dbt models' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no dashboards declared' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /model level|nothing has changed/ })).toBeUndefined()
+  expect(await band.find({ key: 'lineage-report-open' })).toBeUndefined()
+  await band.unmount()
+  const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await terminal.find({ type: 'Text', text: /^◆ Before this plan · it names 2 dbt models/ })).toBeDefined()
+  await terminal.unmount()
+})
+
+test('desktop: a restored band still compiles the task\'s project and saves the refreshed task', async ($, on) => {
+  const { turn, runs, writes, clock } = await start($, on, { openers: { dbt: 0 }, conversation: () => 1_000, turns: () => 1, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  const before = JSON.parse(writes.get(TASK_FILE)!)
+  expect(before.manifests[ROOT]).not.toBeNull()
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await band.press({ key: 'lineage-summary-compile' })
+  await clock.settle()
+  expect(runs.filter(argv => argv.includes('compile') && argv.includes('dbt')).length).toBe(1)
+  expect(JSON.parse(writes.get(TASK_FILE)!).manifests[ROOT]).toBeNull()
+  await band.unmount()
+})
+
+test('desktop: two simultaneous presses of Run dbt compile run the command once', async ($, on) => {
+  let release = () => {}
+  let held = false
+  const gate = new Promise<void>(resolve => (release = resolve))
+  const dbtHold = () => (held ? gate : undefined)
+  const { turn, runs, clock, toasts } = await start($, on, { openers: { dbt: 0 }, dbtHold, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  held = true
+  const presses = Promise.all([band.press({ key: 'lineage-summary-compile' }), band.press({ key: 'lineage-summary-compile' })])
+  await clock.settle()
+  release()
+  await presses
+  await clock.settle()
+  expect(runs.filter(argv => argv.includes('compile') && argv.includes('dbt')).length).toBe(1)
+  // The press that found it running says so, instead of doing nothing.
+  expect(toasts.filter(text => /is still running: try dbt compile again/.test(text))).toHaveLength(1)
+  await band.unmount()
+})
+
+async function compileInFlight($: any, on: any) {
+  let release = () => {}
+  let held = false
+  const gate = new Promise<void>(resolve => (release = resolve))
+  const dbtHold = () => (held ? gate : undefined)
+  const env = await start($, on, { openers: { dbt: 0 }, dbtHold, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
+  await env.turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  held = true
+  const pressed = band.press({ key: 'lineage-summary-compile' })
+  await env.clock.settle()
+  return { ...env, band, finish: async () => (release(), await pressed, await env.clock.settle()) }
+}
+
+test('desktop: a compile that finishes after the next prompt does not bring the previous summary back, and still saves the fresh manifests', async ($, on) => {
+  const { writes, band, finish } = await compileInFlight($, on)
+  await $.turn.start({ text: 'next', turnId: 't2' })
+  await finish()
+  expect(await band.find({ type: 'Text', text: /1 model changed/ })).toBeUndefined()
+  expect(JSON.parse(writes.get(TASK_FILE)!).manifests[ROOT]).toBeNull()
+  await band.unmount()
+})
+
+test('desktop: a compile that finishes after Dismiss does not draw or save the dismissed summary', async ($, on) => {
+  const { writes, band, finish, clock } = await compileInFlight($, on)
+  await band.press({ key: 'lineage-summary-dismiss' })
+  await clock.settle()
+  await finish()
+  expect(JSON.parse(writes.get(TASK_FILE)!).view).toBeUndefined()
+  expect(JSON.parse(writes.get(TASK_FILE)!).manifests[ROOT]).toBeNull()
+  await band.unmount()
+})
+
+test('the summary is said once: the band when it was drawn, the transcript line only when no band was drawn for it', async ($, on) => {
+  const { turn, logs, clock } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  }, false)
+  // The band draws the finished summary within the grace period: the transcript says nothing.
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: '◆ Lineage after this task · 1 model changed' })).toBeDefined()
+  await clock.advance(2_100)
+  expect(logs.filter(one => one.startsWith('◆ Lineage after this task'))).toEqual([])
+  await band.unmount()
+})
+
+test('no band drawn within the grace period: the transcript line says it, once', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  expect(logs.filter(one => one.startsWith('◆ Lineage after this task'))).toHaveLength(1)
+})
+
+test('a model the task created is one line in the band, with its column count and nothing about the manifest', async ($, on) => {
+  const { turn, logs, tools, clock } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/order_totals.sql`, content: 'select\n  order_id,\n  amount,\n  status,\n  method,\n  1 as n\nfrom {{ ref("int_orders") }}\n' })
+  }, false)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const texts = (await band.findAll({ type: 'Text' })).map((one: { text?: string }) => one.text ?? '')
+  expect(texts).toContain('◆ New model order_totals · 5 columns · nothing downstream yet')
+  expect(texts.join(' ')).not.toMatch(/manifest|unknown|not zero|more changed column|Lineage after this task|new column/)
+  expect(await band.find({ key: 'lineage-open' })).toBeDefined()
+  expect(await band.find({ key: 'lineage-summary-dismiss' })).toBeDefined()
+  // Nothing before it to trace, so no question is put to the engine for its columns.
+  expect(directional(tools)).toEqual([])
+  await clock.advance(2_100)
+  expect(logs.filter(one => one.startsWith('◆'))).toEqual([])
+  await band.unmount()
+})
+
+test('a task that creates one model and changes another says the changed one as before and the new one on its own line', async ($, on) => {
+  const { turn } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/order_totals.sql`, content: 'select order_id, amount from {{ ref("int_orders") }}\n' })
+  }, false)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const texts = (await band.findAll({ type: 'Text' })).map((one: { text?: string }) => one.text ?? '')
+  expect(texts[0]).toBe('◆ Lineage after this task · 1 model changed')
+  expect(texts).toContain('◆ New model order_totals · 2 columns · nothing downstream yet')
+  expect(texts.some(one => one.startsWith('fct_orders'))).toBe(true)
+  await band.unmount()
+})
+
+test('filling in a model file that already existed empty is a change to it, not a new model', async ($, on) => {
+  const { turn, files, logs } = await start($, on)
+  files[`${ROOT}/models/empty_one.sql`] = ''
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/empty_one.sql`, content: 'select order_id from {{ ref("int_orders") }}\n' })
+  })
+  expect(logs.filter(one => one.includes('New model'))).toEqual([])
+  expect(logs.some(one => one.startsWith('◆ Lineage after this task · 1 model changed'))).toBe(true)
+})
+
+test('a new model with a CTE has no column count in its line', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/with_cte.sql`, content: 'with x as (select a, b from {{ ref("int_orders") }})\nselect a from x\n' })
+  })
+  expect(logs).toContain('◆ New model with_cte · nothing downstream yet')
+})
+
+test('a model with a star in its select has no column count', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/starred.sql`, content: 'select t.*, 1 as extra from {{ ref("int_orders") }} t\n' })
+  })
+  expect(logs).toContain('◆ New model starred · nothing downstream yet')
+})
+
+test('a multiplication is not a star: the column count stays', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/doubled.sql`, content: 'select id, amount * 2 as doubled from {{ ref("int_orders") }}\n' })
+  })
+  expect(logs).toContain('◆ New model doubled · 2 columns · nothing downstream yet')
+})
+
+test('SELECT ALL * has no column count either', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/all_star.sql`, content: 'SELECT ALL *, 1 AS extra FROM {{ ref("int_orders") }}\n' })
+  })
+  expect(logs).toContain('◆ New model all_star · nothing downstream yet')
+})
+
+test('a union has no column count', async ($, on) => {
+  const { turn, logs } = await start($, on)
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/models/unioned.sql`, content: 'select a from {{ ref("int_orders") }} union all select b from {{ ref("int_orders") }}\n' })
+  })
+  expect(logs).toContain('◆ New model unioned · nothing downstream yet')
 })

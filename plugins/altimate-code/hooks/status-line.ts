@@ -22,6 +22,32 @@ export function statusLineOf(current: Record<string, string>): string | undefine
   return shown.join(' · ')
 }
 
+/** What the cost part starts with while a command is held for its scan size: the status line reads it as a problem. */
+export const COST_HELD = 'scan held'
+
+/**
+ * Whether something is wrong: a provider needing attention, a newer altimate-code to install, a health issue or a held command. The engine draws a pinned
+ * plugin line with a warning mark and the plugin's name, which is right for that and wrong for plain facts: the plain
+ * facts go to the StatusLine row instead (see `plainStatusLine`).
+ */
+export function isStatusProblem(current: Record<string, string>): boolean {
+  return /needs attention/.test(current.integrations ?? '') || Boolean(current.altimateCode) || Boolean(current.health) || (current.cost ?? '').startsWith(COST_HELD)
+}
+
+/** The line to draw as the status row when nothing is wrong; undefined otherwise (the pinned line carries it). */
+export function plainStatusLine(current: Record<string, string>): string | undefined {
+  return isStatusProblem(current) ? undefined : statusLineOf(current)
+}
+
+function pin($: EngineInterface, current: Record<string, string>) {
+  $.ui.status(isStatusProblem(current) ? statusLineOf(current) : undefined)
+}
+
+/** The parts as set now, read through the atom so the StatusLine row is drawn again when one changes. */
+export function readStatusParts($: EngineInterface) {
+  return read($, parts)
+}
+
 // The parts as last drawn: a /clear empties the session's state, and the line is the process's, so they are put back.
 let drawnParts: Record<string, string> = {}
 // The parts drawn when a /clear ended the conversation, until the next one has them back.
@@ -38,7 +64,7 @@ export async function setStatusPart($: EngineInterface, id: StatusPartId, text: 
     return next
   })
   drawnParts = await read($, parts)
-  $.ui.status(statusLineOf(drawnParts))
+  pin($, drawnParts)
 }
 
 // The parts that describe the machine rather than the conversation: they hold after a /clear. A feature's part
@@ -60,7 +86,7 @@ export async function restoreStatusParts($: EngineInterface) {
   await update($, parts, prev => ({ ...kept, ...prev }))
   if (beforeClear === kept) beforeClear = null
   drawnParts = await read($, parts)
-  $.ui.status(statusLineOf(drawnParts))
+  pin($, drawnParts)
 }
 
 /**

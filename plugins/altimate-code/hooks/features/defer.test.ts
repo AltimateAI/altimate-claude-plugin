@@ -1,7 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
-import { effective, rewriteDefer, rewriteDeferCommand, runsHere, runsInProject, statusText } from './defer'
+import { statusRowShows } from '../status-row.testkit'
+import { DEFER_ON_NOTICE, deferEnvName, explainAdded, effective, rewriteDefer, rewriteDeferCommand, runsHere, runsInProject, statusText } from './defer'
 
 const on = { stateDir: '/work/prod-state' }
 
@@ -215,17 +216,55 @@ test('a chain that may have stopped half way, a hidden cd and an option value sh
 
 test('the override decides, and the status text shows target and defer', () => {
   const state: any = { projectDir: '/p', enabled: true, favorState: false, mode: 'local', stateDir: '/work/prod', reason: null, override: null, defaultTarget: 'dev', targets: ['dev', 'prod'], target: null, failedAt: null }
-  expect(statusText(state)).toBe('dbt dev · defer prod')
+  expect(statusText(state)).toBe('target: dev · defer to prod')
   expect(effective(state).stateDir).toBe('/work/prod')
   expect(effective({ ...state, override: false }).stateDir).toBeNull()
-  expect(statusText({ ...state, override: false, target: 'prod' })).toBe('dbt prod')
+  expect(statusText({ ...state, override: false, target: 'prod' })).toBe('target: prod (set by /target)')
   expect(statusText({ ...state, projectDir: null })).toBeNull()
+})
+
+test('the status line is label and value; defer is named by the environment it reads from', () => {
+  const base: any = { projectDir: '/p', enabled: true, favorState: false, mode: 'local', stateDir: '/work/prod-state', reason: null, override: null, defaultTarget: 'dev', targets: ['dev', 'prod'], target: null, failedAt: null }
+  expect(statusText(base)).toBe('target: dev · defer to prod')
+  // Defer off shows nothing about defer; no override shows the default.
+  expect(statusText({ ...base, enabled: false })).toBe('target: dev')
+  expect(statusText({ ...base, override: false })).toBe('target: dev')
+  // A /target equal to the default is just the target.
+  expect(statusText({ ...base, target: 'dev' })).toBe('target: dev · defer to prod')
+  expect(statusText({ ...base, target: 'prod' })).toBe('target: prod (set by /target) · defer to prod')
+  expect(statusText(base)).not.toMatch(/session|\/work|dbt /)
+})
+
+test('the environment name: the folder without -state, else "state", never a path', () => {
+  expect(deferEnvName('/work/prod-state')).toBe('prod')
+  expect(deferEnvName('/work/prod-state/')).toBe('prod')
+  expect(deferEnvName('/work/upstate')).toBe('upstate')
+  expect(deferEnvName('/work/estate')).toBe('estate')
+  expect(deferEnvName('/work/prod_state')).toBe('prod_state')
+  expect(deferEnvName('/work/state')).toBe('state')
+  expect(deferEnvName('/work/-state')).toBe('state')
+  expect(deferEnvName(null)).toBe('state')
+  expect(deferEnvName('/work/qa-state')).toBe('qa')
+  expect(deferEnvName('C:\\work\\prod-state')).toBe('prod')
+})
+
+test('the flags a command got are explained, defer by what it reads from', () => {
+  expect(explainAdded('--defer --state prod-state --favor-state', 'prod')).toBe('--defer --state prod-state --favor-state (reads unselected models from prod, even if built locally)')
+  expect(explainAdded('--defer --state prod-state; --target prod', 'prod')).toBe('--defer --state prod-state (reads unbuilt models from prod); --target prod')
+  expect(explainAdded('--target prod', 'prod')).toBe('--target prod')
+  expect(explainAdded("--defer --state '/my state/o'\\''k' --favor-state; --target prod", 'prod')).toBe("--defer --state '/my state/o'\\''k' --favor-state (reads unselected models from prod, even if built locally); --target prod")
+  expect(DEFER_ON_NOTICE('prod')).toBe("Defer is on: models outside your selection are read from prod when your target lacks them (always, with --favor-state). /defer off to stop.")
+  expect(DEFER_ON_NOTICE('prod', 'staging')).toBe('Defer is on: models outside your selection are read from prod when staging lacks them (always, with --favor-state). /defer off to stop.')
 })
 
 const ROOT = '/repo'
 /** The session's folder, answered by the fake host. */
 let cwd = ROOT
 /** Held while set: the project's defer setting read, and the Bash command itself. */
+/** The toasts shown, and the files of the state folder the fake host holds. */
+const toasts: string[] = []
+let stateFiles: Record<string, string> = {}
+let fsReads: string[] = []
 let holdRead: Promise<void> | null = null
 let holdBash: Promise<void> | null = null
 
@@ -234,6 +273,7 @@ function start($: any, on: any, answer: Record<string, unknown>, fail: { times: 
   const bash: string[] = []
   const statuses: (string | undefined)[] = []
   const reads: string[] = []
+  toasts.length = 0
   const clock = mock.clock(on)
   on('command.register', (_: unknown, e: any) => ({ value: { command: e.name } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
@@ -241,7 +281,18 @@ function start($: any, on: any, answer: Record<string, unknown>, fail: { times: 
   cwd = ROOT
   holdRead = null
   holdBash = null
+  stateFiles = {}
+  fsReads = []
   on('session.cwd', () => ({ value: cwd }))
+  on('ui.toast', (_: unknown, e: { text: string }) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('fs.read', (_: unknown, e: { path: string }) => {
+    fsReads.push(e.path)
+    if (!(e.path in stateFiles)) throw new Error('no such file')
+    return { value: stateFiles[e.path] }
+  })
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: projects.some(dir => e.path === `${dir}/dbt_project.yml`) }))
   on('process.run', async (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (!e.argv.includes('dbt_defer_state')) return { value: { exitCode: 0, stdout: '{}', stderr: '' } }
@@ -272,7 +323,8 @@ test('through the plugin, Claude’s dbt commands run with --defer --state when 
   await $.tool.call({ tool: 'Bash', command: 'dbt build -s x' })
   await $.tool.call({ tool: 'Bash', command: 'dbt build --state ./mine' })
   expect(seen.bash).toEqual(['dbt build --defer --state /work/prod-state --favor-state -s x', 'dbt build --state ./mine'])
-  expect(seen.statuses.at(-1)).toContain('dbt dev · defer prod-state')
+  expect(await statusRowShows($, /target: dev · defer to prod/)).toBe(true)
+  expect(seen.statuses.filter(Boolean)).toEqual([])
 })
 
 test('a dbt project below the project, even under dbt_packages, keeps its own settings; the shell folder from an earlier cd counts', async ($, on) => {
@@ -292,14 +344,56 @@ test('/defer off stops the rewrite for the session, /defer on brings it back, /t
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const run = (command: string, args: string) => $.command.run({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
 
-  expect((await run('defer', 'off')).text).toContain('Defer off')
+  expect((await run('defer', 'off')).text).toContain('Defer: off')
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
-  expect((await run('defer', 'on')).text).toContain('Defer on')
-  expect((await run('target', 'prod')).text).toContain('--target prod')
+  expect((await run('defer', 'on')).text).toContain('Defer: on, reading unbuilt models from prod')
+  expect((await run('target', 'prod')).text).toContain('Target: prod (set by /target)')
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
   expect((await run('target', 'nope')).text).toContain('No target "nope"')
-  expect((await run('defer', 'status')).text).toContain('state: /work/prod-state (favor state)')
+  expect((await run('defer', 'status')).text).toContain('(state in prod-state/), favoring it')
   expect(seen.bash).toEqual(['dbt run', 'dbt run --defer --state /work/prod-state --favor-state --target prod'])
+})
+
+test('the one-time notice waits for the first command to apply: /target as the first command names that target, /defer off announces nothing', async ($, on) => {
+  start($, on, DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const run = (command: string, args: string) => $.command.run({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
+  await run('defer', 'off')
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
+  await run('target', 'prod')
+  await run('defer', 'on')
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual(['Defer is on: models outside your selection are read from prod when prod lacks them (always, with --favor-state). /defer off to stop.'])
+})
+
+test('a first command that answered without announcing leaves the notice to the next dbt command', async ($, on) => {
+  start($, on, DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'target', args: 'nope', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  expect(toasts.filter(text => text.startsWith('Defer is on')).length).toBe(1)
+})
+
+test('a first dbt command with a target of its own does not announce the session target', async ($, on) => {
+  start($, on, DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run --target qa' })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -tqa' })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run "--target" qa' })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run --target "$T"' })
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  expect(toasts.filter(text => text.startsWith('Defer is on')).length).toBe(1)
+})
+
+test('a first dbt command that turns defer off or names its own state does not announce defer', async ($, on) => {
+  start($, on, DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run --no-defer' })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run --defer --state /work/qa-state' })
+  expect(toasts.filter(text => text.startsWith('Defer is on'))).toEqual([])
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  expect(toasts.filter(text => text.startsWith('Defer is on')).length).toBe(1)
 })
 
 test('with defer off in the project nothing is rewritten and /defer on says why it cannot', async ($, on) => {
@@ -316,7 +410,7 @@ test('a configured but switched-off setting can be turned on for the session', a
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
   const run = (command: string, args: string) => $.command.run({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
-  expect((await run('defer', 'on')).text).toContain('Defer on')
+  expect((await run('defer', 'on')).text).toContain('Defer: on, reading unbuilt models from prod')
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
   expect(seen.bash).toEqual(['dbt run', 'dbt run --defer --state /work/prod-state --favor-state'])
 })
@@ -355,9 +449,9 @@ test('a new session clears the status line and the overrides of the one before',
   const seen = start($, on, DEFER)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'target', args: 'prod', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
-  expect(seen.statuses.at(-1)).toContain('dbt prod')
+  expect(await statusRowShows($, /target: prod \(set by \/target\)/)).toBe(true)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-  expect(String(seen.statuses.at(-1))).not.toContain('dbt prod')
+  expect(await statusRowShows($, /target: prod/)).toBe(false)
   await $.tool.call({ tool: 'Bash', command: 'dbt run' })
   expect(seen.bash.at(-1)).toBe('dbt run --defer --state /work/prod-state --favor-state')
 })
@@ -442,9 +536,9 @@ test('Claude is told in the result, and the person in the band until the next pr
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const ran: any = await $.tool.call({ tool: 'Bash', command: 'dbt build -s x' })
-  expect(ran.context).toContain('◆ dbt · this command ran as dbt build --defer --state /work/prod-state --favor-state: /defer and /target added those flags (the command shown is as written), so its results are from that target and state')
+  expect(ran.context).toContain('◆ dbt · this command ran as dbt build --defer --state /work/prod-state --favor-state: /defer and /target added --defer --state /work/prod-state --favor-state (reads unselected models from prod, even if built locally) (the command shown is as written), so its results are from that target and state')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: 'dbt build --defer --state /work/prod-state --favor-state' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'dbt build --defer --state /work/prod-state --favor-state (reads unselected models from prod, even if built locally)' })).toBeDefined()
   await band.unmount()
   // A command the plugin left as written says nothing.
   const own: any = await $.tool.call({ tool: 'Bash', command: 'dbt build --state ./mine' })
@@ -462,7 +556,7 @@ test('each call gets the flags added to it: a concurrent call that wrote the sam
   const own: any = await $.tool.call({ tool: 'Bash', command: 'dbt build --defer --state /work/prod-state --favor-state -s x', tool_use_id: 'own' })
   expect((own.context ?? []).some((line: string) => line.startsWith('◆ dbt · this command ran as'))).toBe(false)
   const ran: any = await $.tool.call({ tool: 'Bash', command: 'dbt build -s x', tool_use_id: 'rewritten' })
-  expect(ran.context).toContain('◆ dbt · this command ran as dbt build --defer --state /work/prod-state --favor-state: /defer and /target added those flags (the command shown is as written), so its results are from that target and state')
+  expect(ran.context).toContain('◆ dbt · this command ran as dbt build --defer --state /work/prod-state --favor-state: /defer and /target added --defer --state /work/prod-state --favor-state (reads unselected models from prod, even if built locally) (the command shown is as written), so its results are from that target and state')
 })
 
 test('a rewrite the chain gave up on, which finishes while the command runs as written, tells Claude nothing about flags it never added', async ($, on) => {
@@ -481,4 +575,78 @@ test('a rewrite the chain gave up on, which finishes while the command runs as w
   const ran: any = await call
   expect(seen.bash.at(-1)).toBe('dbt build -s x')
   expect((ran.context ?? []).some((line: string) => line.startsWith('◆ dbt · this command ran as'))).toBe(false)
+})
+
+const composer = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as const
+const NO_DEFER = { enabled: false, mode: 'none', defaultTarget: 'dev', targets: ['dev', 'prod'] }
+
+test('on an app the band says what the command ran with and offers Reset target, with no slash commands', async ($, on) => {
+  const seen = start($, on, NO_DEFER)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('ui.render', ($$: any, e: any) => {
+    const { Box } = $$.ui.resolve(e)
+    return h(Box, { key: 'engine' }) as any
+  })
+  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'target', args: 'prod', ...composer })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s x' })
+  expect(seen.bash.at(-1)).toBe('dbt build --target prod -s x')
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ type: 'Text', text: 'Ran with --target prod' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /\/defer|\/target/ })).toBeUndefined()
+  const reset: any = await band.find({ key: 'defer-reset-target' })
+  expect([reset.props.label, reset.props.variant]).toEqual(['Reset target', 'secondary'])
+  await band.press({ key: 'defer-reset-target' })
+  await seen.clock.settle()
+  // The session's target is gone: the next command is not given one.
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s y' })
+  expect(seen.bash.at(-1)).toBe('dbt build -s y')
+  await band.unmount()
+})
+
+test('the replies are plain words on both surfaces, with the commands that change them', async ($, on) => {
+  start($, on, DEFER)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  const reply = async (command: string, args: string) => ((await $.command.run({ command, args, ...composer })) as any).text
+  expect(await reply('defer', 'status')).toBe('Defer: on, reading unbuilt models from prod (state in prod-state/), favoring it. Target: dev (profile default). Other targets: prod. /defer off · /target <name>')
+  expect(await reply('target', 'prod')).toBe('dbt commands now use target prod. Defer: on, reading unbuilt models from prod (state in prod-state/), favoring it. Target: prod (set by /target). Other targets: dev. /defer off · /target <name>')
+  expect(await reply('defer', 'off')).toBe('Defer: off. Target: prod (set by /target). Other targets: dev. /defer on · /target <name>')
+  expect(await reply('target', '')).toBe('Defer: off. Target: prod (set by /target). Other targets: dev. /defer on · /target <name>')
+  expect(await reply('target', 'reset')).toContain('Target back to the profile default (dev).')
+})
+
+test('the status names the environment from the state folder; its manifest is not read', async ($, on) => {
+  start($, on, DEFER)
+  stateFiles = { '/work/prod-state/manifest.json': JSON.stringify({ metadata: { env: 'production' } }) }
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'defer', args: 'status', ...composer })
+  expect(await statusRowShows($, /target: dev · defer to prod$/)).toBe(true)
+  expect(fsReads.filter(path => path.startsWith('/work/prod-state/'))).toEqual([])
+})
+
+test('the first time defer is on in a session, one line says what it does, once', async ($, on) => {
+  start($, on, DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'defer', args: 'status', ...composer })
+  await $.command.run({ command: 'defer', args: 'off', ...composer })
+  await $.command.run({ command: 'defer', args: 'on', ...composer })
+  expect(toasts).toEqual(['Defer is on: models outside your selection are read from prod when dev lacks them (always, with --favor-state). /defer off to stop.'])
+})
+
+test('defer off at the start says nothing until /defer on', async ($, on) => {
+  start($, on, NO_DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'defer', args: 'status', ...composer })
+  expect(toasts).toEqual([])
+})
+
+test('the terminal status is plain sentences, and says when a target was set with /target', async ($, on) => {
+  start($, on, NO_DEFER)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const reply = async (command: string, args: string) => ((await $.command.run({ command, args, ...composer })) as any).text
+  expect(await reply('defer', 'status')).toBe('Defer: off (no production run to compare with). Target: dev (profile default). Other targets: prod. /defer status · /target <name>')
+  await reply('target', 'prod')
+  expect(await reply('defer', 'status')).toBe('Defer: off (no production run to compare with). Target: prod (set by /target). Other targets: dev. /defer status · /target <name>')
 })

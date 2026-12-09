@@ -5,7 +5,10 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { commandDir } from './bash-edits'
+import { scalesLinearly } from './scaling.testkit'
+import { isApp } from './desktop-kit'
 import { buildGraph, subgraph } from './lineage-graph'
+import { colNote, desktopNote } from './lineage'
 import { MANIFEST } from './lineage-graph.test'
 import { nothingToReport } from './inert-features'
 
@@ -62,7 +65,7 @@ const REACH = {
   },
 }
 
-type Options = { duringTool?: () => Promise<void>; fileText?: (path: string) => string | undefined; shell?: (argv: readonly string[]) => { exitCode: number; stdout: string } | undefined; mcp?: boolean; warehouse?: boolean; structured?: boolean; size?: number; mtime?: () => number; reach?: Record<string, unknown>; capped?: boolean; lineageText?: string; toolResult?: (e: { tool: string }) => unknown; failColumn?: string; holdFirstManifestRead?: Promise<void>; holdReach?: { column: string; until: Promise<void> }; modelLineage?: Record<string, unknown>; cliTooLarge?: boolean; cliCutOff?: (tool?: string) => boolean; cliCutOffExit?: number; cliStdout?: string; cliFailure?: boolean; sqlFiles?: Record<string, string>; holdFirstSqlRead?: Promise<void>; holdManifestStat?: { at: number; until: Promise<void> }; noRootProject?: boolean; mcpHang?: string; narrow?: string; fileMtime?: (path: string) => number | undefined; manifest?: unknown; cliLineage?: Record<string, unknown>; persisted?: { readable: boolean }; holdCliLineage?: Promise<void>; cliGraph?: (graph: any) => any; packageRepo?: boolean; runnerManifestGone?: () => boolean; cliId?: (model: string) => string; cliModels?: string[]; present?: string[]; listed?: string[]; missing?: (path: string) => boolean; holdRead?: (path: string) => Promise<void> | undefined; holdExists?: (path: string) => Promise<void> | undefined }
+type Options = { surfaces?: string[]; duringTool?: () => Promise<void>; fileText?: (path: string) => string | undefined; shell?: (argv: readonly string[]) => { exitCode: number; stdout: string } | undefined; mcp?: boolean; warehouse?: boolean; structured?: boolean; size?: number; mtime?: () => number; reach?: Record<string, unknown>; capped?: boolean; lineageText?: string; toolResult?: (e: { tool: string }) => unknown; failColumn?: string; holdFirstManifestRead?: Promise<void>; holdReach?: { column: string; until: Promise<void> }; modelLineage?: Record<string, unknown>; cliTooLarge?: boolean; cliCutOff?: (tool?: string) => boolean; cliCutOffExit?: number; cliStdout?: string; cliFailure?: boolean; sqlFiles?: Record<string, string>; holdFirstSqlRead?: Promise<void>; holdManifestStat?: { at: number; until: Promise<void> }; noRootProject?: boolean; mcpHang?: string; narrow?: string; fileMtime?: (path: string) => number | undefined; manifest?: unknown; cliLineage?: Record<string, unknown>; persisted?: { readable: boolean }; holdCliLineage?: Promise<void>; cliGraph?: (graph: any) => any; packageRepo?: boolean; runnerManifestGone?: () => boolean; cliId?: (model: string) => string; cliModels?: string[]; present?: string[]; listed?: string[]; missing?: (path: string) => boolean; holdRead?: (path: string) => Promise<void> | undefined; holdExists?: (path: string) => Promise<void> | undefined; holdShell?: Promise<void> }
 
 /**
  * A dbt project at /repo, the plugin's MCP server (or the CLI when it is not connected), and the
@@ -102,6 +105,7 @@ async function start($: any, on: any, options: Options = {}) {
     return { value: undefined }
   })
   // The transcript's lines, and the debug log's apart.
+  if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
   on('ui.log', (_: unknown, e: { text: string; to?: string }) => {
     ;(e.to === 'debug' ? debug : logs).push(e.text)
     if (e.to === 'debug' && e.text.startsWith('◆ impact-first · ')) notes.push(e.text)
@@ -219,7 +223,10 @@ async function start($: any, on: any, options: Options = {}) {
     const inert = nothingToReport(e.argv)
     if (inert) return { value: inert }
     const shell = options.shell?.(e.argv)
-    if (shell) return { value: { ...shell, stderr: '' } }
+    if (shell) {
+      await options.holdShell
+      return { value: { ...shell, stderr: '' } }
+    }
     const [, command, , tool] = e.argv
     // A slow CLI dbt_lineage: it answers once the test lets it.
     if (command === 'tool' && tool === 'dbt_lineage' && options.holdCliLineage) await options.holdCliLineage
@@ -263,35 +270,33 @@ async function start($: any, on: any, options: Options = {}) {
   return { clock, calls, toasts, notes, logs, debug, lists, opens, kept, stats: () => manifestStats }
 }
 
-test('the lineage pane keeps its default size and Min / Default / Max resize it', async ($, on) => {
-  const { clock, opens, kept } = await start($, on)
+test('the lineage pane opens at its default size', async ($, on) => {
+  const { clock, opens } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await $.command.run({ command: 'lineage', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
   await clock.settle()
-  // Opened from a 200-column terminal: Default is the widest dock, 45% of it.
+  // Opened from a 200-column terminal: the widest dock, 45% of it.
   expect(opens.at(-1)).toEqual({ id: 'altimate-lineage', columns: 90, rows: 34 })
+})
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Button', text: /● Default/ })).toBeDefined()
-  await ui.press({ key: 'lineage-size-max' })
+test('the lineage pane draws no Size row on the terminal or on Desktop', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
-  expect(opens.at(-1)).toMatchObject({ id: 'altimate-lineage', columns: 90, rows: 60 })
-  expect(await ui.find({ type: 'Button', text: /● Max/ })).toBeDefined()
-  expect(kept.get('pane-sizes')).toEqual({ 'altimate-lineage': 'max' })
-  await ui.press({ key: 'lineage-size-min' })
-  await clock.settle()
-  expect(opens.at(-1)).toMatchObject({ columns: 50, rows: 14 })
-  await ui.press({ key: 'lineage-size-default' })
-  await clock.settle()
-  expect(opens.at(-1)).toMatchObject({ columns: 90, rows: 34 })
-  await ui.unmount()
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: /^Size$/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Button', text: /Min|Default|Max/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /Min, Default and Max/ })).toBeUndefined()
+    await ui.unmount()
+  }
 })
 
 test('a package repo with no target/ of its own: the pane and the per-edit note read the manifest integration_tests writes', async ($, on) => {
-  const { clock, logs, notes, calls } = await start($, on, { packageRepo: true })
+  const { clock, logs, notes, calls, debug } = await start($, on, { packageRepo: true })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
-  expect(logs.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · ') && line.endsWith('offline'))).toBe(true)
+  expect(debug.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · ') && line.endsWith('offline'))).toBe(true)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /No target\/manifest.json/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /lineage · fct_orders/ })).toBeDefined()
@@ -326,7 +331,7 @@ test('a package repo: a model the answer names is followed in the package, so it
   expect(await ui.find({ type: 'Text', text: /lineage · fct_orders/ })).toBeDefined()
   await ui.press({ key: 'answer-model.shop.fct_orders' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed after the manifest was written/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed since the last (compile|parse)/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -422,7 +427,7 @@ test('a package repo over 4 MiB: /lineage <name> whose package model is versione
   await clock.settle()
   expect(asked).toEqual(['fct_orders', 'model.shop.fct_orders', 'snapshot.shop.fct_orders', 'models/fct_orders_v1.sql'])
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /fct_orders_v1\.sql changed after the manifest was written/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /fct_orders_v1\.sql changed since the last (compile|parse)/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -609,17 +614,17 @@ test('a package repo with the pane on integration_tests: /lineage <path> is the 
     await $.command.run({ command: 'lineage', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed after the manifest was written/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed since the last (compile|parse)/ })).toBeDefined()
     await ui.unmount()
   }
 })
 
 test('a package repo: a shell read through ../ from integration_tests still reads the manifest integration_tests writes', async ($, on) => {
   const through = `${ROOT}/integration_tests/../models/fct_orders.sql`
-  const { clock, logs } = await start($, on, { packageRepo: true, present: [through, FILE], toolResult: () => ({ stdout: 'select 1' }) })
+  const { clock, logs, debug } = await start($, on, { packageRepo: true, present: [through, FILE], toolResult: () => ({ stdout: 'select 1' }) })
   await $.tool.call({ tool: 'Bash', command: 'cd integration_tests && cat ../models/fct_orders.sql' } as any)
   await clock.settle()
-  expect(logs.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · '))).toBe(true)
+  expect(debug.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · '))).toBe(true)
 })
 
 test('a package repo: integration_tests\' model reached from the package\'s pane is checked against integration_tests\' files', async ($, on) => {
@@ -638,7 +643,7 @@ test('a package repo: integration_tests\' model reached from the package\'s pane
   await $.command.run({ command: 'lineage', args: 'model.shop_tests.fct_orders_check', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /fct_orders_check\.sql changed after the manifest was written/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /fct_orders_check\.sql changed since the last (compile|parse)/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -667,13 +672,13 @@ test('a package repo over 4 MiB: a unique_id written in an answer is kept as wri
 })
 
 test('reading a model points the pane at it: the manifest graph, then its columns from dbt_lineage', async ($, on) => {
-  const { clock, calls, logs } = await start($, on)
+  const { clock, calls, logs, debug } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
 
   expect(calls).toEqual(['tool:Read', 'mcp:dbt_lineage'])
-  expect(logs).toContain('lineage-pane · following fct_orders →')
-  expect(logs.some(line => line.startsWith('lineage-pane · target/manifest.json · ') && line.endsWith('offline'))).toBe(true)
+  expect(debug).toContain('lineage-pane · following fct_orders →')
+  expect(debug.some(line => line.startsWith('lineage-pane · target/manifest.json · ') && line.endsWith('offline'))).toBe(true)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   // Wider than the pane, it opens as its ends: v picks the whole graph.
@@ -811,9 +816,9 @@ test('an edit whose readers have no compiled SQL never notes that it reaches 0, 
   const result: any = await $.tool.call({ tool: 'Edit', file_path: FILE, old_string: 'x as revenue', new_string: 'y as revenue' })
   await clock.settle()
   const note = result.context?.[0] as string
-  expect(note).toContain('- revenue: not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
+  expect(note).toContain('- revenue: not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
   expect(note).not.toMatch(/reaches 0/)
-  expect(notes[0]).toBe('◆ impact-first · fct_orders.revenue not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
+  expect(notes[0]).toBe('◆ impact-first · fct_orders.revenue not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
 })
 
 // A manifest from `dbt parse`: every model has its raw_code and none its compiled_code.
@@ -851,9 +856,9 @@ test('on a parse manifest the pane says what is missing, why, the command and ho
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: '⚠ no compiled SQL for fct_orders in this manifest (`dbt parse` writes none), so its column lineage is unknown: run `dbt compile`, then press r (a compile Claude runs reloads the pane by itself)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '⚠ No compiled SQL for fct_orders: run `dbt compile` to see its columns.' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /No compiled SQL found/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: "1 not traced (no compiled SQL, which `dbt parse` doesn't write: run `dbt compile`): mart_cohort_ltv" })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'mart_cohort_ltv could not be traced (no compiled SQL: run `dbt compile` to check)' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -887,7 +892,23 @@ test('a may_carry that is not a list gives a note without reasons, and nothing t
   expect(note).not.toContain('by reason')
 })
 
-test('[c] picks a column and shows its reach; [d] unfolds downstream; a model in the graph is followed on press', async ($, on) => {
+test('the terminal column card counts certain dashboards once and lists the ones on models that may read it on their own line', async ($, on) => {
+  const uncertain_exposures = [{ name: 'ops_board', label: 'Ops Board', type: 'dashboard' }]
+  const { clock } = await start($, on, { reach: { ...REACH, column_reach: { ...REACH.column_reach, uncertain_exposures } } })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'lineage-column' })
+  await clock.settle()
+  await ui.press({ key: 'lineage-column' })
+  await clock.settle()
+  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts).toContain('read by 2 models · 1 dashboard')
+  expect(await ui.find({ type: 'Text', text: /\+ 1 dashboard on models that may read it: Ops Board/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('[c] picks a column and shows its reach; ] unfolds downstream; a model in the graph is followed on press', async ($, on) => {
   const { clock, calls } = await start($, on)
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
@@ -897,7 +918,7 @@ test('[c] picks a column and shows its reach; [d] unfolds downstream; a model in
   for (let i = 0; i < 4; i++) await ui.press({ key: 'lineage-view' })
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /2 more models/ })).toBeDefined()
-  await ui.press({ key: 'lineage-down' })
+  await ui.press({ key: 'lineage-fold-down' })
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /2 more models/ })).toBeUndefined()
 
@@ -928,7 +949,7 @@ test('the graph view draws boxes a press follows; [v] cycles the views and [l] t
   await ui.press({ key: 'lineage-view' })
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /GRAPH · manifest/ })).toBeDefined()
-  for (const title of [/ENDS ONLY · manifest/, /FOLDERS · manifest/, 'UPSTREAM · manifest', /GRAPH · manifest/]) {
+  for (const title of [/SOURCES AND SELECTED · manifest/, /FOLDERS · manifest/, 'UPSTREAM · manifest', /GRAPH · manifest/]) {
     await ui.press({ key: 'lineage-view' })
     await clock.settle()
     expect(await ui.find({ type: 'Text', text: title })).toBeDefined()
@@ -942,6 +963,8 @@ test('the graph view draws boxes a press follows; [v] cycles the views and [l] t
   const narrow = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 40 }, surface: 'terminal' })
   expect(await narrow.find({ type: 'Text', text: 'UPSTREAM · manifest' })).toBeDefined()
   expect(await narrow.find({ type: 'Text', text: /GRAPH/ })).toBeUndefined()
+  // Below the width the graph needs the view cannot change, so there is no [v] to press.
+  expect(await narrow.find({ type: 'Button', key: 'lineage-view' })).toBeUndefined()
   await narrow.unmount()
 })
 
@@ -1067,7 +1090,7 @@ test('a model whose SQL changed after the manifest was written says so; r keeps 
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const warning = /⚠ fct_orders\.sql changed after the manifest was written: run `dbt compile`, then press r$/
+  const warning = /⚠ fct_orders\.sql changed since the last compile$/
   expect(await ui.find({ type: 'Text', text: warning })).toBeDefined()
   // r reads the same manifest again: still out of date.
   await ui.press({ key: 'lineage-refresh' })
@@ -1089,13 +1112,13 @@ const RECOMPILED = {
     'model.shop.fct_orders': { ...MANIFEST.nodes['model.shop.fct_orders'], depends_on: { nodes: ['model.shop.stg_customers'] } },
   },
 }
-const STALE_WARNING = /⚠ fct_orders\.sql changed after the manifest was written: run `dbt compile`, then press r$/
+const STALE_WARNING = /⚠ fct_orders\.sql changed since the last compile$/
 const MANIFEST_LOADS = (logs: string[]) => logs.filter(line => line.startsWith('lineage-pane · target/manifest.json · '))
 
 test('a dbt compile that rewrites the manifest reloads the pane by itself and clears the out-of-date warning', async ($, on) => {
   let manifestMtime = 1
   let compiled = false
-  const { clock, logs } = await start($, on, {
+  const { clock, logs, debug } = await start($, on, {
     mtime: () => manifestMtime,
     fileMtime: path => (path === FILE ? 5 : undefined),
     fileText: path => (path === MANIFEST_PATH && compiled ? JSON.stringify(RECOMPILED) : undefined),
@@ -1107,7 +1130,7 @@ test('a dbt compile that rewrites the manifest reloads the pane by itself and cl
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: STALE_WARNING })).toBeDefined()
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeDefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   // Claude's `dbt compile` rewrites the manifest.
   compiled = true
   manifestMtime = 10
@@ -1115,52 +1138,52 @@ test('a dbt compile that rewrites the manifest reloads the pane by itself and cl
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: STALE_WARNING })).toBeUndefined()
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeUndefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   await ui.unmount()
 })
 
 test('a tool call that leaves the manifest as it was keeps the out-of-date warning and reloads nothing', async ($, on) => {
-  const { clock, logs } = await start($, on, { fileMtime: path => (path === FILE ? 5 : undefined) })
+  const { clock, logs, debug } = await start($, on, { fileMtime: path => (path === FILE ? 5 : undefined) })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: STALE_WARNING })).toBeDefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   await ui.unmount()
 })
 
 test('a rewritten manifest opens no pane when none was ever shown', async ($, on) => {
   let manifestMtime = 1
-  const { clock, opens, logs } = await start($, on, { mtime: () => manifestMtime })
+  const { clock, opens, logs, debug } = await start($, on, { mtime: () => manifestMtime })
   manifestMtime = 10
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
   expect(opens).toEqual([])
-  expect(MANIFEST_LOADS(logs)).toEqual([])
+  expect(MANIFEST_LOADS(debug)).toEqual([])
 })
 
 test('a manifest is reloaded once: the next tool call with the same modified time does not read it again', async ($, on) => {
   let manifestMtime = 1
-  const { clock, logs } = await start($, on, { mtime: () => manifestMtime })
+  const { clock, logs, debug } = await start($, on, { mtime: () => manifestMtime })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   manifestMtime = 10
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await clock.settle()
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await clock.settle()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
 })
 
 test('a reload that cannot read the new manifest keeps the graph shown and says so; the file written again is read again', async ($, on) => {
   let manifestMtime = 1
   let written = false
-  const { clock, logs } = await start($, on, {
+  const { clock, logs, debug } = await start($, on, {
     mtime: () => manifestMtime,
     fileMtime: path => (path === FILE ? 5 : undefined),
     // dbt is still writing it: half a file.
@@ -1178,12 +1201,12 @@ test('a reload that cannot read the new manifest keeps the graph shown and says 
   expect(await ui.find({ type: 'Text', text: /lineage · fct_orders/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: STALE_WARNING })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Could not read target\/manifest\.json: is dbt still writing it\? Press r to retry\./ })).toBeDefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   // The same file is not read again by every tool call that follows.
   written = true
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await clock.settle()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeDefined()
   // dbt finishes writing: the file's time moves on.
   manifestMtime = 11
@@ -1192,7 +1215,7 @@ test('a reload that cannot read the new manifest keeps the graph shown and says 
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: STALE_WARNING })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /Could not read/ })).toBeUndefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   await ui.unmount()
 })
 
@@ -1260,7 +1283,7 @@ test('a reload that finds a follow in flight yields: the follow lands, the manif
   const gate = { at: Infinity, until: new Promise<void>(() => {}) }
   let release!: () => void
   gate.until = new Promise<void>(resolve => (release = resolve))
-  const { clock, ui, rewrite, logs, stats } = await rewrittenPane($, on, { present: [OTHER], holdManifestStat: gate })
+  const { clock, ui, rewrite, logs, stats, debug } = await rewrittenPane($, on, { present: [OTHER], holdManifestStat: gate })
   // Claude's read of stg_customers is still looking at the manifest when dbt rewrites it and the next tool call checks.
   gate.at = stats() + 2
   await $.tool.call({ tool: 'Read', file_path: OTHER })
@@ -1274,7 +1297,7 @@ test('a reload that finds a follow in flight yields: the follow lands, the manif
   expect(await ui.find({ type: 'Text', text: /lineage · stg_customers/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /lineage · fct_orders/ })).toBeUndefined()
   // The first read, and the follow's: no reload beside them.
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   await ui.unmount()
 })
 
@@ -1299,7 +1322,7 @@ test("a reload that finds the answer's own follow in flight yields: the answer's
 
 test('a reload overtaken by a follow that lands nothing is dropped, and the next call reloads again', async ($, on) => {
   const GHOST = `${ROOT}/models/ghost.sql`
-  const { clock, ui, rewrite, holdNextRead, release, logs } = await rewrittenPane($, on, { present: [GHOST] })
+  const { clock, ui, rewrite, holdNextRead, release, logs, debug } = await rewrittenPane($, on, { present: [GHOST] })
   rewrite(10)
   holdNextRead()
   // The reload is reading the rewritten manifest.
@@ -1312,16 +1335,16 @@ test('a reload overtaken by a follow that lands nothing is dropped, and the next
   await clock.advance(200)
   await clock.settle()
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeDefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await clock.settle()
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeUndefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   await ui.unmount()
 })
 
 test('a /clear while a reload is still reading does not stop the next conversation\'s reloads', async ($, on) => {
-  const { clock, ui, rewrite, holdNextRead, logs } = await rewrittenPane($, on)
+  const { clock, ui, rewrite, holdNextRead, logs, debug } = await rewrittenPane($, on)
   rewrite(10)
   // The reload never gets its read back.
   holdNextRead()
@@ -1330,7 +1353,7 @@ test('a /clear while a reload is still reading does not stop the next conversati
   await $.session.end({ reason: 'clear' } as any)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await clock.settle()
-  const before = MANIFEST_LOADS(logs).length
+  const before = MANIFEST_LOADS(debug).length
   // The new conversation follows the model again, then dbt rewrites the manifest once more.
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
@@ -1338,13 +1361,13 @@ test('a /clear while a reload is still reading does not stop the next conversati
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
   // The new conversation's own read, and the reload after the second rewrite.
-  expect(MANIFEST_LOADS(logs)).toHaveLength(before + 2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(before + 2)
   await ui.unmount()
 })
 
 test('a pane that was shown and closed is not opened again by a rewritten manifest', async ($, on) => {
   let manifestMtime = 1
-  const { clock, opens, logs } = await start($, on, { mtime: () => manifestMtime })
+  const { clock, opens, logs, debug } = await start($, on, { mtime: () => manifestMtime })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -1355,7 +1378,7 @@ test('a pane that was shown and closed is not opened again by a rewritten manife
   manifestMtime = 10
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   expect(opens).toHaveLength(opened)
 })
 
@@ -1363,7 +1386,7 @@ test('a manifest that is gone when the reload reads it leaves the graph shown, s
   let manifestMtime = 1
   let gone = false
   let stats = 0
-  const { clock, logs } = await start($, on, {
+  const { clock, logs, debug } = await start($, on, {
     mtime: () => manifestMtime,
     // The check that the manifest changed sees it; the reload's own read of it finds it removed.
     missing: path => path === MANIFEST_PATH && gone && ++stats > 1,
@@ -1378,10 +1401,10 @@ test('a manifest that is gone when the reload reads it leaves the graph shown, s
   await $.tool.call({ tool: 'Bash', command: 'dbt clean' } as any)
   await clock.settle()
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeDefined()
-  expect(logs.filter(line => line.includes('from the SQL files'))).toEqual([])
+  expect(debug.filter(line => line.includes('from the SQL files'))).toEqual([])
   expect(await ui.find({ type: 'Text', text: /No dbt model matches/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /No dbt manifest at that path/ })).toBeDefined()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(1)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(1)
   await ui.unmount()
 })
 
@@ -1418,7 +1441,7 @@ test("a shell command that rewrites the manifest and reads another model's file 
 
 test("a rewritten manifest does not send the model's table to the warehouse server: the reload is no ask", async ($, on) => {
   let manifestMtime = 1
-  const { clock, calls, logs } = await start($, on, { warehouse: true, mtime: () => manifestMtime })
+  const { clock, calls, logs, debug } = await start($, on, { warehouse: true, mtime: () => manifestMtime })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   manifestMtime = 10
@@ -1426,19 +1449,19 @@ test("a rewritten manifest does not send the model's table to the warehouse serv
   await clock.settle()
   expect(calls).not.toContain('mcp:table_lineage')
   // The manifest was reloaded, and still nothing was sent.
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
 })
 
 test("a rewritten manifest does not re-send the table of a model the person asked for", async ($, on) => {
   let manifestMtime = 1
-  const { clock, calls, logs } = await start($, on, { warehouse: true, mtime: () => manifestMtime })
+  const { clock, calls, logs, debug } = await start($, on, { warehouse: true, mtime: () => manifestMtime })
   await $.command.run({ command: 'lineage', args: 'fct_orders' } as any)
   await clock.settle()
   expect(calls.filter(one => one === 'mcp:table_lineage')).toEqual(['mcp:table_lineage'])
   manifestMtime = 10
   await $.tool.call({ tool: 'Bash', command: 'dbt compile' } as any)
   await clock.settle()
-  expect(MANIFEST_LOADS(logs)).toHaveLength(2)
+  expect(MANIFEST_LOADS(debug)).toHaveLength(2)
   expect(calls.filter(one => one === 'mcp:table_lineage')).toEqual(['mcp:table_lineage'])
 })
 
@@ -1448,12 +1471,12 @@ test('a shell command that changes the shown model\'s file brings the warning up
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /changed after the manifest was written/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /changed since the last (compile|parse)/ })).toBeUndefined()
   // sed -i through Bash: no Edit, but the file is newer now.
   fileMtime = 5
   await $.tool.call({ tool: 'Bash', command: "sed -i 's/x/y/' models/fct_orders.sql" } as any)
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: /⚠ fct_orders\.sql changed after the manifest was written/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /⚠ fct_orders\.sql changed since the last (compile|parse)/ })).toBeDefined()
   await ui.unmount()
   // An edit on top of it: Claude is told the lineage may be out of date.
   const result: any = await $.tool.call({ tool: 'Edit', file_path: FILE, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) / 100 as revenue' })
@@ -1482,7 +1505,7 @@ test('a graph too big for Claude Code to draw is shown as folders, saying why, n
   // A pane wide enough for the small graph below, so it is drawn whole rather than as its ends.
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 200 }, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^FOLDERS · manifest/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /the whole graph is more than Claude Code can draw in a pane, so it is shown as folders/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /The whole graph is too big for this pane, so it is shown as folders/ })).toBeDefined()
   // A small graph (upstream of a report, away from the 600) is still drawn whole.
   await $.command.run({ command: 'lineage', args: 'rpt_finance_weekly', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
   await clock.settle()
@@ -1494,7 +1517,7 @@ test('a graph too big for Claude Code to draw is shown as folders, saying why, n
   expect(await ui.find({ type: 'Text', text: /^FOLDERS · manifest/ })).toBeDefined()
   await ui.press({ key: 'lineage-view' })
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: /^ENDS ONLY · manifest/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^SOURCES AND SELECTED · manifest/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /shown as folders/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -1529,21 +1552,21 @@ test('an edit whose declared columns already show what it touches does not wait 
 })
 
 test("the pane's column reach Claude Code saved to a file is read from it, with no CLI call", async ($, on) => {
-  const { clock, calls, logs } = await start($, on, { persisted: { readable: true } })
+  const { clock, calls, logs, debug } = await start($, on, { persisted: { readable: true } })
   await $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
   await clock.settle()
   expect(calls).toContain('mcp:impact_analysis:revenue')
   expect(calls).not.toContain('cli:impact_analysis:revenue')
-  expect(logs.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
+  expect(debug.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
 })
 
 test("the pane's saved long answer the plugin cannot read is asked of the CLI, not taken as no answer", async ($, on) => {
-  const { clock, calls, logs } = await start($, on, { persisted: { readable: false } })
+  const { clock, calls, logs, debug } = await start($, on, { persisted: { readable: false } })
   await $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
   await clock.settle()
   expect(calls.indexOf('mcp:impact_analysis:revenue')).toBeLessThan(calls.indexOf('cli:impact_analysis:revenue'))
   expect(calls.indexOf('mcp:impact_analysis:revenue')).toBeGreaterThan(-1)
-  expect(logs.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
+  expect(debug.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
 })
 
 test('an edit asks the CLI for its column trace, never MCP, even with the MCP server up', async ($, on) => {
@@ -1710,7 +1733,7 @@ for (const [shape, result] of [
 ] as const) {
   test(`following Claude's own dbt_lineage call in a package repo follows the node it answered for (${shape}), in the package`, async ($, on) => {
     const manifest = { ...MANIFEST, nodes: { 'model.shop_tests.fct_orders': { resource_type: 'model', name: 'fct_orders', original_file_path: 'models/fct_orders.sql', depends_on: { nodes: [] }, config: { materialized: 'view' }, columns: {} }, ...MANIFEST.nodes } }
-    const { clock, logs } = await start($, on, {
+    const { clock, logs, debug } = await start($, on, {
       packageRepo: true,
       manifest,
       // The package's file is newer than the manifest: said only when the package's own node, in the package, is followed.
@@ -1721,10 +1744,10 @@ for (const [shape, result] of [
     await $.tool.call({ tool: 'mcp__plugin_altimate-code_altimate-code__dbt_lineage', manifest_path: `${ROOT}/integration_tests/target/manifest.json`, model: 'fct_orders' } as any)
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed after the manifest was written/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /fct_orders\.sql changed since the last (compile|parse)/ })).toBeDefined()
     await ui.unmount()
     // The pane's project is the package, which borrows integration_tests' manifest: not integration_tests.
-    expect(logs.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · '))).toBe(true)
+    expect(debug.some(line => line.startsWith('lineage-pane · integration_tests/target/manifest.json · '))).toBe(true)
   })
 }
 
@@ -2669,14 +2692,14 @@ test('bare /lineage asks for warehouse lineage on the model shown', async ($, on
 })
 
 test("the pane's MCP column trace that never answers is given up on, and the CLI answers instead", async ($, on) => {
-  const { clock, calls, logs } = await start($, on, { mcpHang: 'impact_analysis' })
+  const { clock, calls, logs, debug } = await start($, on, { mcpHang: 'impact_analysis' })
   const asked = $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
   await clock.advance(61_000)
   await asked
   await clock.settle()
   expect(calls.indexOf('mcp:impact_analysis:revenue')).toBeGreaterThan(-1)
   expect(calls.indexOf('mcp:impact_analysis:revenue')).toBeLessThan(calls.indexOf('cli:impact_analysis:revenue'))
-  expect(logs.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
+  expect(debug.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
 })
 
 test('each cd in a command moves the folder it reads from, after any separator or blank line', () => {
@@ -2685,12 +2708,14 @@ test('each cd in a command moves the folder it reads from, after any separator o
   expect(commandDir('echo cd nowhere', '/repo')).toBe('/repo')
 })
 
-test('a very long run of blank lines before a command is read at once', () => {
-  const began = Date.now()
+test('a very long run of blank lines before a command is read at once, in time that grows linearly with its length', async () => {
   expect(commandDir(`${'\n'.repeat(64000)}cd models`, '/repo')).toBe('/repo/models')
   expect(commandDir(`${'\n'.repeat(64000)}dbt run -s orders`, '/repo')).toBe('/repo')
   for (const blank of ['\r', '\r\n', '\u2028', '\u2029']) expect(commandDir(`${blank.repeat(32000)}cd models`, '/repo')).toBe('/repo/models')
-  expect(Date.now() - began).toBeLessThan(500)
+  await scalesLinearly(blanks => {
+    commandDir(`${'\n'.repeat(blanks)}cd models`, '/repo')
+    commandDir(`${'\r\n'.repeat(blanks)}dbt run -s orders`, '/repo')
+  }, 16000)
 })
 
 const optionTest = (name: string, options: Record<string, unknown>, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false, ...options } }, body as any)
@@ -2701,7 +2726,7 @@ test('a pane left undrawn keeps its reason on the band until /lineage opens it',
   const { clock } = await start($, on, { narrow: NARROW_135 })
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
-  const text = /the pane needs 144 columns \(135 now\): make the text smaller \(Cmd -\) or type \/lineage/
+  const text = /the pane opens by itself from 144 columns \(135 now\); open it now at this width:/
   // Still there well after the toast is gone.
   await clock.advance(60_000)
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
@@ -2719,10 +2744,10 @@ test('the narrow-terminal band clears once the terminal is wide enough', async (
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const wide = await $.ui.mount({ ...BAND, surface: 'terminal', viewport: { columns: 150, rows: 40 } } as any)
-  expect(await wide.find({ type: 'Text', text: /the pane needs/ })).toBeUndefined()
+  expect(await wide.find({ type: 'Text', text: /the pane opens by itself from/ })).toBeUndefined()
   await wide.unmount()
   const narrow = await $.ui.mount({ ...BAND, surface: 'terminal', viewport: { columns: 135, rows: 40 } } as any)
-  expect(await narrow.find({ type: 'Text', text: /the pane needs 144 columns/ })).toBeDefined()
+  expect(await narrow.find({ type: 'Text', text: /the pane opens by itself from 144 columns/ })).toBeDefined()
   await narrow.unmount()
 })
 
@@ -2826,8 +2851,8 @@ test('a graph wider than the pane opens as its ends, which fit, with its dashboa
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 50 }, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^ENDS ONLY/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /wider than the pane: ends only · v for the whole graph/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^SOURCES AND SELECTED/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Showing sources and the selected model only\. Press v for the whole graph\./ })).toBeDefined()
   // No window onto a wider canvas: nothing runs off the right.
   expect(await ui.find({ type: 'Text', text: /columns \d+–\d+ of \d+/ })).toBeUndefined()
   // The dashboard is in view: drawn as a box, or named under the drawing.
@@ -2911,10 +2936,10 @@ test('a shell command that fails after rewriting a model (python3 … && dbt tes
 
 test('the log line for a column one model reads says "1 model", not "1 models"', async ($, on) => {
   const one = { ...REACH, column_reach: { ...REACH.column_reach, models: [REACH.column_reach.models[0]] } }
-  const { clock, logs } = await start($, on, { reach: one })
+  const { clock, logs, debug } = await start($, on, { reach: one })
   await $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
   await clock.settle()
-  expect(logs.some(line => line.endsWith('impact_analysis(fct_orders, column: revenue) · read by 1 model'))).toBe(true)
+  expect(debug.some(line => line.endsWith('impact_analysis(fct_orders, column: revenue) · read by 1 model'))).toBe(true)
 })
 
 test("a schema.yml edited after the manifest was written says so: the pane's test count comes from it", async ($, on) => {
@@ -2925,7 +2950,7 @@ test("a schema.yml edited after the manifest was written says so: the pane's tes
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const warning = /⚠ schema\.yml changed after the manifest was written: run `dbt parse`, then press r$/
+  const warning = /⚠ schema\.yml changed since the last parse$/
   expect(await ui.find({ type: 'Text', text: warning })).toBeUndefined()
   // Claude removes the model's tests from its schema.yml.
   ymlMtime = 5
@@ -2943,7 +2968,7 @@ test("a schema.yml deleted after the manifest was written says so: the pane's te
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const warning = /⚠ schema\.yml was removed after the manifest was written: run `dbt parse`, then press r$/
+  const warning = /⚠ schema\.yml was removed since the last parse$/
   expect(await ui.find({ type: 'Text', text: warning })).toBeUndefined()
   deleted = true
   await $.tool.call({ tool: 'Bash', command: `rm ${YML}` } as any)
@@ -2990,7 +3015,7 @@ test("a manifest over 4 MiB: the schema.yml altimate-code's graph names is check
   await $.tool.call({ tool: 'Read', file_path: FILE })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const warning = /⚠ schema\.yml changed after the manifest was written: run `dbt parse`, then press r$/
+  const warning = /⚠ schema\.yml changed since the last parse$/
   expect(await ui.find({ type: 'Text', text: warning })).toBeUndefined()
   ymlMtime = 5
   await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/${YML}`, old_string: 'tests:', new_string: '' })
@@ -3008,4 +3033,794 @@ test('the pane\'s key hints wrap in a narrow pane instead of squeezing the last 
   expect(keys?.props).toMatchObject({ flexDirection: 'row', flexWrap: 'wrap' })
   expect(await ui.find({ key: 'lineage-ask' })).toBeDefined()
   await ui.unmount()
+})
+
+test('the band left by a narrow terminal has an Open lineage button that opens the pane at that width', async ($, on) => {
+  const { clock, opens } = await start($, on, { narrow: NARROW_135 })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop', viewport: { columns: 100, rows: 40 } } as any)
+  expect(await band.find({ key: 'lineage-narrow-open' })).toBeDefined()
+  const before = opens.length
+  await band.press({ key: 'lineage-narrow-open' })
+  await clock.settle()
+  expect(opens.length).toBe(before + 1)
+  await band.unmount()
+  const after = await $.ui.mount({ ...BAND, surface: 'desktop', viewport: { columns: 100, rows: 40 } } as any)
+  expect(await after.find({ key: 'lineage-narrow-open' })).toBeUndefined()
+  await after.unmount()
+})
+
+test('desktop: the pane draws the graph once, as the Svg, and no text rows', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await desktop.findAll({ type: 'Svg' })).toHaveLength(1)
+  expect((await desktop.findAll({})).filter((node: any) => /^graph-\d+/.test(String(node.props?.key ?? '')))).toEqual([])
+  expect(await desktop.find({ key: 'lineage-follow' })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: /^[┌│└┏┃]/ })).toBeUndefined()
+  await desktop.unmount()
+  // The terminal keeps its text graph and has no Svg.
+  const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await terminal.findAll({ type: 'Svg' })).toHaveLength(0)
+  expect((await terminal.findAll({})).some((node: any) => /^graph-\d+/.test(String(node.props?.key ?? '')))).toBe(true)
+  await terminal.unmount()
+})
+
+test('desktop: the View select switches the Svg for the list that reaches every node, and back; no key hints beside it', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const desktop: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const select = await desktop.find({ key: 'lineage-view' })
+  expect(select?.type).toBe('Select')
+  expect(select.props).toMatchObject({ label: 'View', value: 'graph', options: [{ value: 'graph', label: 'Graph' }, { value: 'list', label: 'List' }] })
+  expect(await desktop.find({ key: 'lineage-column' })).toBeUndefined()
+  await desktop.select({ key: 'lineage-view', value: 'list' })
+  await clock.settle()
+  expect(await desktop.findAll({ type: 'Svg' })).toHaveLength(0)
+  expect((await desktop.find({ key: 'lineage-view' })).props.value).toBe('list')
+  expect(await desktop.find({ type: 'Text', text: /^Upstream/ })).toBeDefined()
+  await desktop.select({ key: 'lineage-view', value: 'graph' })
+  await clock.settle()
+  expect(await desktop.findAll({ type: 'Svg' })).toHaveLength(1)
+  await desktop.unmount()
+})
+
+test('desktop: a pane seated as a widget is a glance, with nothing to press', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const widget = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface: 'desktop' } as any)
+  expect(await widget.find({ type: 'Text', text: /lineage · fct_orders/ })).toBeDefined()
+  expect(await widget.findAll({ type: 'Button' })).toHaveLength(0)
+  expect(await widget.findAll({ type: 'Svg' })).toHaveLength(0)
+  await widget.unmount()
+})
+
+const BOX_ART = /[┌┐└┘│─├┤┬┴┼┏┓┗┛┃━]/
+
+test('desktop: the list view is plain node rows by direction, with no drawn boxes, no size control and no key hints', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const desktop: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await desktop.find({ key: 'lineage-size-max' })).toBeUndefined()
+  await desktop.select({ key: 'lineage-view', value: 'list' })
+  await clock.settle()
+  expect(await desktop.find({ type: 'Text', text: /^Upstream/ })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: /^Downstream/ })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: 'Depth' })).toBeDefined()
+  const texts: string[] = (await desktop.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts.filter(text => BOX_ART.test(text))).toEqual([])
+  expect(texts.filter(text => /press r|\bv: |\[c\]|dbt_lineage|impact_analysis|mod · lineage-pane|\/lineage/.test(text))).toEqual([])
+  // The columns are a table with a header.
+  expect(await desktop.find({ type: 'Text', text: 'Column' })).toBeDefined()
+  await desktop.unmount()
+})
+
+test('desktop: a note that asks for a dbt command is a short line and a Run dbt compile button', async ($, on) => {
+  const lineageText = JSON.stringify({ ...LINEAGE, confidence: 'low', confidence_factors: ['No compiled SQL found — run `dbt compile` first'], columns: {}, edges: [], report: 'Model: fct_orders' })
+  const { clock } = await start($, on, { manifest: PARSE_MANIFEST, lineageText })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^⚠ No compiled SQL for fct_orders, so column lineage is unknown/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: 'Run dbt compile' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /press r/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('desktop: the out-of-date warning is a short line and a Run dbt compile button; the terminal keeps its text', async ($, on) => {
+  const { clock } = await start($, on, { mtime: () => 1, fileMtime: path => (path === FILE ? 5 : undefined) })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '⚠ fct_orders.sql changed after the manifest was written.' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: 'Run dbt compile' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a surface that is not the terminal never draws box art, with or without the Svg', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.findAll({})).some((node: any) => /^graph-\d+/.test(String(node.props?.key ?? '')))).toBe(false)
+    expect((await ui.findAll({ type: 'Text' })).filter((one: any) => BOX_ART.test(String(one.text)))).toEqual([])
+    await ui.unmount()
+  }
+})
+
+test('desktop: Run dbt compile runs the compile in the project, then reloads the pane as r does', async ($, on) => {
+  const ran: string[][] = []
+  const lineageText = JSON.stringify({ ...LINEAGE, confidence: 'low', confidence_factors: ['No compiled SQL found — run `dbt compile` first'], columns: {}, edges: [], report: 'Model: fct_orders' })
+  const { clock, calls } = await start($, on, {
+    manifest: PARSE_MANIFEST,
+    lineageText,
+    shell: argv => {
+      if (!argv.includes('compile')) return undefined
+      ran.push([...argv])
+      return { exitCode: 0, stdout: '' }
+    },
+  })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.settle()
+  const before = calls.length
+  await ui.press({ key: 'lineage-columns-note-run' })
+  await clock.settle()
+  expect(ran).toHaveLength(1)
+  expect(ran[0]!.slice(-3)).toEqual(['compile', '--log-format', 'text'])
+  expect(calls.length).toBeGreaterThan(before)
+  await ui.unmount()
+})
+
+test('desktop: a dbt command that finishes after the pane moved to another model leaves that model shown', async ($, on) => {
+  let release!: () => void
+  const holdShell = new Promise<void>(resolve => (release = resolve))
+  const lineageText = JSON.stringify({ ...LINEAGE, confidence: 'low', confidence_factors: ['No compiled SQL found — run `dbt compile` first'], columns: {}, edges: [], report: 'Model: fct_orders' })
+  const { clock } = await start($, on, {
+    manifest: PARSE_MANIFEST,
+    lineageText,
+    holdShell,
+    shell: argv => (argv.includes('compile') ? { exitCode: 0, stdout: '' } : undefined),
+  })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.settle()
+  await ui.press({ key: 'lineage-columns-note-run' })
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/models/int_orders.sql` })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /int_orders/ })).toBeDefined()
+  release()
+  await clock.settle()
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^int_orders/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^fct_orders/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('routine trace lines never reach the transcript, with a terminal attached or not', async ($, on) => {
+  const { clock, logs, debug } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  expect(logs.some(line => line.startsWith('lineage-pane · '))).toBe(false)
+  expect(debug.some(line => line.startsWith('lineage-pane · '))).toBe(true)
+})
+
+test('routine trace lines go to the debug log when no terminal is attached', async ($, on) => {
+  const { clock, logs, debug } = await start($, on, { surfaces: ['desktop'] })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  expect(logs.some(line => line.startsWith('lineage-pane · '))).toBe(false)
+  expect(debug.some(line => line.startsWith('lineage-pane · '))).toBe(true)
+})
+
+test('desktop: the header is the model name, a Table subtitle, secondary Refresh and Ask Claude, and no plugin link', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'fct_orders' })).toBeDefined()
+  const texts: string[] = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts.some(text => /^(Table|View|Incremental|Model) · .*fct_orders\.sql$/.test(text))).toBe(true)
+  expect(texts.some(text => /mod · lineage-pane/.test(text))).toBe(false)
+  expect((await ui.find({ key: 'lineage-refresh' })).props).toMatchObject({ variant: 'secondary', label: 'Refresh' })
+  expect((await ui.find({ key: 'lineage-ask' })).props).toMatchObject({ variant: 'secondary', label: 'Ask Claude' })
+  expect((await ui.findAll({ type: 'Button' })).filter((one: any) => one.props?.variant === 'primary')).toEqual([])
+  // Key-hint badges are the terminal's; no desktop button carries one.
+  expect((await ui.findAll({ type: 'Button' })).filter((one: any) => one.props?.hotkey)).toEqual([])
+  await ui.unmount()
+  // The terminal keeps its own title and link.
+  const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await terminal.find({ type: 'Text', text: 'Lineage' })).toBeDefined()
+  expect((await terminal.find({ key: 'lineage-refresh' }))!.props.variant).toBeUndefined()
+  await terminal.unmount()
+})
+
+test('desktop: Graph, impact facts and Columns are sections; the graph is sourced in plain words, with Related models chips', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const texts: string[] = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts).toContain('GRAPH')
+  expect(texts.some(text => /^COLUMNS · \d+$/.test(text))).toBe(true)
+  expect(texts).toContain('From dbt manifest')
+  expect(texts).toContain('Related models')
+  expect(texts.some(text => /manifest ·|FOLLOW|tools/.test(text))).toBe(false)
+  expect(texts).toContain('Downstream ')
+  expect(texts).toContain('Tests ')
+  expect(texts).toContain('Risk ')
+  expect(texts.filter(text => /^\d+ direct, \d+\+? further$/.test(text))).toHaveLength(1)
+  expect(texts).toContain('High-confidence column lineage')
+  for (const header of ['Column', 'Comes from', 'Used by']) expect(texts).toContain(header)
+  await ui.unmount()
+})
+
+test('desktop: a model with more than 12 columns offers all of them, and folds back', async ($, on) => {
+  const wide = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`col_${i}`, ['"int_orders"."order_id"']]))
+  const lineageText = JSON.stringify({ ...LINEAGE, columns: wide, edges: [], report: LINEAGE_TEXT })
+  const { clock } = await start($, on, { lineageText })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '▸ col_14' })).toBeUndefined()
+  expect(await ui.find({ key: 'col-col_14-pick' })).toBeUndefined()
+  await ui.press({ key: 'lineage-columns-all' })
+  expect(await ui.find({ key: 'col-col_14-pick' })).toBeDefined()
+  await ui.press({ key: 'lineage-columns-all' })
+  expect(await ui.find({ key: 'col-col_14-pick' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('desktop: a picked column opens a card with how many models and dashboards read it, in plain words', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'col-revenue-pick' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^revenue · used by 2 models · 1 dashboard/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: Try again after an unreadable manifest keeps the .column the command was given', async ($, on) => {
+  let broken = true
+  const { clock } = await start($, on, { holdRead: path => (broken && path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
+  await $.command.run({ command: 'lineage', args: 'fct_orders.revenue', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as any)
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  broken = false
+  await ui.press({ key: 'lineage-try-again' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /No dbt model matches/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /fct_orders/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^revenue · used by/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: the note for lineage read from the SQL files keeps the limit of a partial scan', () => {
+  const whole = "No target/manifest.json: lineage from the SQL files' ref() and source(). Run `dbt parse` for columns and dashboards."
+  const partial = "No target/manifest.json: lineage from the SQL files' ref() and source(), the first 5000 files only. Run `dbt parse` for columns and dashboards."
+  expect(desktopNote(whole).text).toBe('No target/manifest.json: lineage from the SQL files only.')
+  expect(desktopNote(partial)).toEqual({ text: 'No target/manifest.json: lineage from the first 5000 SQL files only, so some models may be missing.', run: 'parse', retry: false })
+})
+
+test('desktop: Try again after a failed ask retries that ask, not the model already shown', async ($, on) => {
+  let broken = false
+  let manifestMtime = 1
+  const { clock } = await start($, on, { mtime: () => manifestMtime, holdRead: path => (broken && path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as any)
+  await clock.settle()
+  manifestMtime = 2
+  broken = true
+  await $.command.run({ command: 'lineage', args: 'stg_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as any)
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  broken = false
+  await ui.press({ key: 'lineage-message-retry' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^stg_orders$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+const composerAsk = (model: string) => ({ command: 'lineage', args: model, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } }) as any
+
+test('desktop: a lookup that fails after the command stopped waiting is the one Try again repeats', async ($, on) => {
+  let manifestMtime = 1
+  let fail!: () => void
+  const slow = new Promise<void>((_, reject) => (fail = () => reject(new Error('EBUSY'))))
+  slow.catch(() => undefined)
+  let hold = false
+  const { clock } = await start($, on, { mtime: () => manifestMtime, holdRead: path => (hold && path === MANIFEST_PATH ? slow : undefined) })
+  await $.command.run(composerAsk('fct_orders'))
+  await clock.settle()
+  manifestMtime = 2
+  hold = true
+  const asked = $.command.run(composerAsk('stg_orders'))
+  await clock.advance(2_100)
+  await asked
+  hold = false
+  fail()
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'lineage-message-retry' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^stg_orders$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: a lookup overtaken by a newer one is not repeated by Refresh', async ($, on) => {
+  let manifestMtime = 1
+  let fail!: () => void
+  const slow = new Promise<void>((_, reject) => (fail = () => reject(new Error('EBUSY'))))
+  slow.catch(() => undefined)
+  let hold = false
+  const { clock } = await start($, on, { mtime: () => manifestMtime, holdRead: path => (hold && path === MANIFEST_PATH ? slow : undefined) })
+  await $.command.run(composerAsk('fct_orders'))
+  await clock.settle()
+  manifestMtime = 2
+  hold = true
+  const first = $.command.run(composerAsk('stg_orders'))
+  await clock.advance(2_100)
+  await first
+  hold = false
+  // A newer ask lands while the first still waits; the first then fails.
+  await $.command.run(composerAsk('int_orders'))
+  await clock.settle()
+  fail()
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'lineage-refresh' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^int_orders$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^stg_orders$/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+for (const surface of ['desktop', 'terminal'] as const) {
+  test(`${surface}: repeating a failed ask reads the SQL files again, so a model made since is found`, async ($, on) => {
+    const files: Record<string, string> = { 'models/old.sql': 'select 1', 'models/rpt.sql': "select * from {{ ref('old') }}" }
+    const { clock } = await start($, on, { sqlFiles: files })
+    await $.command.run(composerAsk('old'))
+    await clock.settle()
+    // A model made outside the plugin: the SQL graph read before it does not know it.
+    files['models/fresh.sql'] = 'select 2'
+    await $.command.run(composerAsk('fresh'))
+    await clock.settle()
+    const ui: any = await $.ui.mount({ ...PANE, surface })
+    const shows = async (model: string) => !!(await ui.find({ type: 'Text', text: surface === 'desktop' ? new RegExp(`^${model}$`) : new RegExp(`lineage · ${model}`) }))
+    expect(await shows('old')).toBe(true)
+    await ui.press({ key: 'lineage-refresh' })
+    await clock.settle()
+    expect(await shows('fresh')).toBe(true)
+    await ui.unmount()
+  })
+}
+
+for (const surface of ['desktop', 'terminal'] as const) {
+  test(`${surface}: repeating a failed ask from a monorepo root finds a model made in another project on the first Refresh`, async ($, on) => {
+    const files: Record<string, string> = {
+      'a/dbt_project.yml': "name: 'a'\n",
+      'a/models/old.sql': 'select 1',
+      'b/dbt_project.yml': "name: 'b'\n",
+      'b/models/other.sql': 'select 2',
+    }
+    const { clock } = await start($, on, { noRootProject: true, sqlFiles: files })
+    await $.command.run(composerAsk('old'))
+    await clock.settle()
+    await $.command.run(composerAsk('fresh'))
+    await clock.settle()
+    files['b/models/fresh.sql'] = 'select 3'
+    const ui: any = await $.ui.mount({ ...PANE, surface })
+    const shows = async (model: string) => !!(await ui.find({ type: 'Text', text: surface === 'desktop' ? new RegExp(`^${model}$`) : new RegExp(`lineage · ${model}`) }))
+    await ui.press({ key: 'lineage-refresh' })
+    await clock.settle()
+    expect(await shows('fresh')).toBe(true)
+    await ui.unmount()
+  })
+}
+
+test('terminal: r repeats the ask that failed, not the model shown', async ($, on) => {
+  let broken = false
+  let manifestMtime = 1
+  const { clock } = await start($, on, { mtime: () => manifestMtime, holdRead: path => (broken && path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
+  await $.command.run(composerAsk('fct_orders'))
+  await clock.settle()
+  manifestMtime = 2
+  broken = true
+  await $.command.run(composerAsk('stg_orders'))
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  broken = false
+  await ui.press({ key: 'lineage-refresh' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /lineage · stg_orders/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: Try again in a new conversation does not look up the model the last one asked for', async ($, on) => {
+  let broken = true
+  const { clock } = await start($, on, { holdRead: path => (broken && path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as any)
+  await clock.settle()
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  broken = false
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'lineage-try-again' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /fct_orders/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('desktop: an empty or failed pane seated as a widget has nothing to press', async ($, on) => {
+  const { clock } = await start($, on, { holdRead: path => (path === MANIFEST_PATH ? Promise.reject(new Error('EBUSY')) : undefined) })
+  await $.command.run({ command: 'lineage', args: 'fct_orders', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as any)
+  await clock.settle()
+  const full: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await full.find({ key: 'lineage-try-again' })).toBeDefined()
+  await full.unmount()
+  const widget: any = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface: 'desktop' } as any)
+  expect(await widget.findAll({ type: 'Button' })).toHaveLength(0)
+  await widget.unmount()
+})
+
+const DASHBOARDS_UNREAD: [string, unknown[], RegExp][] = [
+  ['an empty list', [], /^revenue · used by 2 models · no dashboard for certain/],
+  ['a partial list', [{ name: 'exec_revenue', label: 'Exec Revenue', type: 'dashboard' }], /^revenue · used by 2 models · at least 1 dashboard/],
+]
+for (const [what, exposures, headline] of DASHBOARDS_UNREAD) {
+  test(`desktop: a column card with ${what} of dashboards that could not be read does not say there are none`, async ($, on) => {
+    const { clock } = await start($, on, { reach: { ...REACH, exposures_error: 'exposures: bad yaml', column_reach: { ...REACH.column_reach, exposures } } })
+    await $.tool.call({ tool: 'Read', file_path: FILE })
+    await clock.settle()
+    const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'col-revenue-pick' })
+    await clock.settle()
+    expect(await ui.find({ type: 'Text', text: headline })).toBeDefined()
+    await ui.unmount()
+  })
+}
+
+test('desktop: with no model in focus the pane says how to get one', async ($, on) => {
+  await start($, on)
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Open or mention a dbt model to see its lineage.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\/lineage/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('desktop: a model that is not in the project is an empty state, not a tool message', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.command.run({ command: 'lineage', args: 'no_such_model', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as any)
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^No dbt model matches "no_such_model"/ })).toBeDefined()
+  expect(await ui.findAll({ type: 'Button' })).toEqual([])
+  await ui.unmount()
+})
+
+test('desktop: a column that cannot be traced says so in plain words, with no tool name', async ($, on) => {
+  const { clock } = await start($, on, { failColumn: 'revenue' })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'col-revenue-pick' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /Couldn't trace the column: boom/ })).toBeDefined()
+  const texts: string[] = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts.filter(text => /impact_analysis|dbt_lineage|column_reach|altimate-code/.test(text))).toEqual([])
+  await ui.unmount()
+})
+
+test('an unset surface is the terminal layout, an app surface is not', () => {
+  expect([undefined, null, 'terminal'].map(surface => isApp({ surface }))).toEqual([false, false, false])
+  expect(['desktop', 'vscode', 'mobile'].map(surface => isApp({ surface }))).toEqual([true, true, true])
+})
+
+const WALK_FILES: Record<string, string> = {
+  'models/stg_orders.sql': "select * from {{ source('raw', 'raw_orders') }}",
+  'models/customers.sql': "select * from {{ ref('stg_orders') }}",
+  'models/orders.sql': "select * from {{ ref('stg_orders') }}",
+}
+
+async function walkPane($: any, on: any, surface: 'terminal' | 'desktop', sqlFiles = WALK_FILES, file = 'stg_orders') {
+  const { clock } = await start($, on, { sqlFiles })
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/models/${file}.sql` })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface })
+  const label = async (key: string) => (await ui.find({ key }))?.text as string | undefined
+  const press = async (key: string) => {
+    await ui.press({ key })
+    await clock.settle()
+  }
+  const header = async () => (await ui.find({ type: 'Text', text: /lineage · |^[a-z_]+$/ }))?.text
+  return { ui, label, press, clock, header }
+}
+
+test('u and d walk the pane up and down; a key is shown only when it acts, and clicking it acts like the key', async ($, on) => {
+  const { ui, label, press } = await walkPane($, on, 'terminal')
+  expect(await label('lineage-up')).toMatch(/to raw_orders/)
+  expect(await label('lineage-down')).toMatch(/to customers \(1\/2\)/)
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  // u: raw_orders is a source, so nothing is upstream of it and its hint goes.
+  await press('lineage-up')
+  expect(await ui.find({ type: 'Text', text: /raw_orders/ })).toBeDefined()
+  expect(await ui.find({ key: 'lineage-up' })).toBeUndefined()
+  expect(await label('lineage-down')).toMatch(/to stg_orders/)
+  expect(await label('lineage-back')).toMatch(/back to stg_orders/)
+  // d, d: back on stg_orders, then on to its first downstream model.
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to customers \(1\/2\)/)
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to orders \(2\/2\)/)
+  expect(await label('lineage-up')).toMatch(/to stg_orders/)
+  // The same key again goes to the next sibling, and once more wraps.
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to customers \(1\/2\)/)
+  expect(await label('lineage-back')).toMatch(/back to stg_orders/)
+  // b returns to where the walk began, and the walk is over.
+  await press('lineage-back')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  expect(await label('lineage-up')).toMatch(/to raw_orders/)
+  await ui.unmount()
+})
+
+test('a model nothing reads shows no d, and a source no u', async ($, on) => {
+  const { ui, label, press } = await walkPane($, on, 'terminal', WALK_FILES, 'customers')
+  expect(await label('lineage-up')).toMatch(/to stg_orders/)
+  expect(await ui.find({ key: 'lineage-down' })).toBeUndefined()
+  await press('lineage-up')
+  await press('lineage-up')
+  expect(await ui.find({ key: 'lineage-up' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('[ and ] fold a side only when it has more than four models; u and d never fold', async ($, on) => {
+  const few = await walkPane($, on, 'terminal')
+  expect(await few.ui.find({ key: 'lineage-fold-up' })).toBeUndefined()
+  expect(await few.ui.find({ key: 'lineage-fold-down' })).toBeUndefined()
+  await few.ui.unmount()
+})
+
+test('[ and ] fold the side that has more than four models, and fold it back', async ($, on) => {
+  const sqlFiles: Record<string, string> = { 'models/fct_orders.sql': 'select 1' }
+  for (let i = 1; i <= 7; i++) sqlFiles[`models/rpt_${i}.sql`] = "select * from {{ ref('fct_orders') }}"
+  const { ui, label, press } = await walkPane($, on, 'terminal', sqlFiles, 'fct_orders')
+  await press('lineage-view')
+  expect(await ui.find({ key: 'lineage-fold-up' })).toBeUndefined()
+  expect(await label('lineage-fold-down')).toMatch(/all downstream/)
+  expect((await ui.find({ key: 'lineage-fold-down' }))?.props?.hotkey).toBe(']')
+  expect(await ui.find({ type: 'Button', text: /\+3 more/ })).toBeDefined()
+  await press('lineage-fold-down')
+  expect(await ui.find({ type: 'Button', text: /\+\d+ more/ })).toBeUndefined()
+  expect(await label('lineage-fold-down')).toMatch(/fold downstream/)
+  await press('lineage-fold-down')
+  expect(await ui.find({ type: 'Button', text: /\+3 more/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('two presses of the same walk key before the pane moves leave the walk live', async ($, on) => {
+  let armed = false
+  let entered = 0
+  let release!: () => void
+  const gate = new Promise<void>(resolve => (release = resolve))
+  // Resolves when the second walk reaches the held lookup.
+  let bothEntered!: () => void
+  const both = new Promise<void>(resolve => (bothEntered = resolve))
+  const { clock } = await start($, on, { sqlFiles: WALK_FILES, holdExists: () => (armed ? (++entered === 2 && bothEntered(), gate) : undefined) })
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/models/stg_orders.sql` })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  armed = true
+  await ui.press({ key: 'lineage-down' })
+  await ui.press({ key: 'lineage-down' })
+  const settled = clock.settle()
+  // Both walks have reached the held lookup before it is released.
+  await both
+  release()
+  await settled
+  await clock.settle()
+  expect((await ui.find({ key: 'lineage-back' }))?.text).toMatch(/back to stg_orders/)
+  await ui.unmount()
+})
+
+test("a walk ends when the pane moves to the same model id in another project", async ($, on) => {
+  const { clock } = await start($, on, {
+    noRootProject: true,
+    sqlFiles: {
+      'a/dbt_project.yml': "name: 'p'\n",
+      'a/models/shared.sql': "select * from {{ source('raw', 'src') }}",
+      'a/models/old_sibling.sql': 'select 1',
+      'a/models/child.sql': "select * from {{ ref('shared') }} join {{ ref('old_sibling') }}",
+      'b/dbt_project.yml': "name: 'p'\n",
+      'b/models/shared.sql': "select * from {{ source('raw', 'src') }}",
+    },
+  })
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/a/models/child.sql` })
+  await clock.settle()
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'lineage-up' })
+  await clock.settle()
+  expect((await ui.find({ key: 'lineage-back' }))?.text).toMatch(/back to child/)
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/b/models/shared.sql` })
+  await clock.settle()
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  expect((await ui.find({ key: 'lineage-up' }))?.text ?? '').not.toMatch(/old_sibling/)
+  await ui.unmount()
+})
+
+test('desktop: Upstream and Downstream buttons walk the pane under the same rules', async ($, on) => {
+  const { ui, label, press } = await walkPane($, on, 'desktop')
+  expect(await label('lineage-up')).toMatch(/Upstream: to raw_orders/)
+  expect(await label('lineage-down')).toMatch(/Downstream: to customers \(1\/2\)/)
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await press('lineage-up')
+  expect(await ui.find({ key: 'lineage-up' })).toBeUndefined()
+  expect(await label('lineage-back')).toMatch(/Back to stg_orders/)
+  await press('lineage-down')
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to orders \(2\/2\)/)
+  await press('lineage-down')
+  await press('lineage-back')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  expect(await label('lineage-up')).toMatch(/to raw_orders/)
+  await ui.unmount()
+})
+
+test('b still goes back after a walk crosses to a sibling, and refresh works on a source', async ($, on) => {
+  const { ui, label, press, header } = await walkPane($, on, 'terminal', WALK_FILES, 'customers')
+  await press('lineage-up')
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to orders/)
+  await press('lineage-down')
+  expect(await label('lineage-back')).toMatch(/back to customers/)
+  await press('lineage-up')
+  await press('lineage-up')
+  const onSource = await header()
+  await press('lineage-refresh')
+  expect(await header()).toBe(onSource)
+  expect(await ui.find({ type: 'Text', text: /No dbt model matches/ })).toBeUndefined()
+  await press('lineage-back')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a source with no known columns shows no c, and a summary that cannot expand shows no ]', async ($, on) => {
+  const { ui, press } = await walkPane($, on, 'terminal', WALK_FILES, 'stg_orders')
+  await press('lineage-up')
+  expect(await ui.find({ key: 'lineage-column' })).toBeUndefined()
+  expect(await ui.find({ key: 'lineage-fold-down' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the u, d and b footer buttons carry their keys', async ($, on) => {
+  const { ui, label, press } = await walkPane($, on, 'terminal')
+  const hotkey = async (key: string) => (await ui.find({ key }))?.props?.hotkey
+  expect(await hotkey('lineage-up')).toBe('u')
+  expect(await hotkey('lineage-down')).toBe('d')
+  await press('lineage-down')
+  expect(await hotkey('lineage-back')).toBe('b')
+  await press('lineage-back')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  expect(await label('lineage-down')).toMatch(/to customers \(1\/2\)/)
+  await ui.unmount()
+})
+
+test('a refresh that leaves the side with few models drops its fold hint, as pressing it would change nothing', async ($, on) => {
+  const sqlFiles: Record<string, string> = { 'models/fct_orders.sql': 'select 1' }
+  for (let i = 1; i <= 7; i++) sqlFiles[`models/rpt_${i}.sql`] = "select * from {{ ref('fct_orders') }}"
+  const { ui, label, press } = await walkPane($, on, 'terminal', sqlFiles, 'fct_orders')
+  await press('lineage-view')
+  await press('lineage-fold-down')
+  expect(await label('lineage-fold-down')).toMatch(/fold downstream/)
+  for (let i = 3; i <= 7; i++) delete sqlFiles[`models/rpt_${i}.sql`]
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-fold-down' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a refresh that removes a sibling a walk was cycling to drops it from the cycle', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, label, press, header } = await walkPane($, on, 'terminal', sqlFiles, 'stg_orders')
+  await press('lineage-down')
+  expect(await label('lineage-down')).toMatch(/to orders \(2\/2\)/)
+  delete sqlFiles['models/orders.sql']
+  await press('lineage-refresh')
+  expect(await header()).toMatch(/customers/)
+  expect(await ui.find({ key: 'lineage-down' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a refresh when the model a walk is on is gone ends the walk and keeps the pane on the model shown', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press, header } = await walkPane($, on, 'terminal', sqlFiles, 'stg_orders')
+  await press('lineage-down')
+  await press('lineage-down')
+  const shown = await header()
+  delete sqlFiles['models/orders.sql']
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  expect(await header()).toBe(shown)
+  await ui.unmount()
+})
+
+test('a refresh after the model a walk began on is gone leaves no way back', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
+  await press('lineage-up')
+  await press('lineage-up')
+  expect(await ui.find({ key: 'lineage-back' })).toBeDefined()
+  delete sqlFiles['models/customers.sql']
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a refresh after the SQL file the walk began on is deleted leaves no way back, though another model still refs it', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'stg_orders')
+  await press('lineage-down')
+  expect(await ui.find({ key: 'lineage-back' })).toBeDefined()
+  delete sqlFiles['models/stg_orders.sql']
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a refresh after the SQL file of the model a walk landed on is deleted ends the walk, though another model still refs it', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
+  await press('lineage-up')
+  expect(await ui.find({ key: 'lineage-back' })).toBeDefined()
+  delete sqlFiles['models/stg_orders.sql']
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a refresh after the SQL file of the anchor a walk cycles through is deleted ends the walk, though its children still ref it', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
+  await press('lineage-up')
+  await press('lineage-down')
+  await press('lineage-down')
+  expect(await ui.find({ key: 'lineage-back' })).toBeDefined()
+  delete sqlFiles['models/stg_orders.sql']
+  await press('lineage-refresh')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a seed or a source is not warned about as missing from the manifest', () => {
+  const note = { note: 'Model not found in manifest' }
+  expect([colNote(note, { type: 'seed' }), colNote(note, { type: 'source' })]).toEqual([null, null])
+  expect(colNote(note, { type: 'model' })).toBe(note.note)
+})
+
+test('a back ends the walk, and the pane lands on the origin the graph shown still has', async ($, on) => {
+  const sqlFiles: Record<string, string> = { ...WALK_FILES }
+  const { ui, press } = await walkPane($, on, 'terminal', sqlFiles, 'customers')
+  await press('lineage-up')
+  delete sqlFiles['models/customers.sql']
+  await press('lineage-back')
+  expect(await ui.find({ key: 'lineage-back' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the fold button carries ], a key the host accepts', async ($, on) => {
+  const sqlFiles: Record<string, string> = { 'models/fct_orders.sql': 'select 1' }
+  for (let i = 1; i <= 7; i++) sqlFiles[`models/rpt_${i}.sql`] = "select * from {{ ref('fct_orders') }}"
+  const terminal = await walkPane($, on, 'terminal', sqlFiles, 'fct_orders')
+  await terminal.press('lineage-view')
+  expect((await terminal.ui.find({ key: 'lineage-fold-down' }))?.props?.hotkey).toBe(']')
+  await terminal.ui.unmount()
 })

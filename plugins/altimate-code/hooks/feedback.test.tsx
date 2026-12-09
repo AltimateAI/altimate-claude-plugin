@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { scalesLinearly } from './scaling.testkit'
 import { nothingToReport } from './inert-features'
 import { setRedactions, clearRedactions } from './dbt-mods-core'
 import { MAX_URL, buildDraft, cleanDescription, collectFacts, issueUrl, redactSecrets, titleOf, withoutHome, type Facts } from './feedback'
@@ -326,9 +327,9 @@ test('the settings line says what is in effect, read as each feature reads it: a
     plugin: { root: '/nowhere' },
   } as any
   const read = async (settings: Record<string, unknown>) => (await collectFacts(engine, { withProblem: false }, { doctor: null, settings: settings as any })).settings
-  expect(await read({})).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false]])
-  expect(await read({ dbt_mods: false, healthBlocksPush: 'true', commentsInContext: false, show_edit_impact: true })).toEqual([['dbt helpers', false], ['project health blocks git push', true], ['team comments in context', false], ['edit impact notes', true]])
-  expect(await read({ healthBlocksPush: 'yes', show_edit_impact: 'false' })).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false]])
+  expect(await read({})).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false], ['offers of found integrations', true], ['Altimate workspace Mods (integrations, team comments)', false]])
+  expect(await read({ dbt_mods: false, healthBlocksPush: 'true', commentsInContext: false, show_edit_impact: true })).toEqual([['dbt helpers', false], ['project health blocks git push', true], ['team comments in context', false], ['edit impact notes', true], ['offers of found integrations', true], ['Altimate workspace Mods (integrations, team comments)', false]])
+  expect(await read({ healthBlocksPush: 'yes', show_edit_impact: 'false', integrationsBand: 'false' })).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false], ['offers of found integrations', false], ['Altimate workspace Mods (integrations, team comments)', false]])
 })
 
 test('a description gives the exact draft and sends nothing: no gh call, no browser, no issue', async ($, on) => {
@@ -570,22 +571,20 @@ test('a description over the read limit is refused, not cut: no secret is split 
   expect(calls).toEqual([])
 })
 
-test('a description at the read limit is redacted whole and quickly, whatever shrinks before it', () => {
-  const started = Date.now()
-  const out = cleanDescription(`${'Authorization: Basic dXNlcjpodW50ZXIy\n'.repeat(2600)}${'1'.repeat(99_000 - 2600 * 37)} ghp_abcdefghijklmnopqrstuvwxyz0123456789`.slice(0, 100_000), [HOME])
+test('a description at the read limit is redacted whole, whatever shrinks before it, in time that grows linearly with its length', { timeoutMs: 120_000 }, async ($, on) => {
+  const header = (lines: number) => `${'Authorization: Basic dXNlcjpodW50ZXIy\n'.repeat(lines)}${'1'.repeat(Math.max(0, 99_000 - lines * 37))} ghp_abcdefghijklmnopqrstuvwxyz0123456789`
+  const out = cleanDescription(header(2600).slice(0, 100_000), [HOME])
   expect(out).not.toMatch(/ghp_|dXNl/)
-  expect(Date.now() - started).toBeLessThan(3000)
-  const worst = Date.now()
-  cleanDescription(`${'a-1'.repeat(33_000)}${' x/'.repeat(1000)}${HOME}/${'a '.repeat(30_000)}`, [HOME])
-  expect(Date.now() - worst).toBeLessThan(3000)
+  await scalesLinearly(scale => cleanDescription(header(scale), [HOME]), 650)
+  const mixed = (scale: number) => `${'a-1'.repeat(scale)}${' x/'.repeat(scale / 33)}${HOME}/${'a '.repeat(scale)}`
+  await scalesLinearly(scale => cleanDescription(mixed(scale), [HOME]), 8_000)
 })
 
-test('a long run that no rule matches is read once, not once per position: each shape at the read limit is redacted quickly', () => {
-  for (const text of ['a-'.repeat(50_000), 'pwd= '.repeat(20_000), 'a.b+c'.repeat(20_000), 'x://'.repeat(25_000), 'token="'.repeat(14_000), 'password: |\n'.repeat(8_000), 'pwd={'.repeat(20_000), `pwd=${' '.repeat(99_000)};`, `;pwd= ${' '.repeat(99_000)};x`, 'password: "\n'.repeat(8_000), '\\'.repeat(99_000), 'eyJ-'.repeat(25_000), '-eyJ'.repeat(25_000), 'password:\n'.repeat(10_000), ';pwd={'.repeat(16_000), ', token: '.repeat(11_000), '--token-'.repeat(12_000), `--token ${'a'.repeat(99_000)}`, '{password:'.repeat(10_000), 'x\\ '.repeat(33_000), 'secret_'.repeat(14_000), `${'secret_'.repeat(14_000)}=x`, 'a='.repeat(50_000), '--a '.repeat(25_000), '{a: '.repeat(25_000), 'token=a\\'.repeat(12_000), "\\'~/".repeat(25_000), '\\"~/'.repeat(25_000), '\\`~/'.repeat(25_000), `\\'${HOME}`.repeat(7_000), '{a: {b: '.repeat(12_000)]) {
-    const started = Date.now()
-    cleanDescription(text.slice(0, 100_000), [HOME])
-    expect(Date.now() - started).toBeLessThan(1500)
-  }
+test('a long run that no rule matches is read once, not once per position: each shape is redacted in time that grows linearly with its length', { timeoutMs: 120_000 }, async ($, on) => {
+  const shapes = ['a-'.repeat(50_000), 'pwd= '.repeat(20_000), 'a.b+c'.repeat(20_000), 'x://'.repeat(25_000), 'token="'.repeat(14_000), 'password: |\n'.repeat(8_000), 'pwd={'.repeat(20_000), `pwd=${' '.repeat(99_000)};`, `;pwd= ${' '.repeat(99_000)};x`, 'password: "\n'.repeat(8_000), '\\'.repeat(99_000), 'eyJ-'.repeat(25_000), '-eyJ'.repeat(25_000), 'password:\n'.repeat(10_000), ';pwd={'.repeat(16_000), ', token: '.repeat(11_000), '--token-'.repeat(12_000), `--token ${'a'.repeat(99_000)}`, '{password:'.repeat(10_000), 'x\\ '.repeat(33_000), 'secret_'.repeat(14_000), `${'secret_'.repeat(14_000)}=x`, 'a='.repeat(50_000), '--a '.repeat(25_000), '{a: '.repeat(25_000), 'token=a\\'.repeat(12_000), "\\'~/".repeat(25_000), '\\"~/'.repeat(25_000), '\\`~/'.repeat(25_000), `\\'${HOME}`.repeat(7_000), '{a: {b: '.repeat(12_000)]
+  for (const text of shapes) cleanDescription(text.slice(0, 100_000), [HOME])
+  // One total over every shape: a single shape is too quick to time on its own, and a quadratic one still dominates the total.
+  await scalesLinearly(scale => { for (const text of shapes) cleanDescription(text.slice(0, scale), [HOME]) }, 25_000)
 })
 
 test('a quoted secret value is cut whole, whatever escaped quotes it holds', () => {

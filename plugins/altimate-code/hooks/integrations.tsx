@@ -3,13 +3,16 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Busy, Expanded, Form, IntegrationsStatus, Provider, ProviderId, WorkspaceChoice } from '../types'
 import { MISSING_BINARY, altimateCodeNotice, later, parseJson, runAltimate } from './altimate-cli'
+import { appOnly } from './dbt-mods-core'
+import { isApp, paneHeader, section } from './desktop-kit'
 import { featureBandLines, featuresSessionStart, registerFeatures } from './features'
 import { narrowBand, registerLineage, startLineage } from './lineage'
 import { startReviewNotices } from './review-notices'
-import { clearStatusParts, setStatusPart } from './status-line'
+import { clearStatusParts, plainStatusLine, readStatusParts, setStatusPart } from './status-line'
 import { registerTaskImpact, startTaskImpact, taskBand } from './task-impact'
 import { installToolChain } from './tool-chain'
-import { sessionStarted } from './usage'
+import { mustBePlaced, sessionStarted } from './usage'
+import { workspaceModsShown } from './workspace-mods'
 
 const PANE = 'altimate-integrations'
 const PANE_TITLE = 'Altimate integrations'
@@ -36,13 +39,68 @@ const status = atom({ plugin: 'altimate-code', key: 'status' } as const, null, {
 })
 const busy = atom({ plugin: 'altimate-code', key: 'busy' } as const, null as Busy | null)
 const message = atom({ plugin: 'altimate-code', key: 'message' } as const, null as string | null)
+// Whether this session's background scans have started: the terminal's start does them, an app's first draw does.
+const scansStarted = atom({ plugin: 'altimate-code', key: 'scansStarted' } as const, false)
 const isBandHidden = atom({ plugin: 'altimate-code', key: 'isBandHidden' } as const, false)
+// What the person dismissed, by provider: the state, source and account it was found in. Kept in the plugin
+// store, so a dismissal holds across sessions and ends by itself when that provider is found anew.
+const DISMISSED_KEY = 'integrations-band-dismissed'
+const dismissed = atom({ plugin: 'altimate-code', key: 'dismissed' } as const, {} as Record<string, string>)
 const expanded = atom({ plugin: 'altimate-code', key: 'expanded' } as const, null as Expanded | null)
 const form = atom({ plugin: 'altimate-code', key: 'form' } as const, null as Form | null)
 const formMessage = atom({ plugin: 'altimate-code', key: 'formMessage' } as const, null as string | null)
 // The workspaces the user can link this folder to; null while the picker is closed.
 const workspaces = atom({ plugin: 'altimate-code', key: 'workspaces' } as const, null as WorkspaceChoice[] | null)
 const typed = atom({ plugin: 'altimate-code', key: 'typed' } as const, {} as Record<string, string>)
+// The person's choice of whether new integrations are offered when a session starts: null follows the plugin setting.
+const BAND_OFFER_KEY = 'integrations-band-offer'
+const bandOffer = atom({ plugin: 'altimate-code', key: 'bandOffer' } as const, null as boolean | null)
+// The provider whose details are open in the desktop pane, and whether the raw output of a failed read is shown.
+const detailsOf = atom({ plugin: 'altimate-code', key: 'detailsOf' } as const, null as ProviderId | null)
+const errorDetails = atom({ plugin: 'altimate-code', key: 'errorDetails' } as const, false)
+
+/** What a dismissal is held against: the same provider found in the same place with the same account is the same offer. */
+const offerKey = (one: Provider) => [one.state, (one.found?.source ?? one.source)?.label ?? '', (one.found?.account ?? one.account) ?? ''].join('|')
+
+async function loadDismissed($: EngineInterface) {
+  const saved = await Promise.resolve().then(() => $.store.get(DISMISSED_KEY)).catch(() => null)
+  const valid = saved && typeof saved === 'object' ? Object.entries(saved as Record<string, unknown>).filter(([, one]) => typeof one === 'string') : []
+  lastDismissed = Object.fromEntries(valid) as Record<string, string>
+  await update($, dismissed, () => lastDismissed)
+  const offer = await Promise.resolve().then(() => $.store.get(BAND_OFFER_KEY)).catch(() => null)
+  lastOffer = typeof offer === 'boolean' ? offer : null
+  await update($, bandOffer, () => lastOffer)
+}
+
+/**
+ * Keeps the person's choice of offering new integrations, for this session and the next ones. A choice that matches the
+ * plugin setting is no override: it is cleared, so the setting keeps deciding.
+ */
+async function saveBandOffer($: EngineInterface, on: boolean, setting: boolean) {
+  const kept = on === setting ? null : on
+  lastOffer = kept
+  await update($, bandOffer, () => kept)
+  await Promise.resolve().then(() => $.store.set(BAND_OFFER_KEY, kept)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
+}
+
+async function saveDismissed($: EngineInterface, next: Record<string, string>) {
+  lastDismissed = next
+  await update($, dismissed, () => next)
+  // Kept for this session either way; say so when it cannot be kept for the next ones.
+  await Promise.resolve().then(() => $.store.set(DISMISSED_KEY, next)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
+}
+
+/** The providers the band offers now: found on this machine, and not dismissed in the place and account they were found in. */
+async function foundOffers($: EngineInterface): Promise<Provider[]> {
+  const current = await readStatus($)
+  const turnedDown = await readDismissed($)
+  return (current?.providers ?? []).filter(one => (one.state === 'detected' || one.found) && turnedDown[one.id] !== offerKey(one))
+}
+
+/** Dismisses what the band offers now, for good: it comes back only for a provider found anew, or from the pane. */
+async function dismissOffers($: EngineInterface, offered: Provider[]) {
+  await saveDismissed($, { ...(await readDismissed($)), ...Object.fromEntries(offered.map(one => [one.id, offerKey(one)])) })
+}
 
 const ICON: Record<Provider['state'], string> = {
   connected: '●',
@@ -101,6 +159,26 @@ function failureText(result: { stdout: string; stderr: string }, command?: strin
 
 // A status read that finishes after a newer one started is dropped, so an older answer never overwrites a newer one.
 let latestRefresh = 0
+// The last status read, which describes the machine rather than the conversation: a /clear empties the session's
+// state, and the offers it held are put back from here.
+let lastStatus: IntegrationsStatus | null = null
+// The person's dismissals and choice of offering, as last loaded or set: they too describe the person, not the conversation.
+let lastDismissed: Record<string, string> = {}
+let lastOffer: boolean | null = null
+
+/** The status last read: a /clear starts the conversation with none, and the machine's is still true. */
+async function readStatus($: EngineInterface) {
+  return (await read($, status)) ?? lastStatus
+}
+
+async function readDismissed($: EngineInterface) {
+  const now = await read($, dismissed)
+  return Object.keys(now).length > 0 ? now : lastDismissed
+}
+
+async function readOffer($: EngineInterface) {
+  return (await read($, bandOffer)) ?? lastOffer
+}
 
 async function refresh($: EngineInterface, subcommand: 'status' | 'detect' = 'status') {
   const mine = ++latestRefresh
@@ -109,6 +187,7 @@ async function refresh($: EngineInterface, subcommand: 'status' | 'detect' = 'st
     if (mine !== latestRefresh) return
     const next = parseStatus(result.stdout)
     if (next) {
+      lastStatus = next
       await update($, status, () => next)
       await showStatusLine($, next)
     } else {
@@ -125,15 +204,15 @@ async function refresh($: EngineInterface, subcommand: 'status' | 'detect' = 'st
 
 /** The integrations part of the plugin's status line (status-line.ts adds the features' parts). */
 async function showStatusLine($: EngineInterface, current: IntegrationsStatus) {
-  const linked = current.providers.filter(one => one.state === 'connected')
-  const synced = linked.filter(one => one.sync === 'synced').length
-  const waiting = current.providers.filter(one => one.state === 'detected' || one.found || one.state === 'available').length
+  const connected = current.providers.filter(one => one.state === 'connected').length
+  // Found: a credential on this machine not connected yet. What Claude reaches over MCP, and what is not found, never count.
+  const found = current.providers.filter(one => one.state === 'detected' || one.found).length
   const attention = current.providers.filter(one => one.state === 'expired' || one.state === 'rejected').length
-  const parts = [`⚡ Altimate ${linked.length}/${current.providers.length} integrations`]
+  const parts = []
+  if (connected > 0) parts.push(`${connected} connected`)
+  if (found > 0) parts.push(`${found} found`)
   if (attention > 0) parts.push(`${attention} needs attention`)
-  if (synced > 0) parts.push(`${synced} synced`)
-  if (waiting > 0) parts.push(`${waiting} found`)
-  await setStatusPart($, 'integrations', parts.join(' · '))
+  await setStatusPart($, 'integrations', parts.length > 0 ? ['⚡ Altimate', ...parts].join(' · ') : null)
 }
 
 /** The timeout that fits what the command runs: one provider's sync or disconnect. */
@@ -340,7 +419,7 @@ async function cancelForm($: EngineInterface, provider: ProviderId) {
 
 async function openPane($: EngineInterface) {
   await update($, isBandHidden, () => false)
-  await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true })
+  mustBePlaced(await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true }))
 }
 
 /** Runs a form step with the pane's progress line, so a second press cannot start another. */
@@ -511,7 +590,8 @@ function expiryText(one: Provider, now: number): string | null {
   if (!one.expiresAt) return null
   const when = span(one.expiresAt, now)
   if (!when) return null
-  return one.state === 'expired' ? (Date.parse(one.expiresAt) > now ? 'Expired · update now' : `Expired · ${when} ago`) : `expires in ${when}`
+  if (one.state === 'expired') return Date.parse(one.expiresAt) > now ? 'Expired · update now' : `Expired · ${when} ago`
+  return Date.parse(one.expiresAt) - now > 30 * 24 * 3_600_000 ? null : `expires in ${when}`
 }
 
 function firstLine(text: string): string | null {
@@ -565,13 +645,45 @@ function nameOf(id: ProviderId): string {
   return { github: 'GitHub', jira: 'Jira', linear: 'Linear' }[id]
 }
 
+// A refresh an attach started is running: the session start must not clear its busy mark.
+let attachScanning = false
+
+async function codeNotice($: EngineInterface) {
+  const notice = await altimateCodeNotice($)
+  if (notice) await setStatusPart($, 'altimateCode', notice)
+}
+
+/**
+ * The desktop app hosts a session like the SDK (not interactive at start, no surface), so the scans a terminal
+ * starts at session start begin when an app attaches instead; a `-p` run never attaches, so never scans.
+ */
+async function startScansOnAttach($: EngineInterface, surface: string | null | undefined, workspaceMods: boolean) {
+  if (!surface || surface === 'terminal') return
+  // Claimed inside the update, so two clients attaching at once scan once.
+  let claimed = false
+  await update($, scansStarted, prev => {
+    claimed = !prev
+    return true
+  })
+  if (!claimed) return
+  later($, () => codeNotice($))
+  if (!workspaceMods) return
+  attachScanning = true
+  void refresh($, 'detect').finally(() => (attachScanning = false))
+  startReviewNotices($, (await $.session.cwd().catch(() => null)) ?? '.')
+}
+
 export const register: Register = (on, options) => {
+  const workspaceMods = workspaceModsShown(options)
+  const bandSetting = options.integrationsBand !== false && options.integrationsBand !== 'false'
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({
-      name: COMMAND,
-      description: 'One-click GitHub, Jira and Linear integrations for your Altimate workspace',
-    })
+    if (workspaceMods) {
+      await $.command.register({
+        name: COMMAND,
+        description: 'One-click GitHub, Jira and Linear integrations for your Altimate workspace',
+      })
+    }
     // One anonymous usage event per session start, in the background.
     sessionStarted($)
     // The lineage half failing to start must not stop this pane's own setup below.
@@ -581,30 +693,76 @@ export const register: Register = (on, options) => {
     await clearStatusParts($).catch(error => $.ui.log(`status line · could not clear: ${String(error)}`))
     // Each feature's own start (its commands); one failing is logged and the rest go on.
     await featuresSessionStart($, e)
+    // An app that attached before this start has claimed the scans already.
+    await update($, scansStarted, prev => prev || !!e.isInteractive)
     // An old or missing altimate-code stays on the status line; the check runs in the background.
-    if (e.isInteractive) later($, async () => {
-      const notice = await altimateCodeNotice($)
-      if (notice) await setStatusPart($, 'altimateCode', notice)
-    })
-    // A press that was running when an earlier session ended can never finish, so it must not block this one.
-    await update($, busy, () => null)
-    // A `-p` run or the SDK has nobody to show the band to, so it does not scan the machine.
-    if (e.isInteractive) void refresh($, 'detect')
-    // Decisions on the person's skill and knowledge requests, as toasts: only someone at the terminal reads them.
-    if (e.isInteractive) startReviewNotices($, e.cwd)
+    if (e.isInteractive) later($, () => codeNotice($))
+    if (workspaceMods) {
+      await loadDismissed($)
+      // A press that was running when an earlier session ended can never finish, so it must not block this one.
+      if (!attachScanning) await update($, busy, () => null)
+      // A `-p` run or the SDK has nobody to show the band to, so it does not scan the machine.
+      if (e.isInteractive) void refresh($, 'detect')
+      // Decisions on the person's skill and knowledge requests, as toasts: only someone at the terminal reads them.
+      if (e.isInteractive) startReviewNotices($, e.cwd)
+    }
 
     return started
   })
 
-  on('command.run', { command: COMMAND }, async $ => {
-    try {
-      await openPane($)
-      void refresh($, 'detect')
+  on('session.attach', async ($, e, next) => {
+    await startScansOnAttach($, e.surface, workspaceMods)
+    return next(e)
+  })
 
-      return { text: 'Altimate integrations opened in the side pane.' }
-    } catch (error) {
-      return { text: `Could not open Altimate integrations: ${String(error)}` }
+  if (workspaceMods) on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
+    try {
+      try {
+        // `/integrations restore` brings the offers back without opening the pane, and says what is offered.
+        if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
+          // With offers off the band never draws, so nothing is brought back and nothing is claimed shown.
+          if (!((await readOffer($)) ?? bandSetting)) return { text: 'Offers are off, so no offer shows. Turn offers on (the "Offer found integrations" plugin setting, or Settings in the desktop pane), then run /integrations restore.' }
+          await saveDismissed($, {})
+          await update($, isBandHidden, () => false)
+          if (!(await readStatus($))) {
+            const why = await read($, message)
+            return { text: why ? `Could not read the integrations on this machine, so no offer shows: ${why}` : 'Still looking for integrations on this machine: the offers will show when it finishes.' }
+          }
+          const offered = await foundOffers($)
+          return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')} · answer the offer above` }
+        }
+        // `/integrations dismiss` is the band's Dismiss from the keyboard.
+        if (/^\s*dismiss\s*$/i.test(String(e.args ?? ''))) {
+          const offered = await foundOffers($)
+          if (offered.length === 0) return { text: 'Nothing is offered to dismiss.' }
+          await dismissOffers($, offered)
+          return { text: `Dismissed the offer to connect ${offered.map(one => one.name).join(', ')}. /integrations restore brings it back.` }
+        }
+        await openPane($)
+        void refresh($, 'detect')
+
+        // On an app the pane opening is the feedback; the terminal keeps its line.
+        return (await appOnly($)) ? {} : { text: 'Altimate integrations opened in the side pane.' }
+      } catch (error) {
+        return { text: `Could not open Altimate integrations: ${String(error)}` }
+      }
+    } finally {
+      await next(e).catch(() => undefined)
     }
+  })
+
+  // Plain facts (what is connected, found, to copy) are drawn here, dim and unmarked; only a problem is pinned.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    const text = plainStatusLine(await readStatusParts($))
+    if (!text) return next(e)
+    const ui = $.ui.resolve(e)
+    return (
+      <ui.Box flexDirection="column">
+        {await next(e)}
+        <ui.Text dimColor>{text}</ui.Text>
+      </ui.Box>
+    )
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -612,9 +770,10 @@ export const register: Register = (on, options) => {
     // feature's line rides under the lineage one.
     if (e.props.hasSurvey) return next(e)
     const ui = $.ui.resolve(e)
-    const lineage = await taskBand($, ui)
+    const lineage = await taskBand($, ui, e.surface)
     // The dbt helpers' lines are one of the features' lines (features/index.ts), under the lineage one.
-    const extra = await featureBandLines($, ui)
+    // Each feature's line follows the surface it is drawn on (a session can have a terminal and an app at once).
+    const extra = await featureBandLines($, { ...ui, surface: e.surface })
     // The lineage pane waiting on a narrow terminal keeps its reason here until it can open.
     const narrow = await narrowBand($, ui, (e as { viewport?: { columns: number } }).viewport?.columns)
     const tail =
@@ -630,31 +789,39 @@ export const register: Register = (on, options) => {
         </ui.Box>
       )
     const pass = async () => tail ?? next(e)
-    const current = await read($, status)
-    if (!current || (await read($, isBandHidden))) return pass()
+    const current = await readStatus($)
+    const offering = workspaceMods && ((await readOffer($)) ?? bandSetting)
+    if (!current || !offering || (await read($, isBandHidden))) return pass()
 
-    const stopped = current.providers.filter(one => one.state === 'rejected' || one.state === 'expired')
-    const found = current.providers.filter(one => one.state === 'detected' || one.found)
-    const remote = current.providers.filter(one => one.state === 'available')
-    if (stopped.length + found.length + remote.length === 0) return pass()
+    // Only what is new to the person: a provider they dismissed, in the place and account it was dismissed in, stays quiet.
+    const turnedDown = await readDismissed($)
+    const undecided = (one: Provider) => turnedDown[one.id] !== offerKey(one)
+    const stopped = current.providers.filter(one => (one.state === 'rejected' || one.state === 'expired') && undecided(one))
+    const found = current.providers.filter(one => (one.state === 'detected' || one.found) && undecided(one))
+    // What Claude's own MCP reaches is mentioned beside an offer, never an offer by itself.
+    const remote = found.length + stopped.length > 0 ? current.providers.filter(one => one.state === 'available') : []
+    if (stopped.length + found.length === 0) return pass()
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const running = await read($, busy)
     const ready = found
     const signedOut = current.workspace.signedIn === false
-    const foundText = ready.map(one => `${one.name} (${(one.found?.source ?? one.source)?.label ?? 'local'})`).join(', ')
+    const foundText = ready.map(one => one.name).join(', ')
+    const app = isApp(e)
+    const variant = (kind: 'primary' | 'secondary') => (app ? { variant: kind } : {})
 
     return (
       <Box flexDirection="column">
-        <Box>
+        <Text>
           <Text color="claude" bold>
-            ⚡ Altimate{' '}
+            ⚡ Altimate workspace{' '}
           </Text>
-          {foundText !== '' && <Text>Found {foundText}. </Text>}
+          {foundText !== '' && !app && <Text>{foundText} {found.length === 1 ? 'is' : 'are'} set up on this machine: connect {found.length === 1 ? 'it' : 'them'} to your Altimate workspace? </Text>}
+          {foundText !== '' && app && <Text>{foundOfferText(found)} </Text>}
           {remote.length > 0 && (
             <Text dimColor>{remote.map(one => one.name).join(', ')} available via Claude MCP. </Text>
           )}
-        </Box>
+        </Text>
         {stopped.map(one => (
           <Box key={`stopped-${one.id}`}>
             <Text color="warning">
@@ -664,6 +831,7 @@ export const register: Register = (on, options) => {
               <Button
                 key={`stopped-${one.id}-update`}
                 label="Update"
+                {...variant('secondary')}
                 onPress={() =>
                   later($, async () => {
                     await openPane($)
@@ -676,13 +844,14 @@ export const register: Register = (on, options) => {
         ))}
         {running ? (
           <Text dimColor>{running.label}</Text>
-        ) : ready.length + remote.length === 0 ? null : (
-          <Box>
-            {ready.length > 0 && !signedOut && <Button key="connect-all" label="Connect" onPress={() => connectFound($, ready, false)} />}
-            {ready.length > 0 && <Button key="keep-local" label="Keep local" onPress={() => connectFound($, ready, true)} />}
-            {signedOut && <Button key="sign-in" label="Sign in to sync" onPress={() => later($, () => signIn($))} />}
-            <Button key="details" label="Review" onPress={() => later($, () => openPane($))} />
-            <Button key="hide" label="Later" onPress={() => update($, isBandHidden, () => true)} />
+        ) : ready.length + stopped.length === 0 ? null : (
+          <Box flexWrap="wrap" columnGap={1}>
+            {ready.length > 0 && !signedOut && <Button key="connect-all" label="Connect" {...variant('primary')} onPress={() => connectFound($, ready, false)} />}
+            {ready.length > 0 && <Button key="keep-local" label="Keep on this machine" {...variant('secondary')} onPress={() => connectFound($, ready, true)} />}
+            {signedOut && <Button key="sign-in" label={app ? 'Sign in' : 'Sign in to sync'} {...variant('primary')} onPress={() => later($, () => signIn($))} />}
+            <Button key="details" label="Review" {...variant('secondary')} onPress={() => later($, () => openPane($))} />
+            <Button key="hide" label="Later" {...(app ? { plain: true as const } : {})} onPress={() => update($, isBandHidden, () => true)} />
+            {found.length > 0 && <Button key="dismiss" label="Dismiss" {...(app ? { role: 'dismiss' as const } : {})} onPress={() => later($, () => dismissOffers($, found))} />}
           </Box>
         )}
         {tail}
@@ -690,12 +859,14 @@ export const register: Register = (on, options) => {
     )
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+  if (workspaceMods) on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
-    // The mobile app draws no field yet: there a value is shown, not edited.
-    const Input = 'Input' in ui ? ui.Input : null
-    const current = await read($, status)
+    const current = await readStatus($)
+    // Only a dismissal that still holds: one for a provider found elsewhere or with another account is a new offer.
+    const turnedDown = await readDismissed($)
+    const stillTurnedDown = (current?.providers ?? []).filter(one => turnedDown[one.id] === offerKey(one))
+    const offering = (await readOffer($)) ?? options.integrationsBand !== false
     const running = await read($, busy)
     const note = await read($, message)
     const open = await read($, expanded)
@@ -704,6 +875,26 @@ export const register: Register = (on, options) => {
     const draft = await read($, typed)
     const choices = await read($, workspaces)
     const now = await $.clock.now()
+
+    if (isApp(e)) {
+      return desktopPane($, {
+        ui,
+        current,
+        running,
+        note,
+        open,
+        fields,
+        inForm,
+        draft,
+        choices,
+        now,
+        dismissedCount: stillTurnedDown.length,
+        details: await read($, detailsOf),
+        errorShown: await read($, errorDetails),
+        offering,
+        bandSetting,
+      })
+    }
 
     if (!current) {
       return (
@@ -749,8 +940,8 @@ export const register: Register = (on, options) => {
             </Text>
             <Text dimColor>
               {'  '}
-              {one.source ? `via ${one.source.label}` : 'not found on this machine'}
-              {one.state === 'connected' ? ` · ${SYNC_LABEL[one.sync]}` : ''}
+              {one.source ? sourceFrom(one.source) : one.state === 'connected' ? 'connected' : 'not found on this machine'}
+              {one.state === 'connected' ? ` · ${one.sync === 'synced' && (signedOut || current.workspace.linked === false) ? 'saved in your account' : SYNC_LABEL[one.sync]}` : ''}
             </Text>
             {one.state === 'rejected' && <Text color="warning">{'  '}⚠ Token rejected · Update</Text>}
             {expiryText(one, now) && (
@@ -761,66 +952,7 @@ export const register: Register = (on, options) => {
             )}
             {one.note && one.state !== 'rejected' && <Text dimColor>{'  '}{one.note}</Text>}
             {open?.provider === one.id ? (
-              <Box flexDirection="column">
-                {fields?.fields.map(field =>
-                  field.secret ? (
-                    <Box key={`${one.id}-${field.name}`}>
-                      <Text>
-                        {'  '}
-                        {field.label}: {field.hasValue ? `✓ ${field.masked ?? ''}` : 'not set'}{' '}
-                      </Text>
-                      {!running && fields.tokenUrl && (
-                        <Button key={`${one.id}-${field.name}-create`} label="Create token ↗" onPress={() => createToken($)} />
-                      )}
-                      {!running && (
-                        <Button key={`${one.id}-${field.name}-paste`} label="Paste from clipboard" onPress={() => pasteSecret($, field.name)} />
-                      )}
-                    </Box>
-                  ) : Input === null ? (
-                    <Text key={`${one.id}-${field.name}`}>
-                      {'  '}
-                      {field.label}: {field.value ?? 'not set'}
-                    </Text>
-                  ) : (
-                    <Input
-                      key={`${one.id}-${field.name}`}
-                      label={`${field.label}${field.required ? '' : ' (optional)'}`}
-                      value={draft[field.name] ?? field.value ?? ''}
-                      submitLabel="save"
-                      onInput={(value: string) => {
-                        void update($, typed, current => ({ ...current, [field.name]: value }))
-                      }}
-                      onSubmit={(value: string) => submitField($, field.name, value)}
-                    />
-                  ),
-                )}
-                {!fields && !inForm && <Text dimColor>{'  '}Reading the fields…</Text>}
-                {fields && fields.variants.length > 1 && !running && (
-                  <Box>
-                    {fields.variants
-                      .filter(variant => variant !== fields.variant)
-                      .map(variant => (
-                        <Button key={`${one.id}-variant-${variant}`} label={`Use ${variant} instead`} onPress={() => switchVariant($, variant)} />
-                      ))}
-                  </Box>
-                )}
-                {inForm && <Text color="warning">{'  '}{inForm}</Text>}
-                {running?.provider === one.id ? (
-                  <Text color="warning">{'  '}{running.label}</Text>
-                ) : (
-                  <Box>
-                    {(open.mode === 'update' || !signedOut) && (
-                      <Button
-                        key={`${one.id}-submit`}
-                        label={open.mode === 'update' ? 'Update' : 'Connect & sync'}
-                        onPress={() => submitForm($, false)}
-                      />
-                    )}
-                    <Button key={`${one.id}-keep-local`} label="Keep local" onPress={() => submitForm($, true)} />
-                    <Button key={`${one.id}-cancel`} label="Cancel" onPress={() => later($, () => cancelForm($, one.id))} />
-                  </Box>
-                )}
-              </Box>
+              formBlock($, { ui, one, open, fields, inForm, draft, running, signedOut, indent: '  ' })
             ) : running?.provider === one.id ? (
               <Box flexDirection="column">
                 <Text color="warning">{'  '}{running.label}</Text>
@@ -831,10 +963,32 @@ export const register: Register = (on, options) => {
           </Box>
         ))}
         {note && <Text color="suggestion">{note}</Text>}
-        <Box>
+        <Box flexWrap="wrap" columnGap={1}>
           <Button key="refresh" label="Rescan" onPress={() => later($, () => act($, 'all', 'Rescanning…', ['detect', '--json']))} />
           {!signedOut && <Button key="sync-everything" label="Sync all" onPress={() => later($, () => syncAll($))} />}
         </Box>
+        {stillTurnedDown.length > 0 && (
+          <Box key="offers-dismissed" flexDirection="column">
+            <Text dimColor>You dismissed the offer to connect {stillTurnedDown.map(one => one.name).join(', ')} to your Altimate workspace.</Text>
+            {offering ? (
+              <Box>
+                <Button
+                  key="restore-offers"
+                  label="Show offers again"
+                  onPress={() =>
+                    later($, async () => {
+                      await saveDismissed($, {})
+                      await update($, isBandHidden, () => false)
+                    })
+                  }
+                />
+              </Box>
+            ) : (
+              <Text key="offers-off" dimColor>Offers are off, so {stillTurnedDown.length === 1 ? 'it stays' : 'they stay'} hidden. Turn offers on to see {stillTurnedDown.length === 1 ? 'it' : 'them'} again.</Text>
+            )}
+          </Box>
+        )}
+        <Text dimColor>The band above the prompt appears for a new connection found on this machine, or for one whose token was rejected or has expired. Turn it off with the "Offer found integrations" plugin setting (a choice saved in the desktop pane's Settings overrides it), or bring a dismissed offer back with /integrations restore.</Text>
       </Box>
     )
   })
@@ -858,7 +1012,7 @@ function actionsFor($: EngineInterface, one: Provider, Button: any, signedOut: b
   if (one.state === 'detected' || one.found) {
     buttons.push(
       ...(signedOut ? [] : [<Button key={`${one.id}-use`} label="Connect" onPress={() => connectFound($, [one], false)} />]),
-      <Button key={`${one.id}-local`} label="Keep local" onPress={() => connectFound($, [one], true)} />,
+      <Button key={`${one.id}-local`} label="Keep on this machine" onPress={() => connectFound($, [one], true)} />,
       addCredentials(),
     )
   }
@@ -888,4 +1042,426 @@ function actionsFor($: EngineInterface, one: Provider, Button: any, signedOut: b
     buttons.push(<Button key={`${one.id}-off`} label="Disconnect" onPress={() => later($, () => act($, one.id, 'Disconnecting…', ['disconnect', one.id, '--json']))} />)
   }
   return buttons
+}
+
+type FormProps = {
+  ui: any
+  one: Provider
+  open: Expanded
+  fields: Form | null
+  inForm: string | null
+  draft: Record<string, string>
+  running: Busy | null
+  signedOut: boolean
+  indent: string
+}
+
+/** The credentials form of one row: its fields, the note on the last attempt, and Connect / Keep local / Cancel. */
+function formBlock($: EngineInterface, { ui, one, open, fields, inForm, draft, running, signedOut, indent }: FormProps) {
+  const { Box, Button, Text } = ui
+  // The mobile app draws no field yet: there a value is shown, not edited.
+  const Input = 'Input' in ui ? ui.Input : null
+  return (
+    <Box flexDirection="column">
+      {fields?.fields.map(field =>
+        field.secret ? (
+          <Box key={`${one.id}-${field.name}`}>
+            <Text>
+              {indent}
+              {field.label}: {field.hasValue ? `✓ ${field.masked ?? ''}` : 'not set'}{' '}
+            </Text>
+            {!running && fields.tokenUrl && (
+              <Button key={`${one.id}-${field.name}-create`} label="Create token ↗" onPress={() => createToken($)} />
+            )}
+            {!running && (
+              <Button key={`${one.id}-${field.name}-paste`} label="Paste from clipboard" onPress={() => pasteSecret($, field.name)} />
+            )}
+          </Box>
+        ) : Input === null ? (
+          <Text key={`${one.id}-${field.name}`}>
+            {indent}
+            {field.label}: {field.value ?? 'not set'}
+          </Text>
+        ) : (
+          <Input
+            key={`${one.id}-${field.name}`}
+            label={`${field.label}${field.required ? '' : ' (optional)'}`}
+            value={draft[field.name] ?? field.value ?? ''}
+            submitLabel="save"
+            onInput={(value: string) => {
+              void update($, typed, current => ({ ...current, [field.name]: value }))
+            }}
+            onSubmit={(value: string) => submitField($, field.name, value)}
+          />
+        ),
+      )}
+      {!fields && !inForm && <Text dimColor>{indent}Reading the fields…</Text>}
+      {fields && fields.variants.length > 1 && !running && (
+        <Box>
+          {fields.variants
+            .filter(variant => variant !== fields.variant)
+            .map(variant => (
+              <Button key={`${one.id}-variant-${variant}`} label={`Use ${variant} instead`} onPress={() => switchVariant($, variant)} />
+            ))}
+        </Box>
+      )}
+      {inForm && <Text color="warning">{indent}{inForm}</Text>}
+      {running?.provider === one.id ? (
+        <Text color="warning">{indent}{running.label}</Text>
+      ) : (
+        <Box>
+          {(open.mode === 'update' || !signedOut) && (
+            <Button
+              key={`${one.id}-submit`}
+              label={open.mode === 'update' ? 'Update' : 'Connect & sync'}
+              onPress={() => submitForm($, false)}
+            />
+          )}
+          <Button key={`${one.id}-keep-local`} label="Keep on this machine" onPress={() => submitForm($, true)} />
+          <Button key={`${one.id}-cancel`} label="Cancel" onPress={() => later($, () => cancelForm($, one.id))} />
+        </Box>
+      )}
+    </Box>
+  )
+}
+
+// ---------------------------------------------------------------- desktop pane
+
+const INSTALL_PAGE = 'https://www.npmjs.com/package/@altimateai/altimate-code'
+const DAY_MS = 86_400_000
+
+/** Where a credential comes from, in plain words. */
+function sourceText(source: { kind: string; label: string } | null | undefined): string {
+  if (!source) return ''
+  if (source.kind === 'env') return 'your environment'
+  if (source.kind === 'cli') {
+    const tool = source.label.replace(/\s*CLI$/i, '').trim().toLowerCase()
+    return tool === 'gh' || tool === 'github' ? 'GitHub CLI' : `${source.label.replace(/\s*CLI$/i, '').trim()} CLI`
+  }
+  if (source.kind === 'mcp' || source.kind === 'mcp-remote') return 'an MCP server'
+  return 'Altimate sign-in'
+}
+
+/** "from your environment", "from gh": the source as a short phrase; the raw variable name stays in Details. */
+function sourceFrom(source: { kind: string; label: string } | null | undefined): string {
+  if (!source) return ''
+  if (source.kind === 'cli') {
+    const tool = source.label.replace(/\s*CLI$/i, '').trim()
+    return `from ${/^(gh|github)$/i.test(tool) ? 'gh' : tool}`
+  }
+  return `from ${sourceText(source)}`
+}
+
+/** The offer band's sentence on an app: the source in words, never a variable name. */
+function foundOfferText(found: Provider[]): string {
+  const sources = (one: Provider) => sourceText(one.found?.source ?? one.source)
+  if (found.length === 1) {
+    const one = found[0]!
+    const where = sources(one)
+    const at = where === 'your environment' || where === 'an MCP server' ? `in ${where}` : where ? `from ${where === 'Altimate sign-in' ? 'your Altimate sign-in' : `the ${where}`}` : 'on this machine'
+    return `Found a ${one.name} key ${at}. Connect it to your Altimate workspace?`
+  }
+  const names = found.map(one => one.name)
+  return `Found ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} keys on this machine. Connect them to your Altimate workspace?`
+}
+
+/** What shows of a token's expiry: only an expired one, or one under 30 days away. */
+function expiryNote(one: Provider, now: number): { text: string; tone: 'warning' | 'error' } | null {
+  if (!one.expiresAt) return null
+  const left = Date.parse(one.expiresAt) - now
+  if (Number.isNaN(left)) return null
+  if (left <= 0 || one.state === 'expired') {
+    const days = Math.floor(Math.max(0, -left) / DAY_MS)
+    return { text: days < 1 ? 'Expired today' : `Expired ${days} ${days === 1 ? 'day' : 'days'} ago`, tone: 'error' }
+  }
+  if (left > 30 * DAY_MS) return null
+  const days = Math.ceil(left / DAY_MS)
+  return { text: days <= 1 ? 'Expires today' : `Expires in ${days} days`, tone: 'warning' }
+}
+
+/** The sharing of one connection, in the words the header uses for the workspace. */
+function sharingText(one: Provider, tenant: string, linked: boolean): string {
+  if (!linked && one.sync === 'synced') return 'Saved in your account'
+  switch (one.sync) {
+    case 'synced':
+      return tenant.trim() ? `Shared with ${tenant}` : 'Shared with your workspace'
+    case 'pending':
+      return 'Sharing…'
+    case 'blocked':
+      return `Can't share: ${one.note ?? 'not allowed yet'}`
+    default:
+      return 'Only on this machine'
+  }
+}
+
+type DesktopState = {
+  ui: any
+  current: IntegrationsStatus | null
+  running: Busy | null
+  note: string | null
+  open: Expanded | null
+  fields: Form | null
+  inForm: string | null
+  draft: Record<string, string>
+  choices: WorkspaceChoice[] | null
+  now: number
+  dismissedCount: number
+  details: ProviderId | null
+  errorShown: boolean
+  offering: boolean
+  /** The plugin setting for the band, which a choice made in the pane overrides. */
+  bandSetting: boolean
+}
+
+/** Asks first, then disconnects: Cancel leaves the connection as it is. */
+async function confirmDisconnect($: EngineInterface, one: Provider) {
+  const answer = await $.ui.ask(`Disconnect ${one.name}? Claude will no longer use it in this workspace.`, ['Disconnect', 'Cancel']).catch(() => 'Cancel')
+  if (answer === 'Disconnect') await act($, one.id, 'Disconnecting…', ['disconnect', one.id, '--json'])
+}
+
+type RowAction = { key: string; label: string; variant?: 'primary' | 'secondary'; plain?: boolean; onPress: () => void }
+
+/** The actions of one row, as the terminal's row offers them, with the desktop's weights. */
+function rowActions($: EngineInterface, one: Provider, signedOut: boolean, kind: 'attention' | 'connected' | 'available'): RowAction[] {
+  const list: RowAction[] = []
+  const isFound = one.state === 'detected' || !!one.found
+  const addCredentials = (plain: boolean): RowAction => ({
+    key: `${one.id}-add`,
+    label: 'Add credentials',
+    ...(plain ? { plain: true } : { variant: 'secondary' as const }),
+    onPress: () => later($, () => openForm($, one.id, 'connect')),
+  })
+  if (kind === 'available') {
+    if (isFound) {
+      if (!signedOut) list.push({ key: `${one.id}-use`, label: 'Connect', variant: 'primary', onPress: () => connectFound($, [one], false) })
+      list.push({ key: `${one.id}-local`, label: 'Keep on this machine', variant: 'secondary', onPress: () => connectFound($, [one], true) })
+      if (!listedAbove(one)) list.push(addCredentials(true))
+    } else list.push(addCredentials(false))
+    return list
+  }
+  // A connection made by hand in the web app is managed there: from here it can only be replaced by adding credentials.
+  if (one.managed === false) return [addCredentials(false)]
+  if (one.state === 'expired' || one.state === 'rejected') {
+    list.push({ key: `${one.id}-update`, label: 'Reconnect', variant: 'primary', onPress: () => later($, () => openForm($, one.id, 'update')) })
+  } else if (one.state === 'connected' && one.sync === 'synced') {
+    list.push({ key: `${one.id}-update`, label: 'Update', variant: 'secondary', onPress: () => later($, () => openForm($, one.id, 'update')) })
+  }
+  if (one.state === 'connected' || one.state === 'expired' || one.state === 'rejected') {
+    if (!signedOut && one.state === 'connected' && one.sync === 'local') {
+      list.push({ key: `${one.id}-sync`, label: 'Share', variant: 'secondary', onPress: () => later($, () => act($, one.id, 'Sharing…', ['sync', one.id, '--json'])) })
+    }
+    if (one.sync === 'blocked' && !signedOut) {
+      list.push({
+        key: `${one.id}-allow`,
+        label: 'Allow sharing',
+        variant: 'secondary',
+        onPress: () => later($, () => act($, one.id, 'Sharing…', ['unblock', one.id, '--json'], ['sync', one.id, '--json'])),
+      })
+    }
+    list.push({ key: `${one.id}-off`, label: 'Disconnect', plain: true, onPress: () => later($, () => confirmDisconnect($, one)) })
+  }
+  return list
+}
+
+/** A connection that is also offered a found credential sits in Available as well as above: its form, Details and Add credentials belong to the row above. */
+const listedAbove = (one: Provider) => one.state === 'connected' || one.state === 'expired' || one.state === 'rejected'
+
+/** The credential behind a row, with its raw name: shown only once the row's Details are open. */
+function detailLines(one: Provider, source: Provider['source']): string[] {
+  const lines: string[] = []
+  if (source) lines.push(source.kind === 'env' ? `Credential: ${source.label} environment variable` : `Credential: from ${sourceText(source)}`)
+  if (one.note) lines.push(one.note)
+  return lines
+}
+
+function desktopPane($: EngineInterface, state: DesktopState) {
+  const { ui, current, running, note, open, fields, inForm, draft, choices, now, dismissedCount, details, errorShown, offering, bandSetting } = state
+  const { Box, Button, Text, Link, Code, Select } = ui
+
+  if (!current) {
+    if (!note) {
+      return paneHeader(ui, { key: 'header', title: 'Integrations', status: { text: 'Checking this machine for GitHub, Jira and Linear…', tone: 'neutral' } })
+    }
+    if (/CLI not found/i.test(note)) {
+      return (
+        <Box flexDirection="column">
+          {paneHeader(ui, { key: 'header', title: 'Integrations', status: { text: "Altimate Code isn't installed", tone: 'error' } })}
+          {Link ? <Link href={INSTALL_PAGE}>Install Altimate Code</Link> : <Text dimColor>{INSTALL_PAGE}</Text>}
+        </Box>
+      )
+    }
+    const cause = note.split('\n')[0] ?? note
+    return (
+      <Box flexDirection="column">
+        {paneHeader(ui, {
+          key: 'header',
+          title: 'Integrations',
+          status: { text: cause, tone: 'error' },
+          actions: [
+            <Button key="try-again" label="Try again" variant="secondary" onPress={() => later($, async () => { await update($, message, () => null); await refresh($, 'detect') })} />,
+            <Button key="error-details" label={errorShown ? 'Hide details' : 'Show details'} plain onPress={() => update($, errorDetails, prev => !prev)} />,
+          ],
+        })}
+        {errorShown && (Code ? <Code key="error-text" source={note} language="text" /> : <Text key="error-text">{note}</Text>)}
+      </Box>
+    )
+  }
+
+  const signedOut = current.workspace.signedIn === false
+  const linked = !signedOut && current.workspace.linked !== false
+  const tenant = current.workspace.tenant || current.workspace.name || ''
+  const idle = !running
+  const unshared = current.providers.some(one => one.state === 'connected' && one.sync !== 'synced')
+
+  const header = paneHeader(ui, {
+    key: 'header',
+    title: 'Integrations',
+    status: signedOut
+      ? { text: 'Not signed in to Altimate', tone: 'neutral' }
+      : linked
+        ? { text: `Linked to ${current.workspace.name}`, tone: 'success' }
+        : { text: `Signed in${tenant ? ' to ' + tenant : ''} · this project isn't linked to a workspace`, tone: 'neutral' },
+    note: signedOut ? 'Sign in to share these connections with your team.' : !linked ? "Link it so Claude can use your team's knowledge, rules and warehouse connections here." : undefined,
+    actions: [
+      idle && signedOut && <Button key="sign-in" label="Sign in" variant="primary" onPress={() => later($, () => signIn($))} />,
+      idle && !signedOut && !linked && !choices && <Button key="link-workspace" label="Link workspace" variant="primary" onPress={() => later($, () => listWorkspaces($))} />,
+      <Button key="refresh" label="Rescan" variant="secondary" onPress={() => later($, () => act($, 'all', 'Checking…', ['detect', '--json']))} />,
+      !signedOut && unshared && <Button key="sync-everything" label="Sync all" variant="secondary" onPress={() => later($, () => syncAll($))} />,
+    ],
+  })
+
+  const rowView = (one: Provider, kind: 'attention' | 'connected' | 'available') => {
+    const isAvailableFound = kind === 'available' && (one.state === 'detected' || !!one.found)
+    const source = isAvailableFound ? (one.found?.source ?? one.source) : one.source
+    const account = isAvailableFound ? (one.found?.account ?? one.account) : one.account
+    // A rejected token is not about to expire, it has stopped working: only a date already past still says something.
+    const dated = expiryNote(one, now)
+    const expiry = one.state === 'rejected' && dated?.tone === 'warning' ? null : dated
+    const dot = kind === 'attention' ? '⚠' : kind === 'connected' ? '●' : isAvailableFound ? '◐' : '○'
+    const dotColor = kind === 'attention' ? (expiry?.tone === 'error' || one.state === 'expired' ? 'error' : 'warning') : kind === 'connected' ? 'success' : isAvailableFound ? 'warning' : 'inactive'
+    const busyHere = running?.provider === one.id
+    const buttons = busyHere ? [] : rowActions($, one, signedOut, kind)
+    const withDetails = detailLines(one, source).length > 0 && !(kind === 'available' && listedAbove(one)) && !busyHere
+    const sharing = kind === 'available' ? '' : kind === 'attention' && !expiry ? 'Credentials stopped working' : kind === 'attention' ? '' : sharingText(one, signedOut ? '' : tenant, linked)
+    const sub = [source ? (kind === 'available' ? `Found in ${sourceText(source)}` : sourceFrom(source)) : kind === 'available' ? 'Not set up on this machine' : '', sharing].filter(Boolean).join(' · ')
+    return (
+      <Box key={`row-${kind}-${one.id}`} flexDirection="row" justifyContent="space-between" alignItems="center" columnGap={2} flexWrap="wrap">
+        <Box flexDirection="column">
+          <Text>
+            <Text color={dotColor}>{dot} </Text>
+            <Text bold>{one.name}</Text>
+            {account && <Text dimColor>{`  ${account}`}</Text>}
+          </Text>
+          {sub !== '' && <Text dimColor>{sub}</Text>}
+          {expiry && kind !== 'available' && <Text color={expiry.tone}>{expiry.text}</Text>}
+          {details === one.id && !(kind === 'available' && listedAbove(one)) && detailLines(one, source).map((line, i) => <Text key={`${one.id}-line-${i}`} dimColor>{line}</Text>)}
+        </Box>
+        {busyHere ? (
+          <Text color="warning">{running!.label}</Text>
+        ) : (
+          <Box flexDirection="row" columnGap={1} flexWrap="wrap" alignItems="center">
+            {buttons.map(one_ => (
+              <Button key={one_.key} label={one_.label} {...(one_.plain ? { plain: true } : { variant: one_.variant })} onPress={one_.onPress} />
+            ))}
+            {withDetails && <Button key={`${one.id}-details`} label={details === one.id ? 'Hide details' : 'Details'} plain onPress={() => update($, detailsOf, prev => (prev === one.id ? null : one.id))} />}
+          </Box>
+        )}
+      </Box>
+    )
+  }
+
+  const attention = current.providers.filter(one => one.state === 'expired' || one.state === 'rejected')
+  const connected = current.providers.filter(one => one.state === 'connected')
+  const available = current.providers.filter(one => one.state === 'detected' || !!one.found || one.state === 'available' || one.state === 'not_found')
+
+  // The connect or update form opens under its own row.
+  const formFor = (one: Provider, kind: 'attention' | 'connected' | 'available') =>
+    open?.provider === one.id && (kind !== 'available' || !listedAbove(one)) ? (
+      <Box key={`form-${kind}-${one.id}`} flexDirection="column" marginTop={1}>
+        <Text weight="bold">{open.mode === 'update' ? `Update ${one.name}` : `Connect ${one.name}`}</Text>
+        {formBlock($, { ui, one, open, fields, inForm, draft, running, signedOut, indent: '' })}
+      </Box>
+    ) : null
+
+  const group = (key: string, title: string, rows: Provider[], kind: 'attention' | 'connected' | 'available') =>
+    rows.length === 0
+      ? null
+      : section(ui, {
+          key,
+          title,
+          count: rows.length,
+          children: (
+            <Box flexDirection="column" rowGap={1}>
+              {rows.map(one => [rowView(one, kind), formFor(one, kind)])}
+            </Box>
+          ),
+        })
+
+  const setupBanner = running?.provider === 'all' ? <Text key="busy" color="warning">{running.label}</Text> : null
+
+  return (
+    <Box flexDirection="column">
+      {header}
+      {setupBanner}
+      {note && <Text key="note" color="suggestion">{note}</Text>}
+      {choices &&
+        idle &&
+        section(ui, {
+          key: 'workspaces',
+          title: 'Link this project to',
+          count: choices.length,
+          children: (
+            <Box flexDirection="row" columnGap={1} flexWrap="wrap">
+              {choices.map(one => (
+                <Button key={`link-${one.id}`} label={one.name} variant="secondary" onPress={() => later($, () => linkWorkspace($, one))} />
+              ))}
+              <Button key="link-cancel" label="Cancel" plain onPress={() => later($, () => update($, workspaces, () => null))} />
+            </Box>
+          ),
+        })}
+      {group('attention', 'Needs attention', attention, 'attention')}
+      {group('connected', 'Connected', connected, 'connected')}
+      {group('available', 'Available', available, 'available')}
+      {section(ui, {
+        key: 'settings',
+        title: 'Settings',
+        children: (
+          <Box flexDirection="column" rowGap={1}>
+            {Select && (
+              <Select
+                key="band-offers"
+                label="Offer new integrations when a session starts"
+                options={[
+                  { value: 'on', label: 'On' },
+                  { value: 'off', label: 'Off' },
+                ]}
+                value={offering ? 'on' : 'off'}
+                onSelect={(value: string) => later($, () => saveBandOffer($, value === 'on', bandSetting))}
+              />
+            )}
+            {dismissedCount > 0 &&
+              (offering ? (
+                <Box>
+                  <Button
+                    key="restore-offers"
+                    label={`Show dismissed offers (${dismissedCount})`}
+                    variant="secondary"
+                    onPress={() =>
+                      later($, async () => {
+                        await saveDismissed($, {})
+                        await update($, isBandHidden, () => false)
+                      })
+                    }
+                  />
+                </Box>
+              ) : (
+                <Text key="offers-off" dimColor>
+                  Offers are off, so {dismissedCount} dismissed {dismissedCount === 1 ? 'offer stays' : 'offers stay'} hidden. Turn offers on to see {dismissedCount === 1 ? 'it' : 'them'} again.
+                </Text>
+              ))}
+          </Box>
+        ),
+      })}
+    </Box>
+  )
 }

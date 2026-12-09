@@ -24,6 +24,9 @@ export type { HealthInsight }
 type HealthRun = { insights: HealthInsight[] } | { problem: string }
 
 const COMMAND = 'health'
+/** What the person does when the check's Python lacks the package. */
+const NEEDS_DATAPILOT = "The project health check needs the altimate-datapilot-cli package in this project's Python. Install it with pip, then run /health again."
+
 /** A check can take minutes: the dbt adapter starts, then DataPilot reads the manifest. */
 const CHECK_MS = 9 * 60_000
 /** How long the push gate waits for a check: inside the tool chain's phase deadline, past which a gate is given up on and the push runs. */
@@ -546,8 +549,15 @@ async function check($: EngineInterface): Promise<HealthRun> {
     return { insights: insights as HealthInsight[] }
   }
   if (/unknown tool/i.test(result.text)) return { problem: NEEDS_CLI }
+  const said = `${result.text ?? ''} ${typeof result.metadata?.error === 'string' ? result.metadata.error : ''}`
+  // The tool says which package is missing; a CLI that does not is told apart by the one sentence it has always used, or by the
+  // top-level module itself missing. An old DataPilot, a missing submodule (`datapilot.config`) or a failing import of its own keeps its own first line.
+  if (result.metadata?.missing === 'altimate-datapilot-cli' || /^\s*DataPilot isn't installed in\b|\bno module named ['"]?datapilot(?![\w.])/i.test(said)) return { problem: NEEDS_DATAPILOT }
   return { problem: `Project health: ${(result.text || 'no answer').split('\n')[0]}` }
 }
+
+/** The insight that two columns of one name in different models describe themselves differently: it is about the project, so an edit does not make it new. */
+const SAME_NAMED_COLUMNS = 'column_name_inconsistent_desc'
 
 async function drawStatus($: EngineInterface, issues: readonly HealthInsight[]) {
   const n = issues.length
@@ -564,7 +574,7 @@ async function drawStatus($: EngineInterface, issues: readonly HealthInsight[]) 
 function tell($: EngineInterface, problem: string) {
   if (problem === toldProblem || problem === NEEDS_CLI || problem === NO_CLI) return
   toldProblem = problem
-  $.ui.toast(`◆ ${problem}`, { timeoutMs: 8000 })
+  $.ui.toast(`◆ ${problem.replace(/(?:[A-Za-z]:)?(?:[\\/][\w.~-]+){2,}/g, path => path.split(/[\\/]/).pop() ?? path)}`, { timeoutMs: 8000 })
 }
 
 /**
@@ -626,7 +636,8 @@ async function loop($: EngineInterface, mine: number) {
         if (base.baseline !== null && base.touched.some(f => /\.ya?ml$/i.test(f) && !matched.has(real(f)))) for (const i of run.insights) edited.add(i.uniqueId)
         // A model dropped from a schema file that still documents others shows its new issues with no properties file: they are not found by that file either.
         if (base.baseline !== null && base.touched.some(f => /\.ya?ml$/i.test(f))) for (const i of run.insights) if (!i.properties && i.file) edited.add(i.uniqueId)
-        const baseline = base.baseline ?? run.insights.filter(i => !edited.has(i.uniqueId)).map(pairKey)
+        // A baseline that lands after the edits cannot tell an inconsistency between same-named columns of several models from one the edit made: the check names it on whichever model it lists first, so it is held as already there.
+        const baseline = base.baseline ?? run.insights.filter(i => !edited.has(i.uniqueId) || i.name.toLowerCase() === SAME_NAMED_COLUMNS).map(pairKey)
         const issues = newIssues(run.insights, baseline, edited)
         return { ...base, baseline, issues, running: false, problem: null }
       })
@@ -677,21 +688,26 @@ async function wantsCheck($: EngineInterface, retry = false): Promise<boolean> {
 /** Adds this feature's own hooks. */
 export function register(on: On, context: FeatureContext) {
   options = context.options
-  on('command.run', { command: COMMAND }, async $ => {
-    featureUsed($, 'health', 'opened')
-    await clearStart($)
-    const state = await read($, healthAtom)
-    if (!state || !enabled) return { text: 'Project health checks dbt projects: this session has none open yet.' }
-    // Asking again retries a first check that failed, and checks changes not yet checked.
-    if (await wantsCheck($, true)) {
-      const done = kick($)
-      await within($, COMMAND_WAIT_MS, done)
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
+    try {
+      featureUsed($, 'health', 'opened')
+      await clearStart($)
+      const state = await read($, healthAtom)
+      if (!state || !enabled) return { text: 'Project health checks dbt projects: this session has none open yet.' }
+      // Asking again retries a first check that failed, and checks changes not yet checked.
+      if (await wantsCheck($, true)) {
+        const done = kick($)
+        await within($, COMMAND_WAIT_MS, done)
+      }
+      const now = await read($, healthAtom)
+      if (!now) return { text: 'Project health is not set up in this session yet.' }
+      if (now.problem) return { text: now.problem }
+      if (now.baseline === null || now.running) return { text: 'Project health is still checking: ask again in a minute.' }
+      return { text: now.issues.length ? `${bandText(now.issues)}\n${reportText(now.issues)}` : 'No new health issues in the models changed this session.' }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    const now = await read($, healthAtom)
-    if (!now) return { text: 'Project health is not set up in this session yet.' }
-    if (now.problem) return { text: now.problem }
-    if (now.baseline === null || now.running) return { text: 'Project health is still checking: ask again in a minute.' }
-    return { text: now.issues.length ? `${bandText(now.issues)}\n${reportText(now.issues)}` : 'No new health issues in the models changed this session.' }
   })
 }
 
