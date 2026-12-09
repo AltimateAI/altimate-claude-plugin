@@ -33,7 +33,8 @@ done
 RESOLVER="$(printf '%b' "$(printf '%s' "$ALL_BLOCKS" | head -n1)")"
 
 # Delegated runs are headless: `--yolo` is opt-in per run, so no `run` command in a code block may carry it.
-for file in plugins/altimate-code/commands/altimate.md plugins/altimate-code/skills/altimate-code/SKILL.md; do
+for entry in "${FILES[@]}"; do
+  file="${entry%:*}"
   yolo="$(awk '/^[[:space:]]*```/ {code=!code; next} code && /--yolo/ {print FILENAME":"FNR": "$0}' "$file")"
   [ -z "$yolo" ] || fail "a run command passes --yolo by default: $yolo"
 done
