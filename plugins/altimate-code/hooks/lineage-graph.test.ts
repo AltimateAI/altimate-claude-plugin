@@ -140,6 +140,18 @@ test('every downstream row fits a narrow pane, grandchildren, several dashboards
   expect(text(downstreamArt(graph, 'model.shop.base', false, 200))[0]).toContain('◆ Dashboard alpha with a long label')
 })
 
+test('a downstream row fits any width from 1 up, the focus name and then the arrow dropped before the child is cut', () => {
+  const graph = buildGraph({ nodes: { 'model.shop.base': model('base', []), 'model.shop.a': model('a', ['base']), 'model.shop.b': model('b', ['base']) }, sources: {}, exposures: {} })
+  const alone = buildGraph({ nodes: { 'model.shop.base': model('base', []) }, sources: {}, exposures: {} })
+  const one = buildGraph({ nodes: { 'model.shop.base': model('base', []), 'model.shop.a': model('a', ['base']) }, sources: {}, exposures: {} })
+  for (let width = 1; width <= 12; width++) {
+    for (const g of [one, graph, alone]) for (const row of text(downstreamArt(g, 'model.shop.base', false, width))) expect(cells(row)).toBeLessThanOrEqual(width)
+  }
+  expect(text(downstreamArt(one, 'model.shop.base', false, 7))).toEqual(['■ ─▶ a'])
+  expect(text(downstreamArt(one, 'model.shop.base', false, 4))).toEqual(['■ a'])
+  expect(text(downstreamArt(one, 'model.shop.base', false, 1))).toEqual(['a'])
+})
+
 test('a downstream row is budgeted in terminal cells, the focus name, a wide dashboard label and a long ASCII focus included', () => {
   // Four CJK characters are eight cells but length 4: a length budget draws this row at 25 cells in a 24 cell pane.
   const wide = buildGraph({

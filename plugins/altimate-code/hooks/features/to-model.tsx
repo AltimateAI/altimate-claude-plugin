@@ -911,7 +911,13 @@ function withoutVersion(parts: string[], name: string): string[] {
   return at > 0 ? parts.slice(0, at) : parts
 }
 
-type GraphNode = { unique_id?: string; name?: string; package_name?: string; resource_type?: string; fqn?: string[]; depends_on?: { nodes?: string[] } }
+/** The version label a selector puts after the model's name (`order_totals.v1.5` gives `1.5`), or undefined for a bare name. */
+function versionLabel(parts: string[], name: string): string | undefined {
+  const at = parts.findIndex((part, index) => index > 0 && /^v/.test(part) && matchesPart(parts[index - 1]!, name))
+  return at > 0 ? parts.slice(at).join('.').slice(1) : undefined
+}
+
+type GraphNode = { unique_id?: string; version?: string | number; name?: string; package_name?: string; resource_type?: string; fqn?: string[]; depends_on?: { nodes?: string[] } }
 
 /**
  * Whether the project's manifest shows the model reachable from what a graph selector on another package or model names, in
@@ -933,8 +939,12 @@ async function manifestReaches($: EngineInterface, at: SelectorTarget, name: str
   const body = parsed[3]!.replace(/^(?:fqn|model):/, '')
   const pkg = /^package:(.*)$/.exec(body)
   if (!pkg && /^[A-Za-z_]+:|[\\/]/.test(body)) return false
-  const parts = pkg ? [] : withoutVersion(body.replace(/\.sql$/, '').split('.'), at.fqn.at(-1)!)
-  const seeds = all.filter(node => (pkg ? matchesPart(pkg[1]!, node.package_name ?? '') : parts.length > 1 && node.resource_type !== 'test' && matchesPart(parts[0]!, node.package_name ?? '') && (parts.length === 2 ? matchesPart(parts[1]!, node.name ?? '') : sameParts(parts, node.fqn ?? []))))
+  const dotted = pkg ? [] : body.replace(/\.sql$/, '').split('.')
+  const parts = withoutVersion(dotted, at.fqn.at(-1)!)
+  // A version-qualified selector seeds only that version's node. A bare name of a versioned model is every version: dbt
+  // matches it against the model's name with the version left off.
+  const label = versionLabel(dotted, at.fqn.at(-1)!)
+  const seeds = all.filter(node => (label === undefined || String(node.version) === label) && (pkg ? matchesPart(pkg[1]!, node.package_name ?? '') : parts.length > 1 && node.resource_type !== 'test' && matchesPart(parts[0]!, node.package_name ?? '') && (parts.length === 2 ? matchesPart(parts[1]!, node.name ?? '') : sameParts(parts, node.fqn ?? []))))
   const own = all.find(node => node.resource_type === 'model' && node.package_name === at.fqn![0] && node.name === name)
   if (seeds.length === 0 || !own) return false
   const parents = new Map<string, string[]>()

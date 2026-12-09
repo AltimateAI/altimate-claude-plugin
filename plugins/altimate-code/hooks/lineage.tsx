@@ -2072,7 +2072,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       if (view !== 'ends' && view !== 'list') return false
       // Pressing changes the pane only when the folded drawing of this side hides something, whatever it is drawn as now.
       if (view === 'ends') return (drawn?.folded[side].length ?? 0) > 0 || (expanded[side] && foldedOf(endsView(graph, focus.model, { capUp: BOX_CAP, capDown: BOX_CAP }))[side].length > 0)
-      const art = (open: boolean) => JSON.stringify((side === 'up' ? upstreamArt(graph, focus.model, open, width - 4) : downstreamArt(graph, focus.model, open, width - 4)).map(row => row.map(cell => cell.text)))
+      const art = (open: boolean) => JSON.stringify((side === 'up' ? upstreamArt(graph, focus.model, open, Math.max(1, width - 4)) : downstreamArt(graph, focus.model, open, Math.max(1, width - 4))).map(row => row.map(cell => cell.text)))
       return art(false) !== art(true)
     }
     if (onDesktop) {
@@ -2377,11 +2377,11 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           <Box flexDirection="column" gap={1}>
             <Box flexDirection="column">
               <Text dimColor>UPSTREAM · {source}</Text>
-              {upstreamArt(graph, focus.model, expanded.up, width - 4).map((row, i) => drawRow(ui, $, graph, row, `up-${i}`))}
+              {upstreamArt(graph, focus.model, expanded.up, Math.max(1, width - 4)).map((row, i) => drawRow(ui, $, graph, row, `up-${i}`))}
             </Box>
             <Box flexDirection="column">
               <Text dimColor>DOWNSTREAM · {source}</Text>
-              {downstreamArt(graph, focus.model, expanded.down, width - 4).map((row, i) => drawRow(ui, $, graph, row, `down-${i}`))}
+              {downstreamArt(graph, focus.model, expanded.down, Math.max(1, width - 4)).map((row, i) => drawRow(ui, $, graph, row, `down-${i}`))}
             </Box>
           </Box>
         )}

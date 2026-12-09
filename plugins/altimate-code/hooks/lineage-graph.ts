@@ -939,13 +939,25 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false,
   // Every width below is in terminal cells (a CJK name takes two per character), and `width` budgets the whole row,
   // the focus name included: it is cut when it alone would leave the rest no room.
   const fit = (text: string, room: number) => (room >= 1 ? cellFit(text, room) : '')
+  const spaces = (count: number) => ' '.repeat(Math.max(0, count))
   if (direct.length === 0) {
     const name = width > 0 ? fit(focus.name, width - 2) : focus.name
     const note = width > 0 ? fit(' nothing reads this model', width - 2 - cells(name)) : ' nothing reads this model'
-    return [[{ text: '■ ', color: 'warning' }, { text: name, color: 'warning', bold: true }, ...(note ? [{ text: note, dim: true }] : [])]]
+    return [[{ text: width === 1 ? '■' : '■ ', color: 'warning' }, { text: name, color: 'warning', bold: true }, ...(note ? [{ text: note, dim: true }] : [])]]
   }
   // Drawn in the order the links were found, the order d walks them.
   const shown = expanded ? direct : direct.slice(0, direct.length > 4 ? 3 : 4)
+  // Below the room the focus mark, one cell of its name and the arrow need, the layout degrades: the focus name goes first,
+  // then the arrow, and the child is cut to what is left, so no row is ever wider than `width`.
+  if (width > 0 && width < 8) {
+    const lead = width >= 6 ? '■ ─▶ ' : width >= 3 ? '■ ' : ''
+    const rows: Segment[][] = shown.map((child, i) => {
+      const name = { text: cellFit(label(child), width - cells(lead)), node: child.id, color: child.type === 'exposure' ? 'suggestion' : undefined }
+      return i === 0 && lead ? [{ text: lead, color: 'warning' }, name] : [{ text: spaces(cells(lead)) }, name]
+    })
+    if (direct.length > shown.length) rows.push([{ text: spaces(cells(lead)) }, { text: fit(`${direct.length - shown.length} more`, width - cells(lead)), dim: true }])
+    return rows
+  }
   // Names that would make a row wider than the pane are cut with an ellipsis, as upstream's are. One cell budget covers
   // the whole row: the prefix and arrow, the child's column, the second arrow and every tail with its separators.
   const widest = (cap: number) => Math.max(...shown.map(node => Math.min(cap, cells(label(node)))))
@@ -953,7 +965,6 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false,
   const focusName = width > 0 ? fit(focus.name, width - 6 - Math.min(widest(Infinity), 8)) || '…' : focus.name
   const focusCells = cells(focusName)
   const fixed = focusCells + 6
-  const spaces = (count: number) => ' '.repeat(Math.max(0, count))
   // What reads a child: dashboards first, then its models, then other nodes. Names are cut to `cap`; counts are not.
   const tailOf = (child: GraphNode, cap: number): Segment[][] => {
     const next = kids(child.id)
