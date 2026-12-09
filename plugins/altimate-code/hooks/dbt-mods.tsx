@@ -1933,9 +1933,10 @@ const scratchCompiled = new Set<string>()
 
 /** The plugin's own folder for the model compiles at `target`: one per target, whatever characters its name has. */
 async function graphScratchOf($: EngineInterface, root: string, target: string | null): Promise<string> {
-  const name = (target ?? '').replace(/[^A-Za-z0-9_-]/g, '_')
-  // A name that sanitizing changes gets a hash of the original, so two targets never share a folder.
-  const tag = target === null || target === '' ? 'default' : name === target ? `t-${name}` : `t-${name}-${[...target].reduce((sum, ch) => (Math.imul(sum, 31) + ch.charCodeAt(0)) >>> 0, 7).toString(36)}`
+  // A plain name (letters, digits, underscore) is kept as `t-<name>`; any other is `x-<hex of its UTF-8 bytes>`. The two forms
+  // never overlap and hex is one-to-one, so two targets never share a folder.
+  const hex = (text: string) => [...new TextEncoder().encode(text)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+  const tag = target === null || target === '' ? 'default' : /^[A-Za-z0-9_]+$/.test(target) ? `t-${target}` : `x-${hex(target)}`
   return `${await scratchOf($, root)}/sql-graph/${tag}`
 }
 

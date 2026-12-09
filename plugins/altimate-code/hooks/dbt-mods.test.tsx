@@ -1972,21 +1972,25 @@ test('the /sql-graph compile selects the model and its ancestors, at the session
 })
 
 test('the /sql-graph compile of each target runs in its own folder, whatever the target\'s name', async ($, on) => {
-  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod', 'qa.eu-1', 'qa_eu-1'] } })
+  // `.` and `_-7b`, and `qa.eu-1` and `qa_eu-1`, are pairs a lossy name could fold together.
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod', 'qa.eu-1', 'qa_eu-1', '.', '_-7b'] } })
   const folder = (target: string) => `${ROOT}/target/.altimate-plugin/sql-graph/${target}`
-  for (const [target, model] of [['prod', 'orders'], ['dev', 'fct_orders'], ['qa.eu-1', 'orders'], ['qa_eu-1', 'orders']] as const) {
+  for (const [target, model] of [['prod', 'orders'], ['dev', 'fct_orders'], ['qa.eu-1', 'orders'], ['qa_eu-1', 'orders'], ['.', 'orders'], ['_-7b', 'orders']] as const) {
     await $.command.run({ command: 'target', args: target })
     await $.command.run({ command: 'sql-graph', args: model })
     await clock.settle()
   }
   const compiles = runs.filter(argv => argv[1] === 'compile')
   const pathOf = (argv: string[]) => argv[argv.indexOf('--target-path') + 1]!
-  expect(compiles.map(argv => argv[argv.indexOf('--target') + 1])).toEqual(['prod', 'dev', 'qa.eu-1', 'qa_eu-1'])
+  expect(compiles.map(argv => argv[argv.indexOf('--target') + 1])).toEqual(['prod', 'dev', 'qa.eu-1', 'qa_eu-1', '.', '_-7b'])
   expect(pathOf(compiles[0]!)).toBe(folder('t-prod'))
   expect(pathOf(compiles[1]!)).toBe(folder('t-dev'))
-  // A name with characters outside [A-Za-z0-9_-] gets a safe folder name that no other target's shares.
-  expect(pathOf(compiles[2]!).slice(folder('').length)).toMatch(/^t-qa_eu-1-[a-z0-9]+$/)
-  expect(new Set(compiles.map(pathOf)).size).toBe(4)
+  // Any other name is its exact bytes in hex: safe for a folder, and never another target's folder.
+  expect(pathOf(compiles[2]!)).toBe(folder('x-71612e65752d31'))
+  expect(pathOf(compiles[3]!)).toBe(folder('x-71615f65752d31'))
+  expect(pathOf(compiles[4]!)).toBe(folder('x-2e'))
+  expect(pathOf(compiles[5]!)).toBe(folder('x-5f2d3762'))
+  expect(new Set(compiles.map(pathOf)).size).toBe(6)
 })
 
 test('the /sql-graph compile writes only to the plugin\'s own folder: the project\'s manifest and its compiled SQL stay as they were', async ($, on) => {
