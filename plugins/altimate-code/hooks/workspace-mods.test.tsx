@@ -199,6 +199,17 @@ kitTest('the desktop app, which starts its session non-interactively and attache
   expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(1)
 })
 
+kitTest('two clients attaching at once are told once between them', { options: { dbt_mods: false } }, async ($: any, on: any) => {
+  const clock = mock.clock(on)
+  const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
+  on('session.attach', (_: unknown, e: { clientId: string }) => ({ clientId: e.clientId }))
+  await $.session.start({ cwd: '/repo', surface: null, isInteractive: false })
+  await clock.settle()
+  await Promise.all([$.session.attach({ surface: 'desktop', clientId: 'desktop:a' }), $.session.attach({ surface: 'desktop', clientId: 'desktop:b' })])
+  await clock.settle()
+  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(1)
+})
+
 kitTest('the notice is not shown when the switch is set, either way', { options: { dbt_mods: false, workspaceMods: false } }, async ($: any, on: any) => {
   const clock = mock.clock(on)
   const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })

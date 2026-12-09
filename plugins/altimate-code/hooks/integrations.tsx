@@ -65,7 +65,16 @@ const errorDetails = atom({ plugin: 'altimate-code', key: 'errorDetails' } as co
 const offerKey = (one: Provider) => [one.state, (one.found?.source ?? one.source)?.label ?? '', (one.found?.account ?? one.account) ?? ''].join('|')
 
 /** Tells, once, a person who used the workspace Mods before they were switched off by default how to turn them back on. */
-async function workspaceModsNotice($: EngineInterface) {
+// Starts and attaches that arrive while the notice is being checked share that one check and write; a later one reads the stored mark.
+let noticeClaim: Promise<void> | null = null
+const workspaceModsNotice = ($: EngineInterface) =>
+  (noticeClaim ??= workspaceModsNoticeOnce($)
+    .catch(() => {})
+    .finally(() => {
+      noticeClaim = null
+    }))
+
+async function workspaceModsNoticeOnce($: EngineInterface) {
   const kept = async (key: string) => (await Promise.resolve().then(() => $.store.get(key)).catch(() => null)) ?? null
   if ((await kept(MODS_NOTICE_KEY)) === true) return
   const saved = await kept(DISMISSED_KEY)
