@@ -103,7 +103,7 @@ Manually:
 
 ```bash
 # From the repo root, install the plugin as a local marketplace source
-claude plugin marketplace add .
+claude plugin marketplace add ./
 claude plugin install altimate-code@altimate-claude-plugin
 # Use claude to smoke the routing you changed
 ```
