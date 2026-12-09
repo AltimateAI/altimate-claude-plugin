@@ -153,7 +153,7 @@ In a project linked to an Altimate workspace, the workspace keeps a shared proje
 |---|---|---|
 | What altimate-code learns while it runs delegated tasks in the project (facts about the project, its conventions, corrections) | Your Altimate workspace's project memory | Everyone in the workspace, in the CLI, the IDE extension and Studio; altimate-code uses it in their sessions |
 | A memory you ask Claude to save (Claude shows you the workspace, the memory id and the exact text first) | Your Altimate workspace's project memory | Everyone in the workspace |
-| Memory already on your machine when you link | Stays on your machine: Claude links with `ALTIMATE_DISABLE_MEMORY=1`, so the link uploads none of it | Only you, until you run `altimate workspace sync` |
+| Memory already on your machine when Claude links the project | Stays on your machine: Claude links with `ALTIMATE_DISABLE_MEMORY=1`, so the link uploads none of it. A plain `altimate link` you run in a terminal uploads it unless you set `ALTIMATE_DISABLE_MEMORY=1` for that command | Only you, until you run `altimate workspace sync` or link without that setting |
 
 The workspace tools (`workspace_context`, `workspace_skill`, `workspace_execute`) read memory and never write it. Set `ALTIMATE_DISABLE_MEMORY=1` in the environment Claude Code starts in to keep memory off: altimate-code then saves nothing to the workspace's memory and syncs none.
 
