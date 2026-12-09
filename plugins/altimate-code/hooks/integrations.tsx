@@ -1976,8 +1976,10 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
   // Nothing dbt itself reported (a command the permission check refused, a missing binary): no band.
   if (failures.length === 0) return null
   // The command as shown and sent: a value set in it (DB_PASSWORD=… dbt run) is a value of the profile too.
+  // Redacted before the clock read, as before: a profile reload during that wait must not change what is redacted.
+  const redacted = redactValues(command)
   const nowMs = await $.clock.now()
-  const view: FailureView = { command: redactValues(command), root, verb, select, options, failures, at: nowMs }
+  const view: FailureView = { command: redacted, root, verb, select, options, failures, at: nowMs }
   // A run that finished after a /clear belongs to the conversation that ran it.
   if (dbtModsGeneration !== mineGeneration) return null
   bandTurn.set(`failure:${view.at}:${view.command}`, turnNo)
