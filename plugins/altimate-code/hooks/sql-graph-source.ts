@@ -299,7 +299,7 @@ export async function localGraph($: EngineInterface, model: string, file: string
     }
     const build = async (seen: Exclude<Awaited<ReturnType<typeof look>>, 'large'>, note?: string): Promise<LocalGraph> => {
       // The model is named as the manifest names it, not as it was typed (a path, another case).
-      const graph = await buildGraph(seen.sql!, seen.node!.name ?? model, seen.node!.unique_id, catalogOf($, seen.loaded!, root, pkg, scan), seen.loaded!.brackets, seen.loaded!.fold)
+      const graph = await buildGraph(seen.sql!, seen.node!.name ?? model, seen.node!.unique_id, catalogOf($, seen.loaded!, root, pkg, scan), seen.loaded!.brackets, seen.loaded!.fold, false)
       return graph ? { graph, root, brackets: seen.loaded!.brackets, ...(note ? { note } : {}) } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
     }
     // The project's own compiled SQL first.

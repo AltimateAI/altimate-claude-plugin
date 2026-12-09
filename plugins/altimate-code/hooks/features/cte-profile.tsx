@@ -404,12 +404,12 @@ async function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Tex
   const bar = (row: CteRow) => (row.marginalMs !== undefined && top > 0 ? '█'.repeat(Math.max(row.marginalMs > 0 ? 1 : 0, Math.round((row.marginalMs / top) * 8))) : '')
   const file = fileOf(state)
   const source = chosen && state.showSql && file ? await $.fs.read(file).catch(() => null) : null
-  const span = chosen && source !== null ? cteSpan(String(source), chosen.name, chosen.line, state.brackets) : null
+  const span = chosen && source !== null ? cteSpan(String(source), chosen.name, chosen.line, state.brackets, true) : null
   const select = (id: string) => later($, () => setState($, prev => ({ ...prev, selected: id, showSql: true, note: null })))
   const copy = (press: any) =>
     later($, async () => {
       const fresh = file ? await $.fs.read(file).catch(() => null) : null
-      const lines = fresh !== null ? cteSpan(String(fresh), chosen!.name, chosen!.line, state.brackets) : null
+      const lines = fresh !== null ? cteSpan(String(fresh), chosen!.name, chosen!.line, state.brackets, true) : null
       const text = lines?.text ?? chosen!.name
       const result = await $.ui.copy({ text, surface: press?.surface })
       await setState($, prev => ({ ...prev, note: result.isCopied ? `Copied ${chosen!.name}${lines ? ` (lines ${lines.start}-${lines.end})` : ''} to the clipboard.` : `Could not copy: ${result.reason}.` }))

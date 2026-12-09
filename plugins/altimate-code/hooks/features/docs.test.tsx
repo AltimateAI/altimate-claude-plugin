@@ -2371,6 +2371,22 @@ test('one /propagate request lists the schema folders and reads each schema file
   expect(reads.filter(path => path === parent)).toHaveLength(1)
 })
 
+test('one /propagate request reads a schema file once when the model and its upstream parent share it and the manifest records it', async ($, on) => {
+  const shared = `${ROOT}/models/schema.yml`
+  const files: Record<string, string> = {
+    [shared]: 'models:\n  - name: orders\n    columns:\n      - name: status\n  - name: stg_orders\n    columns:\n      - name: status\n        description: Where the order stands.\n',
+  }
+  const listing = { [`${ROOT}/models`]: [{ name: 'schema.yml', kind: 'file' }] }
+  const manifest: Record<string, Record<string, unknown>> = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '' })
+  manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], patch_path: 'shop://models/schema.yml', columns: { status: { name: 'status', description: '' } } }
+  manifest['model.shop.orders'] = { ...manifest['model.shop.orders'], patch_path: 'shop://models/schema.yml' }
+  const { reads, lists } = await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE(), manifest, compiledSql: 'select status from "db"."main"."stg_orders"', files, listing })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('stg_orders.status, which says "Where the order stands."')
+  expect(lists.filter(path => path === `${ROOT}/models`)).toHaveLength(1)
+  expect(reads.filter(path => path === shared)).toHaveLength(1)
+})
+
 for (const gone of ['deleted', 'moved']) {
   test(`a downstream column whose recorded schema file is ${gone} is read from the schema file that describes it now`, async ($, on) => {
     const old = `${ROOT}/models/old.yml`

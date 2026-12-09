@@ -432,38 +432,47 @@ test('a config hook holding its own {{ }} does not hide the CTEs after it', () =
   expect(cteSpan(sql, 'b')).not.toBeNull()
 })
 
-test('separate literals that hold a matching opener and closer are not one Jinja block', () => {
-  for (const [open, close] of [['{{', '}}'], ['{%', '%}'], ['{#', '#}']]) {
-    const sql = `select '${open}' as opening, '${close}' as closing`
-    expect(jinjaSpans(sql)).toEqual([])
-    expect(withoutJinja(sql)).toBe(sql)
-    expect(analyse(sql).items?.map(item => item.name)).toEqual(['opening', 'closing'])
-    expect(blanked(sql)).toHaveLength(sql.length)
+test('compiled SQL has no Jinja: a literal opener and closer are plain text, however they are written', () => {
+  for (const [open, close] of [['{{', '}}'], ['{%', '%}'], ['{#', '#}'], ["{{ ", " }}"], ["{% start", "end %}"], ["{{- ", " -}}"], ["{# note", "more #}"]]) {
+    for (const quote of ["'", '"']) {
+      const sql = `select ${quote}${open}${quote} as opening, ${quote}${close}${quote} as closing`
+      expect(jinjaSpans(sql, false), sql).toEqual([])
+      expect(blanked(sql, false, false)).toHaveLength(sql.length)
+      expect(analyse(sql).items?.map(item => item.name), sql).toEqual(['opening', 'closing'])
+    }
   }
-  // The same in a double-quoted name, and with a real block after them.
-  expect(jinjaSpans('select "{{" as a, "}}" as b')).toEqual([])
-  const real = "select '{{' as a, '}}' as b, {{ ref('x') }} as c"
-  expect(jinjaSpans(real)).toEqual([[real.indexOf('{{ ref'), real.length - ' as c'.length]])
-  // Genuine Jinja inside a string is still Jinja.
-  expect(jinjaSpans("select '{{ var(\"x\") }}' as v")).toHaveLength(1)
-  expect(jinjaSpans("select '{{ var('x') }}' as v")).toHaveLength(1)
+  // Even a complete block is text there: compiled SQL holds what dbt rendered, and a string may spell anything.
+  const real = "select '{{ ref('x') }}' as a, 1 as b"
+  expect(jinjaSpans(real, false)).toEqual([])
+  expect(blanked(real, false, false)).toHaveLength(real.length)
+  // A comment that spells an opener is a comment, and the CTE after it is found.
+  const commented = "with a as (select 1 as x) -- {%\nselect * from a"
+  expect(jinjaSpans(commented, false)).toEqual([])
+  expect(cteSpan(commented, 'a', undefined, false, false)?.text).toBe('a as (select 1 as x)')
+  expect(cteSpan("with a as (select '{{' as m), b as (select 2) select * from b", 'b', undefined, false, false)?.text).toBe('b as (select 2)')
 })
 
-test('separate literals whose delimiters carry padding or words are not one Jinja block', () => {
-  for (const [open, close] of [["'{{ '", "' }}'"], ["'{% start'", "'end %}'"], ["'{{- '", "' -}}'"], ["'{# note'", "'more #}'"], ['"{{ "', '" }}"']]) {
-    const sql = `select ${open} as opening, ${close} as closing`
-    expect(jinjaSpans(sql), sql).toEqual([])
-    expect(withoutJinja(sql)).toBe(sql)
-    expect(analyse(sql).items?.map(item => item.name)).toEqual(['opening', 'closing'])
-  }
-  // A real block after them is still found.
-  const real = "select '{{ ' as a, ' }}' as b, {{ ref('x') }} as c"
-  expect(jinjaSpans(real)).toEqual([[real.indexOf('{{ ref'), real.length - ' as c'.length]])
-  // Real Jinja inside a string stays Jinja, whether it closes in the string or uses the string's quote.
-  expect(jinjaSpans("select '{{ var(\"x\") }}' as v")).toHaveLength(1)
-  expect(jinjaSpans("select '{{ var('x') }}' as v")).toHaveLength(1)
-  expect(jinjaSpans("select '{{ this }} t' as v")).toEqual([[8, 18]])
-  expect(jinjaSpans("select '{% if a == 'b' %}c{% endif %}' as v")).toHaveLength(2)
+test('raw model source is read as Jinja, including inside a quoted string, as dbt renders it', () => {
+  // `{{ '(' }}` renders to a quoted parenthesis: the block is Jinja, so its inner parenthesis is not SQL.
+  const expression = "with x as (select '{{ '(' }}' as v) select * from x"
+  expect(jinjaSpans(expression, true)).toEqual([[expression.indexOf('{{'), expression.indexOf('}}') + 2]])
+  expect(cteSpan(expression, 'x')?.text).toBe("x as (select '{{ '(' }}' as v)")
+  expect(cteSpan(expression, 'x', undefined, false, true)?.text).toBe("x as (select '{{ '(' }}' as v)")
+  // The same text read as compiled SQL has no block, and the inner quote ends the string, so it is not balanced.
+  expect(jinjaSpans(expression, false)).toEqual([])
+  // Delimiters that dbt pairs across two quoted strings are one block in raw source.
+  expect(jinjaSpans("select '{{ ' as a, ' }}' as b", true)).toHaveLength(1)
+  // A real block after literal-looking text is still found, and Jinja inside a string is Jinja.
+  expect(jinjaSpans("select '{{ var(\"x\") }}' as v", true)).toHaveLength(1)
+  expect(jinjaSpans("select '{{ var('x') }}' as v", true)).toHaveLength(1)
+  expect(jinjaSpans("select '{{ this }} t' as v", true)).toEqual([[8, 18]])
+  expect(jinjaSpans("select '{% if a == 'b' %}c{% endif %}' as v", true)).toHaveLength(2)
+  // An opener that never closes is text in raw source too.
+  expect(jinjaSpans("select '{{' as m, a from t", true)).toEqual([])
+  // Hooks nest: the outer block holds the inner one, and a quoted string in a hook does not end it.
+  const hooks = "{{ config(pre_hook=\"insert into t select '{{ this }}'\") }}\nwith x as (select 1) select * from x"
+  expect(jinjaSpans(hooks, true)).toEqual([[0, hooks.indexOf('\n')]])
+  expect(cteSpan(hooks, 'x')?.text).toBe('x as (select 1)')
 })
 
 test('a } or %} inside a dict literal of a Jinja tag does not end the block early', () => {

@@ -344,7 +344,12 @@ describe('a column looked up by name', () => {
     expect(outputColumnCount("{{ {'a': {'b': 1}} }}\nselect a, b from t")).toBe(2)
     expect(outputColumnCount("select a, {{ {'a': {'b': 1}}['a'] }} as b from t")).toBeNull()
     expect(outputColumnCount('select a, {{ unclosed from t')).toBeNull()
-    expect(outputColumnCount("select '{{' as opening, '}}' as closing from t")).toBe(2)
+  })
+
+  test('Jinja inside a quoted string is one block with its own quotes, as dbt renders it', () => {
+    expect(outputColumnCount("select '{{ '(' }}' as v, b from t")).toBe(2)
+    expect(outputColumnCount("select '{{ ', ' }}' as v, b from t")).toBe(2)
+    expect(outputColumnCount("select 'it\\'s' as v, '{{ var(\"x\") }}' as w, b from t")).toBe(3)
   })
 
   test('a Jinja opener inside a string or a comment of the select list is text', () => {

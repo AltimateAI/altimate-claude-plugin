@@ -351,7 +351,7 @@ function selectListLength(sql: string, brackets: boolean): number | null {
   let filled = false
   const bracketName = new RegExp(BRACKET_NAME, 'y')
   // The Jinja blocks, by where each starts.
-  const jinja = new Map(jinjaSpans(sql))
+  const jinja = new Map(jinjaSpans(sql, true))
   for (let i = 0; i < n; ) {
     const ch = sql[i]!
     const two = sql.slice(i, i + 2)
@@ -395,6 +395,12 @@ function selectListLength(sql: string, brackets: boolean): number | null {
     if (ch === "'" || ch === '"' || ch === '`') {
       let j = i + 1
       for (; j < n; j++) {
+        // Jinja inside the string is one block, read before the string's own quotes: `'{{ '(' }}'` is one string.
+        const inside = jinja.get(j)
+        if (inside !== undefined) {
+          j = inside - 1
+          continue
+        }
         // A backslash escapes the next character of a single-quoted string, as every other scanner reads it.
         if (ch === "'" && sql[j] === '\\') {
           j++

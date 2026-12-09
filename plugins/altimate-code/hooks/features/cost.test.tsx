@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock, test as kitTest } from 'claude-code/testing'
 
 import type { EngineInterface } from 'claude-code'
 
@@ -6,6 +6,23 @@ import { scalesLinearly } from '../scaling.testkit'
 import { formatBytes, inlineSql, newLook, sessionDir, setBudgetClock } from './cost'
 
 const ROOT = '/repo'
+
+// A test that holds the folder budget's clock still puts the process clock back when it ends, whether it passes or fails.
+type Body = ($: any, on: any) => Promise<void> | void
+const restoring =
+  (body: Body): Body =>
+  async ($, on) => {
+    try {
+      return await body($, on)
+    } finally {
+      setBudgetClock()
+    }
+  }
+const test = (name: string, ...rest: [Body] | [{ timeoutMs?: number; options?: Readonly<Record<string, string | number | boolean | readonly string[]>> }, Body]) => {
+  const [config, body] = rest.length === 2 ? rest : [{}, rest[0]]
+  return kitTest(name, config, restoring(body) as any)
+}
+
 const GIB = 1024 ** 3
 
 type Options = {

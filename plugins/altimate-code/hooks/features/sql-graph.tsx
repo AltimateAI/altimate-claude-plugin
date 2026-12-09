@@ -117,8 +117,8 @@ export async function modelOf($: EngineInterface, file: string): Promise<string 
 }
 
 /** How many CTEs a model's SQL defines: `with a as (…), b (c) as (…)`; comments and strings are not read. */
-export function cteCount(sql: string, brackets = false): number {
-  const bare = blanked(sql, brackets)
+export function cteCount(sql: string, brackets = false, jinja = true): number {
+  const bare = blanked(sql, brackets, jinja)
   const name = brackets ? /"[^"]+"|`[^`]+`|\[[^\]]+\]|\w+/.source : /"[^"]+"|`[^`]+`|\w+/.source
   const cte = new RegExp(String.raw`(?:\bwith\s+(?:recursive\s+)?|,\s*)(?:${name})\s*(?:\([^)]*\)\s*)?as\s*(?:not\s+materialized\s+|materialized\s+)?\(`, 'gi')
   return [...bare.matchAll(cte)].length
@@ -227,7 +227,7 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
       // The lines of a CTE are shown only from a file whose own dbt project is the one the graph came from.
       const text = own && (await projectRoot($, own, true).catch(() => null)) === normalize(built.root) ? await $.fs.read(own).catch(() => null) : null
       const spans: Record<string, { start: number; end: number; text: string }> = {}
-      if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name, undefined, built.brackets); if (span) spans[node.id] = span }
+      if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name, undefined, built.brackets, true); if (span) spans[node.id] = span }
       await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: built.note ?? null, source: 'local' })
       outcome = 'shown'
     }

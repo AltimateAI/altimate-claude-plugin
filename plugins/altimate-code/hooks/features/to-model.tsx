@@ -9,7 +9,7 @@ import { parseDbtCommand } from '../dbt-command'
 import { commandDir, normalize, projectRoot } from '../bash-edits'
 import { fileBrackets } from '../sql-graph-source'
 import { dbtModsScrubReady } from '../dbt-mods'
-import { dbtPieces, dbtVerdict, launcherMoves, projectDirOf, scrubDbt, stripAnsi } from '../dbt-mods-core'
+import { dbtPieces, dbtVerdict, launcherMoves, projectDirOf, scrubDbt, stripAnsi, targetFolder } from '../dbt-mods-core'
 import { desktopTable } from '../desktop-table'
 import { isApp, paneHeader } from '../desktop-kit'
 import { openReport } from '../task-impact'
@@ -506,7 +506,7 @@ const ENDS_IN_KEYWORD = new RegExp(String.raw`(?:^|[^\w$.])(?<!\.\s*)(?:and|or|n
 /** The output column names of a model's one select; null when they cannot be told (a CTE, a star, a set operation). */
 function columnNames(sql: string, brackets = false): string[] | null {
   // Jinja is not SQL: a hook's or a macro's select is not the model's.
-  const text = withoutJinja(stripComments(sql))
+  const text = stripComments(withoutJinja(sql))
   // One plain select: a CTE, a subquery, a set operation or a star leaves the names unknown.
   const bare = text.replace(/'[^']*'/g, "''")
   if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(bare) || /(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\s*\*/i.test(bare)) return null
@@ -743,7 +743,10 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   // A membership selector (`tag:`, `config.materialized:`, `state:`) may or may not hold the model: only dbt's own line for it can say.
   // A graph operator (`source:raw+`, `+exposure:x`, `@x`) can reach this model as a descendant or ancestor of what it names.
   // Without one, dbt's membership methods are the only ones: a name, fqn, path, file, package, source or other resource selector that is not this model's never does.
-  const membership = (word: string) => (graphOperator(word) && !otherPackage(word, where)) || /^(?:\d*\+|@)?(?:tag|config(?:\.[\w.]+)?|state|result|resource_type|access|group|version|test_type|test_name):/.test(word)
+  // A graph selection on another package or model counts only when the manifest shows this model reached from it.
+  const proven = new Set<string>()
+  for (const one of runs) for (const word of words(one)) if (graphOperator(word) && otherPackage(word, where) && (await manifestReaches($, where, view.name, word))) proven.add(word)
+  const membership = (word: string) => (graphOperator(word) && (!otherPackage(word, where) || proven.has(word))) || /^(?:\d*\+|@)?(?:tag|config(?:\.[\w.]+)?|state|result|resource_type|access|group|version|test_type|test_name):/.test(word)
   const mayHold = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one) || words(one).every(membership))
   // A run in another project, or where the shell was not known, says nothing about this model.
   const base = began.cwd ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'
@@ -906,6 +909,57 @@ export function selectsModel(word: string, name: string, at: SelectorTarget, onl
 function withoutVersion(parts: string[], name: string): string[] {
   const at = parts.findIndex((part, index) => index > 0 && /^v/.test(part) && matchesPart(parts[index - 1]!, name))
   return at > 0 ? parts.slice(0, at) : parts
+}
+
+type GraphNode = { unique_id?: string; name?: string; package_name?: string; resource_type?: string; fqn?: string[]; depends_on?: { nodes?: string[] } }
+
+/**
+ * Whether the project's manifest shows the model reachable from what a graph selector on another package or model names, in
+ * the operator's direction (`pkg+`, `+pkg`, `n+pkg`, `@pkg`): a package's nodes, or one model of it. The model is the one of
+ * the project's own package, never an unrelated one of the same name; false when the manifest cannot say.
+ */
+async function manifestReaches($: EngineInterface, at: SelectorTarget, name: string, word: string): Promise<boolean> {
+  if (!at.owner || !at.fqn) return false
+  const yml = String((await $.fs.read(`${at.owner}/dbt_project.yml`).catch(() => '')) ?? '')
+  let raw: { nodes?: Record<string, GraphNode>; sources?: Record<string, GraphNode>; parent_map?: Record<string, string[]> }
+  try {
+    raw = JSON.parse(String(await $.fs.read(`${targetFolder(at.owner, yml)}/manifest.json`)))
+  } catch {
+    return false
+  }
+  const all = Object.entries({ ...raw.nodes, ...raw.sources }).map(([id, node]) => ({ ...node, unique_id: node.unique_id ?? id }))
+  const parsed = /^(?:(\d*)\+|(@))?([^+]*?)(?:\+(\d*))?$/.exec(word)
+  if (!parsed) return false
+  const body = parsed[3]!.replace(/^(?:fqn|model):/, '')
+  const pkg = /^package:(.*)$/.exec(body)
+  if (!pkg && /^[A-Za-z_]+:|[\\/]/.test(body)) return false
+  const parts = pkg ? [] : withoutVersion(body.replace(/\.sql$/, '').split('.'), at.fqn.at(-1)!)
+  const seeds = all.filter(node => (pkg ? matchesPart(pkg[1]!, node.package_name ?? '') : parts.length > 1 && node.resource_type !== 'test' && matchesPart(parts[0]!, node.package_name ?? '') && (parts.length === 2 ? matchesPart(parts[1]!, node.name ?? '') : sameParts(parts, node.fqn ?? []))))
+  const own = all.find(node => node.resource_type === 'model' && node.package_name === at.fqn![0] && node.name === name)
+  if (seeds.length === 0 || !own) return false
+  const parents = new Map<string, string[]>()
+  const link = (child: string, list: string[]) => parents.set(child, [...new Set([...(parents.get(child) ?? []), ...list])])
+  for (const [child, list] of Object.entries(raw.parent_map ?? {})) link(child, list)
+  for (const node of all) link(node.unique_id!, node.depends_on?.nodes ?? [])
+  const children = new Map<string, string[]>()
+  for (const [child, list] of parents) for (const parent of list) children.set(parent, [...(children.get(parent) ?? []), child])
+  const walk = (from: Iterable<string>, edges: Map<string, string[]>, depth: number): Set<string> => {
+    const seen = new Set<string>()
+    let frontier = [...from]
+    for (let step = 0; step < depth && frontier.length > 0; step++) {
+      const next = [...new Set(frontier.flatMap(id => edges.get(id) ?? []))].filter(id => !seen.has(id))
+      for (const id of next) seen.add(id)
+      frontier = next
+    }
+    return seen
+  }
+  const limit = (digits: string | undefined) => (digits ? Number(digits) : Infinity)
+  const start = seeds.map(node => node.unique_id!)
+  const below = walk(start, children, parsed[2] ? Infinity : parsed[4] !== undefined ? limit(parsed[4]) : 0)
+  if (below.has(own.unique_id!)) return true
+  if (parsed[1] !== undefined && walk(start, parents, limit(parsed[1])).has(own.unique_id!)) return true
+  // `@`: the ancestors of everything it selects downstream are selected too.
+  return !!parsed[2] && walk([...start, ...below], parents, Infinity).has(own.unique_id!)
 }
 
 /** Whether a selector is a model, or a whole package (`package:external+`), in another package, with a graph operator on it (`external.order_totals+`): what it reaches may include this model, but dbt's lines for the same name are not this model's. */

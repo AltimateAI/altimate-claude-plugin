@@ -2,8 +2,8 @@
 // column lineage dbt_lineage returns (as structured metadata, or parsed from its text for older
 // altimate-code builds), impact_analysis' severity thresholds, and the desktop SVG.
 
-import { clusters } from './query-wide'
-import { BRACKET_NAME, OPERAND_TAIL, bracketNames, jinjaEnd } from './sql-graph-view'
+import { cellFit, cells, clusters } from './query-wide'
+import { BRACKET_NAME, OPERAND_TAIL, bracketNames, jinjaEnd, jinjaSpans } from './sql-graph-view'
 import type {
   ColumnEdge,
   ColumnLineage,
@@ -615,6 +615,20 @@ export function selectItems(sql: string, brackets = false): Map<string, string> 
   const bracket = new RegExp(BRACKET_NAME, 'y')
   const tokens: Token[] = []
   let depth = 0
+  // A Jinja block inside a quoted text belongs to the Jinja: its own quotes do not end the text.
+  const blocks = new Map(jinjaSpans(sql, true))
+  const quoted = (from: number): string | null => {
+    const quote = sql[from]!
+    if (quote !== "'" && quote !== '"' && quote !== '`') return null
+    for (let j = from + 1; j < sql.length; ) {
+      const block = blocks.get(j)
+      if (block !== undefined) j = block
+      else if (sql[j] !== quote) j++
+      else if (quote !== '`' && sql[j + 1] === quote) j += 2
+      else return sql.slice(from, j + 1)
+    }
+    return null
+  }
   for (let i = 0; i < sql.length; ) {
     const rest = sql.slice(i)
     const skip = /^(--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\})/.exec(rest)
@@ -625,7 +639,8 @@ export function selectItems(sql: string, brackets = false): Map<string, string> 
     }
     bracket.lastIndex = i
     const jinja = rest.startsWith('{{') || rest.startsWith('{%') ? sql.slice(i, jinjaEnd(sql, i)) : null
-    const whole = jinja ? [jinja] : /^('(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`)/.exec(rest) ?? (brackets ? bracket.exec(sql) : null)
+    const text = jinja ?? quoted(i)
+    const whole = text !== null ? [text] : brackets ? bracket.exec(sql) : null
     if (whole) {
       tokens.push({ text: whole[0]!, depth, word: null })
       i += whole[0]!.length
@@ -921,33 +936,44 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false,
   const kids = (one: string) =>
     (graph.children[one] ?? []).map(child => graph.nodes[child]).filter((node): node is GraphNode => !!node && !isTest(node, node.id))
   const direct = kids(id)
-  if (direct.length === 0) return [[{ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true }, { text: ' nothing reads this model', dim: true }]]
+  // Every width below is in terminal cells (a CJK name takes two per character), and `width` budgets the whole row,
+  // the focus name included: it is cut when it alone would leave the rest no room.
+  const fit = (text: string, room: number) => (room >= 1 ? cellFit(text, room) : '')
+  if (direct.length === 0) {
+    const name = width > 0 ? fit(focus.name, width - 2) : focus.name
+    const note = width > 0 ? fit(' nothing reads this model', width - 2 - cells(name)) : ' nothing reads this model'
+    return [[{ text: '■ ', color: 'warning' }, { text: name, color: 'warning', bold: true }, ...(note ? [{ text: note, dim: true }] : [])]]
+  }
   // Drawn in the order the links were found, the order d walks them.
   const shown = expanded ? direct : direct.slice(0, direct.length > 4 ? 3 : 4)
   // Names that would make a row wider than the pane are cut with an ellipsis, as upstream's are. One cell budget covers
   // the whole row: the prefix and arrow, the child's column, the second arrow and every tail with its separators.
-  const fixed = focus.name.length + 6
-  const widest = (cap: number) => Math.max(...shown.map(node => Math.min(cap, label(node).length)))
+  const widest = (cap: number) => Math.max(...shown.map(node => Math.min(cap, cells(label(node)))))
+  // Room kept for the first child when the focus name has to be cut: a short name is shown whole, a long one yields.
+  const focusName = width > 0 ? fit(focus.name, width - 6 - Math.min(widest(Infinity), 8)) || '…' : focus.name
+  const focusCells = cells(focusName)
+  const fixed = focusCells + 6
+  const spaces = (count: number) => ' '.repeat(Math.max(0, count))
   // What reads a child: dashboards first, then its models, then other nodes. Names are cut to `cap`; counts are not.
   const tailOf = (child: GraphNode, cap: number): Segment[][] => {
     const next = kids(child.id)
     const exposures = next.filter(node => node.type === 'exposure')
     const models = next.filter(node => FOLLOWABLE.has(node.type))
-    const parts: Segment[][] = exposures.slice(0, 2).map(node => [{ text: cut(label(node), cap), node: node.id, color: 'suggestion' }])
+    const parts: Segment[][] = exposures.slice(0, 2).map(node => [{ text: cellFit(label(node), cap), node: node.id, color: 'suggestion' }])
     if (exposures.length > 2) parts.push([{ text: `+${exposures.length - 2} dashboards`, color: 'suggestion' }])
-    if (models.length === 1) parts.push([{ text: cut(models[0]!.name, cap), node: models[0]!.id }])
+    if (models.length === 1) parts.push([{ text: cellFit(models[0]!.name, cap), node: models[0]!.id }])
     else if (models.length > 1) parts.push([{ text: `${models.length} more models`, dim: true }])
     // Semantic models, metrics and saved queries read the child too.
     const others = next.length - exposures.length - models.length
     if (others > 0) parts.push([{ text: `${others} other node${others === 1 ? '' : 's'}`, dim: true }])
     return parts
   }
-  const tailWidth = (parts: Segment[][]) => parts.reduce((sum, part) => sum + part.reduce((n, one) => n + one.text.length, 0), 0) + 2 * Math.max(0, parts.length - 1)
+  const tailWidth = (parts: Segment[][]) => parts.reduce((sum, part) => sum + part.reduce((n, one) => n + cells(one.text), 0), 0) + 2 * Math.max(0, parts.length - 1)
   // The tail that fits `room` cells: names cut as short as needed, then trailing parts dropped; null when none fits.
   const fitTail = (child: GraphNode, room: number): Segment[][] | null => {
     const natural = tailOf(child, Infinity)
     if (room === Infinity || tailWidth(natural) <= room) return natural
-    for (let cap = Math.max(...natural.flat().map(one => one.text.length)); cap >= 1; cap--) {
+    for (let cap = Math.max(...natural.flat().map(one => cells(one.text))); cap >= 1; cap--) {
       const parts = tailOf(child, cap)
       if (tailWidth(parts) <= room) return parts
     }
@@ -962,18 +988,18 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false,
   while (width > 0 && cap > 1 && fixed + widest(cap) + reserve > width) cap--
   const column = widest(cap)
   const room = width > 0 ? width - fixed - column - 4 : Infinity
-  const indent = ' '.repeat(focus.name.length + 2)
+  const indent = spaces(focusCells + 2)
   const rows: Segment[][] = shown.map((child, i) => {
     const row: Segment[] =
-      i === 0 ? [{ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true }] : [{ text: indent }]
+      i === 0 ? [{ text: '■ ', color: 'warning' }, { text: focusName, color: 'warning', bold: true }] : [{ text: indent }]
     row.push(
       { text: ' ─▶ ', dim: true },
-      { text: cut(label(child), cap), node: child.id, color: child.type === 'exposure' ? 'suggestion' : undefined },
+      { text: cellFit(label(child), cap), node: child.id, color: child.type === 'exposure' ? 'suggestion' : undefined },
     )
     if (kids(child.id).length > 0) {
       const parts = fitTail(child, room)
       if (parts) {
-        row.push({ text: pad(cut(label(child), cap), column) }, { text: ' ─▶ ', dim: true })
+        row.push({ text: spaces(column - cells(cellFit(label(child), cap))) }, { text: ' ─▶ ', dim: true })
         parts.forEach((part, at) => {
           if (at > 0) row.push({ text: ', ', dim: true })
           row.push(...part)
@@ -989,7 +1015,7 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false,
     rows.push([
       { text: indent },
       { text: ' ─▶ ', dim: true },
-      { text: cut([models ? `${models} more model${models === 1 ? '' : 's'}` : '', others ? `${others} more` : ''].filter(Boolean).join(', '), width > 0 ? Math.max(1, width - fixed) : Infinity), dim: true },
+      { text: fit([models ? `${models} more model${models === 1 ? '' : 's'}` : '', others ? `${others} more` : ''].filter(Boolean).join(', '), width > 0 ? Math.max(1, width - fixed) : Infinity), dim: true },
     ])
   }
   return rows

@@ -2020,6 +2020,19 @@ test('the /sql-graph compile selects the ancestors that are in other packages by
   ])
 })
 
+for (const missing of ['model.shop.not_in_the_manifest', 'snapshot.shop.not_in_the_manifest', 'seed.shop.not_in_the_manifest']) {
+  test(`the /sql-graph compile keeps the one + selector when an ancestor, here ${missing}, is not in the manifest, because dbt alone can name it`, async ($, on) => {
+    const own = Object.fromEntries(Object.entries(MANIFEST.nodes).map(([id, node]) => [id, { ...node, unique_id: id, package_name: 'shop' }]))
+    // The model's own parent reads the one the manifest does not hold: ids of other kinds that are not in it (a macro, a test) are no reason to fall back.
+    const stg = { ...own['model.shop.stg_orders']!, depends_on: { nodes: ['seed.shop.raw_orders', missing, 'macro.shop.helper'] } }
+    const stale = { ...MANIFEST, nodes: { ...own, 'model.shop.stg_orders': stg } }
+    const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev'] }, files: { 'target/manifest.json': JSON.stringify(stale) } })
+    await $.command.run({ command: 'sql-graph', args: 'orders' })
+    await clock.settle()
+    expect(runs.filter(argv => argv[1] === 'compile').map(selectedWords)).toEqual([['+path:models/orders.sql,package:shop']])
+  })
+}
+
 test('the /sql-graph compile of a model with more than 200 ancestors keeps the one + selector', async ($, on) => {
   const count = 250
   const chain = Object.fromEntries(Array.from({ length: count }, (_, at) => [`model.shop.m${at}`, { unique_id: `model.shop.m${at}`, name: `m${at}`, resource_type: 'model', package_name: 'shop', original_file_path: `models/m${at}.sql`, config: {}, columns: {}, depends_on: { nodes: at + 1 < count ? [`model.shop.m${at + 1}`] : [] } }]))

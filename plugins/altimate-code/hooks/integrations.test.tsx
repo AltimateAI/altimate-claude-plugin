@@ -972,6 +972,52 @@ for (const setting of [false, 'false']) {
   })
 }
 
+/** The pane's drawing for a plugin setting the host handed over as it is (the test engine refuses a text one), against a small stand-in for $ that holds one found provider the person dismissed. */
+async function paneWithSetting(setting: unknown, surface: 'desktop' | 'terminal') {
+  const hooks: { event: string; matcher: any; handler: any }[] = []
+  const on: any = (event: string, ...rest: any[]) => (hooks.push({ event, matcher: rest.length > 1 ? rest[0] : undefined, handler: rest[rest.length - 1] }), Promise.resolve())
+  register(on, { workspaceMods: true, integrationsBand: setting } as any)
+  const render = hooks.find(hook => hook.event === 'ui.render' && hook.matcher?.component === 'Pane')!.handler
+  const kept: Record<string, unknown> = {
+    status: { workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers: [provider('github', 'GitHub', 'detected', { source: { kind: 'cli', label: 'gh' } })] },
+    dismissed: { github: 'detected|gh|' },
+  }
+  const $: any = {
+    // A shaped atom (the status) is stored with its shape; the others as they are.
+    state: { get: async (key: { key: string }) => ({ value: key.key === 'status' ? { value: kept.status, shape: 'integrations-status-4' } : kept[key.key] }), set: async () => ({ isSet: true }) },
+    clock: { now: async () => 0 },
+    ui: { resolve: () => ({ Box: 'Box', Text: 'Text', Button: 'Button', Select: 'Select' }) },
+  }
+  return render($, { component: 'Pane', requestId: PANE.requestId, surface })
+}
+
+/** Every element of a drawing with its key and its text. */
+function elementsOf(node: any): { key?: string; props: any; text: string }[] {
+  if (node == null || typeof node !== 'object') return []
+  if (Array.isArray(node)) return node.flatMap(elementsOf)
+  const kids = [...(Array.isArray(node.children) ? node.children : []), ...(node.props?.children === undefined ? [] : [node.props.children])]
+  const text = kids.filter(one => typeof one === 'string').join('')
+  return [{ key: node.props?.key ?? node.key, props: node.props ?? {}, text }, ...kids.flatMap(elementsOf)]
+}
+
+// The host can hand a boolean setting over as text. The pane reads it the way the band does, so Off shows as Off.
+for (const setting of [false, 'false'] as const) {
+  test(`the /integrations pane on the desktop shows the Select Off for the plugin setting ${JSON.stringify(setting)}`, async () => {
+    const drawn = elementsOf(await paneWithSetting(setting, 'desktop'))
+    expect(drawn.find(one => one.key === 'band-offers')?.props.value).toBe('off')
+    expect(drawn.some(one => one.key === 'restore-offers')).toBe(false)
+  })
+  test(`the /integrations pane in the terminal says offers are off for the plugin setting ${JSON.stringify(setting)}`, async () => {
+    const drawn = elementsOf(await paneWithSetting(setting, 'terminal'))
+    expect(drawn.some(one => one.text.startsWith('Offers are off, so it stays hidden.'))).toBe(true)
+    expect(drawn.some(one => one.key === 'restore-offers')).toBe(false)
+  })
+}
+
+test('the /integrations pane shows the Select On for the plugin setting true held as text or as a boolean', async () => {
+  for (const setting of [true, 'true', undefined]) expect(elementsOf(await paneWithSetting(setting, 'desktop')).find(one => one.key === 'band-offers')?.props.value).toBe('on')
+})
+
 test('a connected provider with no credential source on this machine is not said to be missing from it', async ($, on) => {
   const { start } = await offerSession($, on, [provider('github', 'GitHub', 'connected', { sync: 'synced', account: 'octo' }), provider('jira', 'Jira', 'not_found'), provider('linear', 'Linear', 'not_found')], new Map())
   await start()

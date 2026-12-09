@@ -286,49 +286,34 @@ export function jinjaEnd(sql: string, at: number): number {
 }
 
 /** The source with each Jinja block and comment of `jinjaSpans` replaced by what `fill` makes of its text. */
-function replaceJinja(sql: string, fill: (block: string) => string): string {
+function replaceJinja(sql: string, fill: (block: string) => string, jinja: boolean): string {
   let out = ''
   let at = 0
-  for (const [start, end] of jinjaSpans(sql)) {
+  for (const [start, end] of jinjaSpans(sql, jinja)) {
     out += sql.slice(at, start) + fill(sql.slice(start, end))
     at = end
   }
   return out + sql.slice(at)
 }
 
-/** The SQL with each Jinja block and comment replaced by a space: a hook's or a macro's text is not the model's. */
-export const withoutJinja = (sql: string): string => replaceJinja(sql, () => ' ')
+/** The raw model source with each Jinja block and comment replaced by a space: a hook's or a macro's text is not the model's. */
+export const withoutJinja = (sql: string): string => replaceJinja(sql, () => ' ', true)
 
 /**
  * The Jinja blocks of SQL as [start, end) ranges, found with SQL read alongside: a comment or a quoted name hides
- * what it holds, and a string hides an opener that never closes (`'{{'`), but a block that closes inside a string is Jinja.
- * An opener in a string whose block would only close past the string's own end is a literal when nothing but padding or
- * plain words sits between it and that quote (`'{{ '`, `'{% start'`), so a later literal (`' }}'`, `'end %}'`) is never taken
- * as its closer; an expression that uses the quote inside it (`'{{ var('x') }}'`) is still one block.
+ * what it holds, and a string hides an opener that never closes (`'{{'`), but a block that closes inside a string is Jinja,
+ * read as dbt renders it (`'{{ '(' }}'` is one expression whose own string holds the parenthesis).
+ * `jinja` says what the text is. Raw model source (`true`) is rendered by dbt, so its Jinja is found. Compiled SQL (`false`) has
+ * none left: `'{{'` and `-- {%` there are plain text, and no block is reported.
  */
-export function jinjaSpans(sql: string): [number, number][] {
+export function jinjaSpans(sql: string, jinja = true): [number, number][] {
   const spans: [number, number][] = []
-  // Where the string opened by `quote` ends: the quote that closes it, or the end of the source.
-  const stringEnd = (from: number, quote: string): number => {
-    let j = from
-    while (j < sql.length) {
-      if (sql[j] === quote) {
-        if (sql[j + 1] !== quote) return j
-        j += 2
-      } else j += quote === "'" && sql[j] === '\\' ? 2 : 1
-    }
-    return sql.length
-  }
-  const block = (at: number, quote: string | null): number => {
+  if (!jinja) return spans
+  const block = (at: number): number => {
     const two = sql.slice(at, at + 2)
     if (two !== '{#' && two !== '{{' && two !== '{%') return at + 1
     const comment = two === '{#' ? sql.indexOf('#}', at + 2) : -1
-    const end = two === '{#' ? (comment < 0 ? at + 2 : comment + 2) : jinjaEnd(sql, at)
-    if (quote !== null && end > at + 2) {
-      const close = stringEnd(at + 2, quote)
-      if (end > close && /^[\s\w-]*$/.test(sql.slice(at + 2, close))) return at + 1
-    }
-    return end
+    return two === '{#' ? (comment < 0 ? at + 2 : comment + 2) : jinjaEnd(sql, at)
   }
   for (let i = 0; i < sql.length; ) {
     const ch = sql[i]!
@@ -344,7 +329,7 @@ export function jinjaSpans(sql: string): [number, number][] {
           j += 2
         } else if (ch === "'" && sql[j] === '\\') j += 2
         else {
-          const end = block(j, ch)
+          const end = block(j)
           if (end > j + 2) {
             spans.push([j, end])
             j = end
@@ -353,7 +338,7 @@ export function jinjaSpans(sql: string): [number, number][] {
       }
       i = j + 1
     } else {
-      const end = block(i, null)
+      const end = block(i)
       if (end > i + 2) spans.push([i, end])
       i = Math.max(end, i + 1)
     }
@@ -365,13 +350,13 @@ export function jinjaSpans(sql: string): [number, number][] {
 export const blankTokens = (brackets: boolean) => new RegExp(String.raw`'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"]|"")*"|\`[^\`]*\`${brackets ? `|${BRACKET_NAME}` : ''}|--[^\n]*|\/\*[\s\S]*?\*\/|\$(\w*)\$[\s\S]*?\$\1\$`, 'g')
 const BLANK_TOKENS = { names: blankTokens(true), plain: blankTokens(false) }
 
-/** The source with comments, string contents and jinja capture blocks blanked, line breaks and length kept, so positions match the original. A quoted name (double quotes, backticks, and brackets when `brackets` is set) keeps its letters, only its parentheses are hidden. */
-export function blanked(sql: string, brackets = false): string {
+/** The source with comments, string contents and jinja capture blocks blanked (Jinja is read only when `jinja`: raw model source true, compiled SQL false), line breaks and length kept, so positions match the original. A quoted name (double quotes, backticks, and brackets when `brackets` is set) keeps its letters, only its parentheses are hidden. */
+export function blanked(sql: string, brackets = false, jinja = true): string {
   const blank = (m: string) => m.replace(/[^\n]/g, ' ')
   // Capture blocks (`set x`, `macro`, `call`) hold SQL of their own that is not the model's: all of it goes. The rest of the Jinja
   // (if, for, set with a value, expressions) and its comments are blanked by their own spans below, so their strings and parentheses stay out of the way.
-  const noBlocks = sql.replace(/\{%-?\s*(set\s+\w+(?:\s*\|[^%=]*)?|macro\s[^%]*|call\b[^%]*?)\s*-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
-  return replaceJinja(noBlocks, blank)
+  const noBlocks = !jinja ? sql : sql.replace(/\{%-?\s*(set\s+\w+(?:\s*\|[^%=]*)?|macro\s[^%]*|call\b[^%]*?)\s*-?%\}[\s\S]*?\{%-?\s*end(?:set|macro|call)\s*-?%\}/g, blank)
+  return replaceJinja(noBlocks, blank, jinja)
     .replace((brackets ? BLANK_TOKENS.names : BLANK_TOKENS.plain), m => (m[0] === '"' || m[0] === '`' || m[0] === '[' ? m.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001')) : blank(m)))
 }
 
@@ -389,8 +374,8 @@ const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 export type Span = { start: number; end: number; text: string }
 
 /** A CTE's own lines in the model file: its first and last line numbers and the text as written, outdented. */
-export function cteSpan(source: string, name: string, line?: number, brackets = false): Span | null {
-  const bare = blanked(source, brackets)
+export function cteSpan(source: string, name: string, line?: number, brackets = false, jinja = true): Span | null {
+  const bare = blanked(source, brackets, jinja)
   // The name as the SQL may write it: bare, or in double quotes, backticks or brackets, each with its own escape for the quote.
   const norm = name.replace(/[()]/g, c => (c === '(' ? '\uE000' : '\uE001'))
   const written = `"(${escape(norm.replace(/"/g, '""'))})"|\`(${escape(norm.replace(/`/g, '``'))})\`|${brackets ? `\\[(${escape(norm.replace(/\]/g, ']]'))})\\]` : '(?!)()'}|(${escape(norm)})`

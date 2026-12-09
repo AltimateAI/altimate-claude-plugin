@@ -1072,6 +1072,39 @@ for (const select of ['package:external+', '+package:external', '2+package:exter
   })
 }
 
+/** A manifest in which the local order_totals reads `external.base` (one hop), or only a raw table when `linked` is false. */
+const manifestWith = (linked: boolean) =>
+  JSON.stringify({
+    nodes: {
+      'model.external.base': { name: 'base', package_name: 'external', resource_type: 'model', fqn: ['external', 'base'], depends_on: { nodes: [] } },
+      'model.external.order_totals': { name: 'order_totals', package_name: 'external', resource_type: 'model', fqn: ['external', 'order_totals'], depends_on: { nodes: [] } },
+      'model.shop.order_totals': { name: 'order_totals', package_name: 'shop', resource_type: 'model', fqn: ['shop', 'marts', 'order_totals'], depends_on: { nodes: linked ? ['model.external.base'] : [] } },
+      'model.shop.report': { name: 'report', package_name: 'shop', resource_type: 'model', fqn: ['shop', 'report'], depends_on: { nodes: ['model.shop.order_totals'] } },
+    },
+    sources: {},
+  })
+const MANIFEST_FILE = `${ROOT}/target/manifest.json`
+
+for (const select of ['package:external+', 'external.base+', 'fqn:external.base+', '@package:external', 'package:ext*+']) {
+  test(`a build of another package's descendants (${select}) completes the local model the manifest shows downstream of it`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT, [MANIFEST_FILE]: manifestWith(true) }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s '${select}'` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(true)
+  })
+}
+
+for (const [select, linked] of [['package:external+', false], ['external.order_totals+', false], ['external.order_totals+', true], ['external.base+0', true], ['+package:external', true]] as const) {
+  test(`a build of another package (${select}, local model ${linked ? 'linked to it' : 'unrelated'}) does not credit a local model the manifest does not show reached from it, even one sharing a name with the package's own`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT, [MANIFEST_FILE]: manifestWith(linked) }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s '${select}'` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
+
 for (const select of ['package:shop+', '+package:sh[o]p', 'path:models/mart[s]/*', 'file:order_t[o]tals.sql', 'order_t[o]tals']) {
   test(`a bracket-class or own-package selector (${select}) selects the model and completes it`, async ($, on) => {
     const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })

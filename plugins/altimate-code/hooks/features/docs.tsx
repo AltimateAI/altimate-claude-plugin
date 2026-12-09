@@ -507,6 +507,15 @@ async function loadManifest($: EngineInterface, path: string): Promise<LoadedMan
 type SchemaScan = { paths: string[] | null; read: Map<string, { text: string } | null>; parsed: ParseCache }
 const newScan = (): SchemaScan => ({ paths: null, read: new Map(), parsed: new Map() })
 
+/** A schema file's text, read the first time it is asked for and kept in the scan; null when it cannot be read. */
+async function readScanned($: EngineInterface, scan: SchemaScan, path: string): Promise<string | null> {
+  if (!scan.read.has(path)) {
+    const text = await $.fs.read(path).catch(() => null)
+    scan.read.set(path, text == null ? null : { text: String(text) })
+  }
+  return scan.read.get(path)?.text ?? null
+}
+
 /**
  * The files matching `wanted` under the project's folders, folder by folder. Only folders and matching files count
  * against the budget: a folder of many SQL files does not hide the schema or doc file beside it.
@@ -522,14 +531,10 @@ async function schemaFileWith($: EngineInterface, project: Project, model: strin
   // A file that describes the column wins; else the first that lists it without a description, which says the column has none now.
   let listed: { path: string; text: string } | null = null
   for (const path of scan.paths) {
-    if (!scan.read.has(path)) {
-      const text = await $.fs.read(path).catch(() => null)
-      scan.read.set(path, text ? { text: String(text) } : null)
-    }
-    const file = scan.read.get(path)
-    if (!file) continue
-    if (describedColumns(file.text, { model, version }, scan.parsed).some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: file.text }
-    if (!listed && listsColumn(file.text, model, column, scan.parsed)) listed = { path, text: file.text }
+    const text = await readScanned($, scan, path)
+    if (text == null) continue
+    if (describedColumns(text, { model, version }, scan.parsed).some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text }
+    if (!listed && listsColumn(text, model, column, scan.parsed)) listed = { path, text }
   }
   return listed
 }
@@ -636,21 +641,15 @@ function nameMatches(metadata: any, manifest: LoadedManifest | null, column: str
 type Sorted = { todo: DocsCandidate[]; same: DocsCandidate[]; different: { one: DocsCandidate; text: string }[] }
 
 /** Splits the downstream columns by what they already say: nothing (to copy), the same text, or another text. */
-async function sortByDescription($: EngineInterface, project: Project, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[]): Promise<Sorted> {
+async function sortByDescription($: EngineInterface, project: Project, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[], scan: SchemaScan = newScan()): Promise<Sorted> {
   const out: Sorted = { todo: [], same: [], different: [] }
   // The schema file as it is now beats the manifest, which is as old as the last dbt compile.
-  const files = new Map<string, string | null>()
-  const scan = newScan()
   const fromFile = async (node: RawNode | undefined, model: string, column: string): Promise<string | null> => {
     const path = patchFileOf(project, node)
     const find = (text: string) => describedColumns(text, { model, version: node?.version }, scan.parsed).find(one => sameName(one.model, model) && sameName(one.column, column))
     let readFine = false
     if (path) {
-      if (!files.has(path)) {
-        const text = await $.fs.read(path).catch(() => null)
-        files.set(path, text == null ? null : String(text))
-      }
-      const list = files.get(path) ?? null
+      const list = await readScanned($, scan, path)
       readFine = list != null
       const own = list != null ? find(list) : undefined
       if (own) return own.description
@@ -1360,10 +1359,10 @@ function traceColumn(graph: SqlGraphView, id: string, column: string, brackets: 
   const ctes = graph.nodes.filter(one => one.type === 'cte')
   const at = graph.nodes.find(one => one.id === id)
   if (!at) return null
-  const analysis = analyse(at.sql, brackets)
+  const analysis = analyse(at.sql, brackets, false)
   if (analysis.uncertain || analysis.derived || analysis.sets || !analysis.items) return null
   // A table function in FROM or JOIN is not a table the graph's reader lists: the block's other reads would look like all of them.
-  if ((brackets ? FUNCTION_READ.names : FUNCTION_READ.plain).test(blanked(at.sql, brackets))) return null
+  if ((brackets ? FUNCTION_READ.names : FUNCTION_READ.plain).test(blanked(at.sql, brackets, false))) return null
   const stars = analysis.items.filter(one => one.star)
   const named = analysis.items.filter(one => !one.star && sameName(one.name, column))
   // The block's columns are known (the graph leaves them all out when any is not) and name this one once; or they are unknown and
@@ -1462,8 +1461,7 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
   const traced = await lineageParent($, project, node, parents, column)
   const build = async (parent: RawNode, wanted: string): Promise<Upstream | null> => {
     const patch = patchFileOf(project, parent)
-    const text = patch ? await $.fs.read(patch).catch(() => null) : null
-    let yaml = text != null ? String(text) : null
+    let yaml = patch ? await readScanned($, scan, patch) : null
     let written = yaml != null ? describedColumns(yaml, pickOf(parent), scan.parsed).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
     let file = patch
     if (!written && inProject(project, parent)) {
@@ -1595,7 +1593,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   // One walk of the schema folders, and each file read and parsed once, for every lookup of this request.
   const scan = newScan()
   let patch = patchFileOf(project, node)
-  let yamlText = patch ? await $.fs.read(patch).catch(() => null) : null
+  let yamlText = patch ? await readScanned($, scan, patch) : null
   let written = yamlText ? describedColumns(yamlText, pickOf(node), scan.parsed).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
   if (!written) {
     // A description added to a schema file after the last compile: the manifest does not know the file yet.
@@ -1608,7 +1606,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   const known = columnOf(node, column)
   const code = node.raw_code ?? node.raw_sql ?? ''
-  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\s*\.\s*)?\*\s*(?:,|\bfrom\b|$)/im.test(blanked(code, manifest.brackets))) {
+  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\s*\.\s*)?\*\s*(?:,|\bfrom\b|$)/im.test(blanked(code, manifest.brackets, true))) {
     const names = [...Object.values(node.columns ?? {}).map(one => one.name ?? ''), ...(yamlText ? describedColumns(yamlText).filter(one => sameName(one.model, ownName)).map(one => one.column) : [])].filter(Boolean)
     const near = closest(column, names)
     return `No column ${ownName}.${column}${near ? `; did you mean ${ownName}.${near}?` : ''}`
@@ -1649,7 +1647,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   if (partial) return `${head}\n${partial.message}`
   const found = candidatesFrom(result.metadata)
   const all = [...found.candidates, ...nameMatches(result.metadata, manifest, column2, found.candidates)]
-  const sorted = await sortByDescription($, project, manifest, wanted.text, all)
+  const sorted = await sortByDescription($, project, manifest, wanted.text, all, scan)
   if (!current()) return `${head}\n${stale}`
   // The description may have been changed or removed in its file while the trace ran.
   if (yamlText != null && patch) {

@@ -120,9 +120,9 @@ function enclosingFunction(bare: string, index: number): string {
 
 export type Parsed = { ctes: { name: string; quoted?: boolean; body: string; names?: string[]; end?: number }[]; final: string; recursive?: boolean }
 
-/** The statement as its WITH blocks and its final select; null when the WITH clause cannot be read to its end. */
-export function parseStatement(sql: string, brackets = false): Parsed | null {
-  const bare = blanked(sql, brackets)
+/** The statement as its WITH blocks (`jinja`: whether the text is raw model source with Jinja; compiled SQL, the default, has none) and its final select; null when the WITH clause cannot be read to its end. */
+export function parseStatement(sql: string, brackets = false, jinja = false): Parsed | null {
+  const bare = blanked(sql, brackets, jinja)
   const head = /^\s*with\s+(?:recursive\s+)?/i.exec(bare)
   if (!head) return { ctes: [], final: sql.trim().replace(/;\s*$/, '') }
   const recursive = /\brecursive\s*$/i.test(head[0])
@@ -186,10 +186,10 @@ function itemOf(text: string, brackets: boolean): Item {
 }
 
 /** What a block's SQL reads, how it joins and groups, and its select list (null when it has none to read). */
-export function analyse(source: string, brackets = false): Analysis {
+export function analyse(source: string, brackets = false, jinja = false): Analysis {
   const { READ_AT, LIST, FUNCTION_ITEM, FROM_FUNCTION, MASKED_NAME } = brackets ? GRAMMAR.names : GRAMMAR.plain
   const sql = uncommented(source, brackets)
-  const names = blanked(sql, brackets)
+  const names = blanked(sql, brackets, jinja)
   // What the keywords are looked for in: a quoted name keeps its length but none of its words.
   const bare = names.replace(MASKED_NAME, m => `${m[0]}${'_'.repeat(m.length - 2)}${m[m.length - 1]}`)
   const depth = depths(bare, brackets)
@@ -200,7 +200,7 @@ export function analyse(source: string, brackets = false): Analysis {
     // A name is a block's from the end of its own definition, not inside it.
     // A recursive block's own name is in scope inside its definition too.
     const recursive = /^with\s+recursive\b/i.test(bare.slice(m.index!))
-    const names = new Map((parseStatement(sql.slice(m.index!), brackets)?.ctes ?? []).map(cte => [cte.name.toLowerCase(), recursive ? m.index! : m.index! + (cte.end ?? 0)] as const))
+    const names = new Map((parseStatement(sql.slice(m.index!), brackets, jinja)?.ctes ?? []).map(cte => [cte.name.toLowerCase(), recursive ? m.index! : m.index! + (cte.end ?? 0)] as const))
     if (names.size > 0) nested.push({ names, start: m.index!, end: clauseEndOfParen(depth, m.index!) })
   }
   let tableFunction = false
@@ -304,8 +304,8 @@ export function relationLabel(node: ManifestNode | null, parts: string[]): strin
 type Known = { cte: Map<string, Column[] | null> }
 
 /** The graph of one compiled model: `sql` is its compiled text, `model` its name, `nodeId` its unique_id when known. */
-export async function buildGraph(sql: string, model: string, nodeId: string | undefined, catalog: Catalog, brackets = false, fold: Fold = null): Promise<SqlGraphView | null> {
-  const parsed = parseStatement(sql, brackets)
+export async function buildGraph(sql: string, model: string, nodeId: string | undefined, catalog: Catalog, brackets = false, fold: Fold = null, jinja = false): Promise<SqlGraphView | null> {
+  const parsed = parseStatement(sql, brackets, jinja)
   if (!parsed) return null
   const cteKey = (cte: { name: string; quoted?: boolean }) => nameKey(cte.name, cte.quoted ?? false, fold)
   // A block's node is known by the name the warehouse reads it by, so two blocks that differ only in quoting stay two nodes.
@@ -332,7 +332,7 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
     const work = (async () => {
       if (node.resource_type !== 'model' && node.resource_type !== 'snapshot') return null
       const text = await catalog.compiled(node)
-      const inner = text ? parseStatement(text, brackets) : null
+      const inner = text ? parseStatement(text, brackets, jinja) : null
       return inner ? (await walk(inner, depth + 1)).final : null
     })().finally(() => active.delete(node.unique_id!))
     memo.set(memoKey, work)
@@ -378,14 +378,14 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
     }
     const blocks: { name: string; quoted: boolean; body: string; analysis: Analysis; columns: Column[] | null }[] = []
     for (const cte of statement.ctes) {
-      const analysis = analyse(cte.body, brackets)
+      const analysis = analyse(cte.body, brackets, jinja)
       let columns = await columnsOf(analysis)
       // `with a (x, y) as (...)` renames the columns it lists; when the select list does not match them, none are shown.
       if (cte.names) columns = columns && columns.length === cte.names.length ? columns.map((column, i) => ({ name: cte.names![i]!, expression: column.expression ?? column.name })) : null
       known.cte.set(cteKey(cte), columns)
       blocks.push({ name: cte.name, quoted: cte.quoted ?? false, body: cte.body, analysis, columns })
     }
-    const finalAnalysis = analyse(statement.final, brackets)
+    const finalAnalysis = analyse(statement.final, brackets, jinja)
     return { blocks, finalAnalysis, final: await columnsOf(finalAnalysis) }
   }
 

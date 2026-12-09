@@ -25,6 +25,7 @@ import {
   walkTargets,
   warehouseEdges,
 } from './lineage-graph'
+import { cells } from './query-wide'
 
 const model = (name: string, deps: string[], extra: Record<string, unknown> = {}) => ({
   resource_type: 'model',
@@ -118,7 +119,7 @@ test('a narrow pane cuts a long downstream name as it cuts an upstream one, and 
   expect(text(downstreamArt(graph, 'model.shop.base', false, 100))).toEqual(['■ base ─▶ a_very_long_downstream_model_name'])
   const narrow = text(downstreamArt(graph, 'model.shop.base', false, 24))
   expect(narrow).toEqual(['■ base ─▶ a_very_long_d…'])
-  expect(narrow[0]!.length).toBeLessThanOrEqual(24)
+  expect(cells(narrow[0]!)).toBeLessThanOrEqual(24)
 })
 
 test('every downstream row fits a narrow pane, grandchildren, several dashboards and the folded row included', () => {
@@ -132,11 +133,43 @@ test('every downstream row fits a narrow pane, grandchildren, several dashboards
   const graph = buildGraph({ nodes, sources: {}, exposures })
   for (const expanded of [false, true]) {
     for (const width of [24, 30, 36, 44, 60, 80]) {
-      for (const row of text(downstreamArt(graph, 'model.shop.base', expanded, width))) expect(row.length).toBeLessThanOrEqual(width)
+      for (const row of text(downstreamArt(graph, 'model.shop.base', expanded, width))) expect(cells(row)).toBeLessThanOrEqual(width)
     }
   }
   // Roomy enough, nothing is cut.
   expect(text(downstreamArt(graph, 'model.shop.base', false, 200))[0]).toContain('◆ Dashboard alpha with a long label')
+})
+
+test('a downstream row is budgeted in terminal cells, the focus name, a wide dashboard label and a long ASCII focus included', () => {
+  // Four CJK characters are eight cells but length 4: a length budget draws this row at 25 cells in a 24 cell pane.
+  const wide = buildGraph({
+    nodes: { 'model.shop.base': model('base', []), 'model.shop.a': model('a', ['base']) },
+    sources: {},
+    exposures: { 'exposure.shop.x': { resource_type: 'exposure', name: 'x', label: '漢漢漢漢', depends_on: { nodes: ['model.shop.a'] } } },
+  })
+  const row = text(downstreamArt(wide, 'model.shop.base', false, 24))
+  expect(row).toHaveLength(1)
+  expect(cells(row[0]!)).toBeLessThanOrEqual(24)
+  expect(row[0]).toContain('…')
+  // A focus name that alone would fill the pane is cut too, and every row of it keeps to the same budget.
+  const long = 'a_focus_model_with_a_very_long_name_indeed'
+  const nodes: Record<string, unknown> = { [`model.shop.${long}`]: model(long, []) }
+  for (const kid of ['kid_one', 'kid_two', 'kid_three']) nodes[`model.shop.${kid}`] = model(kid, [long])
+  nodes['model.shop.grand'] = model('grand', ['kid_one'])
+  const graph = buildGraph({ nodes, sources: {}, exposures: {} })
+  for (const width of [12, 16, 24, 30, 44]) {
+    for (const expanded of [false, true]) {
+      const rows = text(downstreamArt(graph, `model.shop.${long}`, expanded, width))
+      expect(rows.length).toBeGreaterThan(1)
+      for (const one of rows) expect(cells(one)).toBeLessThanOrEqual(width)
+    }
+  }
+  expect(text(downstreamArt(graph, `model.shop.${long}`, false, 24))[0]!.startsWith('■ a_focus_m… ─▶ ')).toBe(true)
+  // Nothing reading the model: the one row is cut as well.
+  const alone = buildGraph({ nodes: { [`model.shop.${long}`]: model(long, []) }, sources: {}, exposures: {} })
+  for (const width of [10, 24, 80]) expect(cells(text(downstreamArt(alone, `model.shop.${long}`, false, width))[0]!)).toBeLessThanOrEqual(width)
+  // A pane that holds the whole name leaves it alone.
+  expect(text(downstreamArt(graph, `model.shop.${long}`, false, 200))[0]!.startsWith(`■ ${long} ─▶ kid_one`)).toBe(true)
 })
 
 test('a cut name never splits an emoji, whichever side it is on', () => {
@@ -350,6 +383,11 @@ test('the desktop SVG names every drawn node and escapes markup', () => {
 test('a Jinja opener inside a string or a comment of a select list is text', () => {
   expect([...selectItems("select '{{' as marker, a from t").keys()]).toEqual(['marker', 'a'])
   expect([...selectItems('select a, -- {{ note\n b from t').keys()]).toEqual(['a', 'b'])
+})
+
+test('a Jinja expression inside a string of a select list is one block with its own quotes', () => {
+  expect([...selectItems("select '{{ '(' }}' as v, b from t").keys()]).toEqual(['v', 'b'])
+  expect([...selectItems("select '{{ ', ' }}' as v, b from t").keys()]).toEqual(['v', 'b'])
 })
 
 test('select items map each output name to its expression', () => {
