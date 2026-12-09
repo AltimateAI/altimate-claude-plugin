@@ -440,7 +440,8 @@ function wrap(label: string, room: number): string[] {
   // No break fits both lines: a name that two lines can hold is split hard across them before any middle cut.
   if (rest.length + suffix.length > room && name.length > room && name.length - room + suffix.length <= room) {
     const one = head(name, room)
-    return [one, `${name.slice(one.length)}${suffix}`]
+    // The cut keeps whole characters, so it can take less than the room: the rest is fitted too, never drawn past it.
+    return [one, fit(`${name.slice(one.length)}${suffix}`, room)]
   }
   return [first.trimEnd(), rest ? fit(`${rest}${suffix}`, room) : suffix.trimStart()]
 }

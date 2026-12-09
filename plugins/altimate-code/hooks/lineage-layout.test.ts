@@ -551,3 +551,10 @@ test('a long name is cut on whole characters: no emoji is split by the middle cu
   const rows = text(drawLayered(hardView, 28).rows).join('')
   expect(rows).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/)
 })
+
+test('a hard split of a name of multi-code-point emoji fits its second line too: no lone surrogate at any width', () => {
+  const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
+  const name = '👩‍💻'.repeat(3)
+  const view = graphView(chain(name, 'b'), `model.shop.${name}`, { up: 0, down: 0, capUp: 0, capDown: 0 })
+  for (let width = 8; width <= 24; width++) expect(text(drawLayered(view, width).rows).join('\n')).not.toMatch(lone)
+})
