@@ -1,4 +1,5 @@
 // The helpers of features/runs that take no engine and register nothing; the rest is in integrations.tsx.
+import type { ToolCallResult } from 'claude-code'
 import type { RunRecord, RunRow } from '../../types'
 import { type DbtInvocation, parseDbtCommand } from '../dbt-command'
 import { causeLine, launcherMoves, projectDirOf, redactValues, scrubDbt, testLabelFromId, testParts, withoutValueFragment } from '../dbt-mods-core'

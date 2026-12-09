@@ -1,4 +1,5 @@
 import { atom, read, update } from 'claude-code'
+import type { Args, EngineInterface, EventResult, On, PluginOptions, Register, RenderElement, ToolCallInput, ToolCallResult } from 'claude-code'
 import type { AnswerModel, Busy, CheckView, ColumnLineage, ColumnReachView, CommentsState, CommentsThread, CostState, CteProfileState, CteRow, CteTier, DeferState, DocsCandidate, DocsCoverageView, DocsGroup, DocsState, DoctorCheck, DoctorView, Expanded, FailureView, Form, GraphNode, HealthInsight, HealthState, IntegrationsStatus, LineageFocus, LineageGraph, PlanImpactView, Provider, ProviderId, QueryResult, RunRecord, SavedQuery, SqlGraphState, SqlGraphView, TaskSummaryView, ToModelState, WarehouseView, WorkspaceChoice } from '../types'
 import { CLI_NAMES, compareVersions, fileUriPath, isPreviewBuild, MIN_ALTIMATE_CODE, MISSING_BINARY, NOT_FOUND, parseJson, parseVersion, persistedPath, textOf } from './altimate-cli'
 import { type DbtInvocation, parseDbtCommand } from './dbt-command'
@@ -14373,42 +14374,44 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  if (workspaceMods) on('command.run', { command: COMMAND }, async ($, e, next) => {
-    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
-    try {
+  if (workspaceMods) {
+    on('command.run', { command: COMMAND }, async ($, e, next) => {
+      // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
       try {
-        // `/integrations restore` brings the offers back without opening the pane, and says what is offered.
-        if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
-          // With offers off the band never draws, so nothing is brought back and nothing is claimed shown.
-          if (!((await readOffer($)) ?? bandSetting)) return { text: 'Offers are off, so no offer shows. Turn offers on (the "Offer found integrations" plugin setting, or Settings in the desktop pane), then run /integrations restore.' }
-          await saveDismissed($, {})
-          await update($, isBandHidden, () => false)
-          if (!(await readStatus($))) {
-            const why = await read($, message)
-            return { text: why ? `Could not read the integrations on this machine, so no offer shows: ${why}` : 'Still looking for integrations on this machine: the offers will show when it finishes.' }
+        try {
+          // `/integrations restore` brings the offers back without opening the pane, and says what is offered.
+          if (/^\s*restore\s*$/i.test(String(e.args ?? ''))) {
+            // With offers off the band never draws, so nothing is brought back and nothing is claimed shown.
+            if (!((await readOffer($)) ?? bandSetting)) return { text: 'Offers are off, so no offer shows. Turn offers on (the "Offer found integrations" plugin setting, or Settings in the desktop pane), then run /integrations restore.' }
+            await saveDismissed($, {})
+            await update($, isBandHidden, () => false)
+            if (!(await readStatus($))) {
+              const why = await read($, message)
+              return { text: why ? `Could not read the integrations on this machine, so no offer shows: ${why}` : 'Still looking for integrations on this machine: the offers will show when it finishes.' }
+            }
+            const offered = await foundOffers($)
+            return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')} · answer the offer above` }
           }
-          const offered = await foundOffers($)
-          return { text: offered.length === 0 ? 'Nothing found to offer.' : `Showing ${offered.length} integration${offered.length === 1 ? '' : 's'} found: ${offered.map(one => one.name).join(', ')} · answer the offer above` }
-        }
-        // `/integrations dismiss` is the band's Dismiss from the keyboard.
-        if (/^\s*dismiss\s*$/i.test(String(e.args ?? ''))) {
-          const offered = await foundOffers($)
-          if (offered.length === 0) return { text: 'Nothing is offered to dismiss.' }
-          await dismissOffers($, offered)
-          return { text: `Dismissed the offer to connect ${offered.map(one => one.name).join(', ')}. /integrations restore brings it back.` }
-        }
-        await openPane($)
-        void integrationsRefresh($, 'detect')
+          // `/integrations dismiss` is the band's Dismiss from the keyboard.
+          if (/^\s*dismiss\s*$/i.test(String(e.args ?? ''))) {
+            const offered = await foundOffers($)
+            if (offered.length === 0) return { text: 'Nothing is offered to dismiss.' }
+            await dismissOffers($, offered)
+            return { text: `Dismissed the offer to connect ${offered.map(one => one.name).join(', ')}. /integrations restore brings it back.` }
+          }
+          await openPane($)
+          void integrationsRefresh($, 'detect')
 
-        // On an app the pane opening is the feedback; the terminal keeps its line.
-        return (await appOnly($)) ? {} : { text: 'Altimate integrations opened in the side pane.' }
-      } catch (error) {
-        return { text: `Could not open Altimate integrations: ${String(error)}` }
+          // On an app the pane opening is the feedback; the terminal keeps its line.
+          return (await appOnly($)) ? {} : { text: 'Altimate integrations opened in the side pane.' }
+        } catch (error) {
+          return { text: `Could not open Altimate integrations: ${String(error)}` }
+        }
+      } finally {
+        await next(e).catch(() => undefined)
       }
-    } finally {
-      await next(e).catch(() => undefined)
-    }
-  })
+    })
+  }
 
   // Plain facts (what is connected, found, to copy) are drawn here, dim and unmarked; only a problem is pinned.
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
@@ -14517,140 +14520,142 @@ export const register: Register = (on, options) => {
     )
   })
 
-  if (workspaceMods) on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const ui = $.ui.resolve(e)
-    const { Box, Button, Text } = ui
-    const current = await readStatus($)
-    // Only a dismissal that still holds: one for a provider found elsewhere or with another account is a new offer.
-    const turnedDown = await readDismissed($)
-    const stillTurnedDown = (current?.providers ?? []).filter(one => turnedDown[one.id] === offerKey(one))
-    const offering = (await readOffer($)) ?? options.integrationsBand !== false
-    const running = await read($, busy)
-    const note = await read($, message)
-    const open = await read($, expanded)
-    const fields = await read($, form)
-    const inForm = await read($, formMessage)
-    const draft = await read($, typed)
-    const choices = await read($, workspaces)
-    const now = await $.clock.now()
+  if (workspaceMods) {
+    on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+      const ui = $.ui.resolve(e)
+      const { Box, Button, Text } = ui
+      const current = await readStatus($)
+      // Only a dismissal that still holds: one for a provider found elsewhere or with another account is a new offer.
+      const turnedDown = await readDismissed($)
+      const stillTurnedDown = (current?.providers ?? []).filter(one => turnedDown[one.id] === offerKey(one))
+      const offering = (await readOffer($)) ?? options.integrationsBand !== false
+      const running = await read($, busy)
+      const note = await read($, message)
+      const open = await read($, expanded)
+      const fields = await read($, form)
+      const inForm = await read($, formMessage)
+      const draft = await read($, typed)
+      const choices = await read($, workspaces)
+      const now = await $.clock.now()
 
-    if (isApp(e)) {
-      return desktopPane($, {
-        ui,
-        current,
-        running,
-        note,
-        open,
-        fields,
-        inForm,
-        draft,
-        choices,
-        now,
-        dismissedCount: stillTurnedDown.length,
-        details: await read($, detailsOf),
-        errorShown: await read($, errorDetails),
-        offering,
-        bandSetting,
-      })
-    }
+      if (isApp(e)) {
+        return desktopPane($, {
+          ui,
+          current,
+          running,
+          note,
+          open,
+          fields,
+          inForm,
+          draft,
+          choices,
+          now,
+          dismissedCount: stillTurnedDown.length,
+          details: await read($, detailsOf),
+          errorShown: await read($, errorDetails),
+          offering,
+          bandSetting,
+        })
+      }
 
-    if (!current) {
+      if (!current) {
+        return (
+          <Box flexDirection="column">
+            <Text dimColor>{note ?? 'Looking for GitHub, Jira and Linear credentials on this machine…'}</Text>
+          </Box>
+        )
+      }
+
+      const signedOut = current.workspace.signedIn === false
+
       return (
-        <Box flexDirection="column">
-          <Text dimColor>{note ?? 'Looking for GitHub, Jira and Linear credentials on this machine…'}</Text>
+        <Box flexDirection="column" gap={1}>
+          <Box flexDirection="column">
+            <Text bold>One-click integrations</Text>
+            <Text dimColor>Workspace: {signedOut ? 'not signed in · everything stays on this machine' : current.workspace.linked === false ? 'not linked' : current.workspace.name}</Text>
+            {signedOut && !running && (
+              <Box>
+                <Button key="sign-in" label="Sign in to sync" onPress={() => later($, () => signIn($))} />
+              </Box>
+            )}
+            {!signedOut && current.workspace.linked === false && !running && !choices && (
+              <Box>
+                <Button key="link-workspace" label="Link workspace" onPress={() => later($, () => listWorkspaces($))} />
+              </Box>
+            )}
+            {choices && !running && (
+              <Box flexDirection="column">
+                <Text>{LINK_NOTICE}</Text>
+                <Text dimColor>Link this folder to:</Text>
+                {choices.map(one => (
+                  <Button key={`link-${one.id}`} label={one.name} onPress={() => later($, () => linkWorkspace($, one))} />
+                ))}
+                <Button key="link-cancel" label="Cancel" onPress={() => later($, () => update($, workspaces, () => null))} />
+              </Box>
+            )}
+          </Box>
+          {current.providers.map(one => (
+            <Box key={one.id} flexDirection="column">
+              <Text>
+                <Text color={STATE_COLOR[one.state]}>{ICON[one.state]} </Text>
+                <Text bold>{one.name}</Text>
+                {one.account && <Text dimColor> · {one.account}</Text>}
+              </Text>
+              <Text dimColor>
+                {'  '}
+                {one.source ? sourceFrom(one.source) : one.state === 'connected' ? 'connected' : 'not found on this machine'}
+                {one.state === 'connected' ? ` · ${one.sync === 'synced' && (signedOut || current.workspace.linked === false) ? 'saved in your account' : SYNC_LABEL[one.sync]}` : ''}
+              </Text>
+              {one.state === 'rejected' && <Text color="warning">{'  '}⚠ Token rejected · Update</Text>}
+              {expiryText(one, now) && (
+                <Text color={one.state === 'expired' ? 'warning' : undefined} dimColor={one.state !== 'expired'}>
+                  {'  '}
+                  {expiryText(one, now)}
+                </Text>
+              )}
+              {one.note && one.state !== 'rejected' && <Text dimColor>{'  '}{one.note}</Text>}
+              {open?.provider === one.id ? (
+                formBlock($, { ui, one, open, fields, inForm, draft, running, signedOut, indent: '  ' })
+              ) : running?.provider === one.id ? (
+                <Box flexDirection="column">
+                  <Text color="warning">{'  '}{running.label}</Text>
+                </Box>
+              ) : (
+                <Box>{actionsFor($, one, Button, signedOut)}</Box>
+              )}
+            </Box>
+          ))}
+          {note && <Text color="suggestion">{note}</Text>}
+          <Box flexWrap="wrap" columnGap={1}>
+            <Button key="refresh" label="Rescan" onPress={() => later($, () => act($, 'all', 'Rescanning…', ['detect', '--json']))} />
+            {!signedOut && <Button key="sync-everything" label="Sync all" onPress={() => later($, () => syncAll($))} />}
+          </Box>
+          {stillTurnedDown.length > 0 && (
+            <Box key="offers-dismissed" flexDirection="column">
+              <Text dimColor>You dismissed the offer to connect {stillTurnedDown.map(one => one.name).join(', ')} to your Altimate workspace.</Text>
+              {offering ? (
+                <Box>
+                  <Button
+                    key="restore-offers"
+                    label="Show offers again"
+                    onPress={() =>
+                      later($, async () => {
+                        await saveDismissed($, {})
+                        await update($, isBandHidden, () => false)
+                      })
+                    }
+                  />
+                </Box>
+              ) : (
+                <Text key="offers-off" dimColor>Offers are off, so {stillTurnedDown.length === 1 ? 'it stays' : 'they stay'} hidden. Turn offers on to see {stillTurnedDown.length === 1 ? 'it' : 'them'} again.</Text>
+              )}
+            </Box>
+          )}
+          <Text dimColor>The band above the prompt appears for a new connection found on this machine, or for one whose token was rejected or has expired. Turn it off with the "Offer found integrations" plugin setting (a choice saved in the desktop pane's Settings overrides it), or bring a dismissed offer back with /integrations restore.</Text>
         </Box>
       )
-    }
-
-    const signedOut = current.workspace.signedIn === false
-
-    return (
-      <Box flexDirection="column" gap={1}>
-        <Box flexDirection="column">
-          <Text bold>One-click integrations</Text>
-          <Text dimColor>Workspace: {signedOut ? 'not signed in · everything stays on this machine' : current.workspace.linked === false ? 'not linked' : current.workspace.name}</Text>
-          {signedOut && !running && (
-            <Box>
-              <Button key="sign-in" label="Sign in to sync" onPress={() => later($, () => signIn($))} />
-            </Box>
-          )}
-          {!signedOut && current.workspace.linked === false && !running && !choices && (
-            <Box>
-              <Button key="link-workspace" label="Link workspace" onPress={() => later($, () => listWorkspaces($))} />
-            </Box>
-          )}
-          {choices && !running && (
-            <Box flexDirection="column">
-              <Text>{LINK_NOTICE}</Text>
-              <Text dimColor>Link this folder to:</Text>
-              {choices.map(one => (
-                <Button key={`link-${one.id}`} label={one.name} onPress={() => later($, () => linkWorkspace($, one))} />
-              ))}
-              <Button key="link-cancel" label="Cancel" onPress={() => later($, () => update($, workspaces, () => null))} />
-            </Box>
-          )}
-        </Box>
-        {current.providers.map(one => (
-          <Box key={one.id} flexDirection="column">
-            <Text>
-              <Text color={STATE_COLOR[one.state]}>{ICON[one.state]} </Text>
-              <Text bold>{one.name}</Text>
-              {one.account && <Text dimColor> · {one.account}</Text>}
-            </Text>
-            <Text dimColor>
-              {'  '}
-              {one.source ? sourceFrom(one.source) : one.state === 'connected' ? 'connected' : 'not found on this machine'}
-              {one.state === 'connected' ? ` · ${one.sync === 'synced' && (signedOut || current.workspace.linked === false) ? 'saved in your account' : SYNC_LABEL[one.sync]}` : ''}
-            </Text>
-            {one.state === 'rejected' && <Text color="warning">{'  '}⚠ Token rejected · Update</Text>}
-            {expiryText(one, now) && (
-              <Text color={one.state === 'expired' ? 'warning' : undefined} dimColor={one.state !== 'expired'}>
-                {'  '}
-                {expiryText(one, now)}
-              </Text>
-            )}
-            {one.note && one.state !== 'rejected' && <Text dimColor>{'  '}{one.note}</Text>}
-            {open?.provider === one.id ? (
-              formBlock($, { ui, one, open, fields, inForm, draft, running, signedOut, indent: '  ' })
-            ) : running?.provider === one.id ? (
-              <Box flexDirection="column">
-                <Text color="warning">{'  '}{running.label}</Text>
-              </Box>
-            ) : (
-              <Box>{actionsFor($, one, Button, signedOut)}</Box>
-            )}
-          </Box>
-        ))}
-        {note && <Text color="suggestion">{note}</Text>}
-        <Box flexWrap="wrap" columnGap={1}>
-          <Button key="refresh" label="Rescan" onPress={() => later($, () => act($, 'all', 'Rescanning…', ['detect', '--json']))} />
-          {!signedOut && <Button key="sync-everything" label="Sync all" onPress={() => later($, () => syncAll($))} />}
-        </Box>
-        {stillTurnedDown.length > 0 && (
-          <Box key="offers-dismissed" flexDirection="column">
-            <Text dimColor>You dismissed the offer to connect {stillTurnedDown.map(one => one.name).join(', ')} to your Altimate workspace.</Text>
-            {offering ? (
-              <Box>
-                <Button
-                  key="restore-offers"
-                  label="Show offers again"
-                  onPress={() =>
-                    later($, async () => {
-                      await saveDismissed($, {})
-                      await update($, isBandHidden, () => false)
-                    })
-                  }
-                />
-              </Box>
-            ) : (
-              <Text key="offers-off" dimColor>Offers are off, so {stillTurnedDown.length === 1 ? 'it stays' : 'they stay'} hidden. Turn offers on to see {stillTurnedDown.length === 1 ? 'it' : 'them'} again.</Text>
-            )}
-          </Box>
-        )}
-        <Text dimColor>The band above the prompt appears for a new connection found on this machine, or for one whose token was rejected or has expired. Turn it off with the "Offer found integrations" plugin setting (a choice saved in the desktop pane's Settings overrides it), or bring a dismissed offer back with /integrations restore.</Text>
-      </Box>
-    )
-  })
+    })
+  }
 
   registerLineage(on, options as Record<string, unknown>)
   registerTaskImpact(on)
