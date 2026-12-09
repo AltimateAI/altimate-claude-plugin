@@ -9,6 +9,11 @@ All notable changes to this plugin will be documented in this file.
 - The lineage pane has a glance form for the desktop app's minimised pane (`placement: widget`): the model, its direct and transitive reach and the severity, with nothing to press.
 
 ### Changed
+- Delegated `altimate run` tasks (`/altimate-code:altimate` and the `altimate-code` skill) no longer pass `--yolo`. A step that needs permission is refused in the headless run and the result says so. You can choose `--yolo` for one run by asking for it; Claude explains what it does and waits for your yes, and the choice is not remembered. The README has a plain warning about it.
+- The skills and commands describe when to use altimate-code instead of telling Claude to avoid its own tools. When altimate-code fails, Claude asks how you want to continue instead of stopping.
+- Before Claude links a project to an Altimate workspace, it tells you what is saved, that your team shares it, and how to turn memory off (`ALTIMATE_DISABLE_MEMORY=1`).
+- The **Link workspace** list (terminal and desktop panes) says what linking shares with the workspace, that memory already on this machine is not uploaded, and how to turn memory off; the link runs with `ALTIMATE_DISABLE_MEMORY=1`, so it no longer uploads this machine's memory.
+- Install and update commands, in the docs and in the plugin's own messages, pin the tested altimate-code release (`@altimateai/altimate-code@0.12.14`).
 - The README is the install page: it links the Data Mods site and the Claude Plugin docs, installs the plugin from this repository (`claude plugin marketplace add AltimateAI/altimate-claude-plugin`, then `claude plugin install altimate-code@altimate-claude-plugin`), and updates the altimate-code CLI with the plugin.
 - `/sql-graph`, `/profile-ctes`, the lineage pane, the task band and `/to-model` read `[...]` by the project's dbt adapter (the manifest's `adapter_type`): a quoted name on SQL Server, Synapse, Fabric and SQLite, an array or a subscript everywhere else. With no manifest to say, it is an array, so a SQL Server project's `[cte]` lines are not highlighted until `dbt compile` writes one.
 - `/sql-graph` matches a table name to its model or source as the warehouse reads names: on Postgres and Snowflake a quoted name keeps its case and an unquoted one is lowered (Postgres) or raised (Snowflake), so a name that differs only in case is another, external table; on every other adapter any case matches.
@@ -45,6 +50,10 @@ All notable changes to this plugin will be documented in this file.
 - On a terminal too narrow for the lineage pane to open by itself, the band beside the reason has an **Open lineage** button; opening it by hand works at any width. The reason no longer suggests shrinking the text.
 - On the desktop app the lineage pane has a **View** choice, Graph or List (a **Show list** / **Show graph** button where the app has no choice control; no `v` key there), that switches the drawing for the list that reaches every model, and back; the **Related models** row beneath the drawing says how many more neighbours there are.
 - On the desktop app the lineage Svg drops a level with nothing on it, so the drawing is only as wide as the lineage is deep.
+
+### Docs
+- README: [Permission prompts and `--yolo`](README.md#permission-prompts-and---yolo), [What a linked workspace saves](README.md#what-a-linked-workspace-saves), and [Telemetry: what is sent and where](README.md#telemetry-what-is-sent-and-where) with a link to Altimate's privacy policy. The data handling section no longer says query results stay on your machine: rows a delegated agent reads go to its LLM provider.
+- PRIVACY.md: [Workspace memory](../../PRIVACY.md#workspace-memory). TERMS.md describes `--yolo` as opt-in.
 
 ### Fixed
 - `/profile-ctes` finds a model's file from the dbt manifest or a search of the project's model folders, not only from the last file Claude read, so a CTE's lines show after other files were read. When no file is found the pane says how to name it (`/profile-ctes` with the file's path, such as `models/<model>.sql`, which is read from the project folder) instead of offering show SQL. `/sql-graph` finds its file the same way.

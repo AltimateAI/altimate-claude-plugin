@@ -9,10 +9,10 @@ The **Altimate Code** plugin for Claude Code: data mods for dbt and warehouse wo
 
 Install the plugin from this repository. The copy in Anthropic's plugin directory may be an older release without the latest mods.
 
-**1. Install Altimate Code** (Node.js 20 or later; Altimate Code 0.12.12 or later):
+**1. Install Altimate Code** (Node.js 20 or later; Altimate Code 0.12.12 or later). The command pins the release this plugin version was tested with:
 
 ```bash
-npm install -g @altimateai/altimate-code
+npm install -g @altimateai/altimate-code@0.12.14
 altimate-code --version
 ```
 
@@ -43,12 +43,20 @@ By default, each model edit Claude makes runs `dbt show --limit 1` on your wareh
 
 Altimate Code's source queries are read-only by default: database-enforced on Postgres, SQLite and DuckDB, classification-only elsewhere, so use a read-only database user. This enforcement does not apply to the automatic per-edit `dbt show --limit 1`, `/dbt-show`, or any dbt command you or Claude run with your dbt profile's own credentials. `dbt_health`, `dbt_cost_estimate`, `/profile-ctes` and, for a manifest over 4 MiB, `/sql-graph` start the project's dbt adapter, which can write (that `/sql-graph` path also sends the model's compiled SQL to the Altimate backend). Up to 4 MiB, `/sql-graph` builds its graph on this machine and only its own `dbt compile` reaches the warehouse; see [How it works](./plugins/altimate-code/README.md#how-it-works) and [Data handling](./plugins/altimate-code/README.md#data-handling).
 
+## Before you use it
+
+Read these in the [plugin README](./plugins/altimate-code/README.md):
+
+- [Permission prompts and `--yolo`](./plugins/altimate-code/README.md#permission-prompts-and---yolo): delegated runs ask for no permissions they cannot get; `--yolo` is off by default and is your choice for one run at a time.
+- [What a linked workspace saves](./plugins/altimate-code/README.md#what-a-linked-workspace-saves): what an Altimate workspace keeps, that your team shares it, and how to turn memory off.
+- [Telemetry: what is sent and where](./plugins/altimate-code/README.md#telemetry-what-is-sent-and-where): the anonymous usage events, where they go, and `ALTIMATE_TELEMETRY_DISABLED=true` to turn them off. Altimate's privacy policy: [altimate.ai/privacy](https://www.altimate.ai/privacy).
+
 ## Update
 
 ```bash
 claude plugin marketplace update altimate-claude-plugin
 claude plugin update altimate-code@altimate-claude-plugin
-npm install -g @altimateai/altimate-code@latest
+npm install -g @altimateai/altimate-code@0.12.14
 ```
 
 Restart Claude Code after updating. Release notes are in the [CHANGELOG](./plugins/altimate-code/CHANGELOG.md).

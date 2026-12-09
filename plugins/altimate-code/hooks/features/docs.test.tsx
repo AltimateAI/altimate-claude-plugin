@@ -606,7 +606,7 @@ test('a reach without ratings, as an older altimate-code sends, is said once and
   const result: any = await $.tool.call(EDIT)
   await clock.settle()
   expect(result.context).toHaveLength(1)
-  expect(result.context[0]).toContain('so no description can be offered to copy: npm i -g @altimateai/altimate-code')
+  expect(result.context[0]).toContain('so no description can be offered to copy: npm i -g @altimateai/altimate-code@0.12.14')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' } as any)
   expect(await band.find({ type: 'Text', text: /can take this description/ })).toBeUndefined()
   await band.unmount()

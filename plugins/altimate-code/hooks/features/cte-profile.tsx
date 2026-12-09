@@ -29,8 +29,8 @@ const COMMAND = 'profile-ctes'
 const TOOL = 'dbt_cte_profile'
 /** A count query can run long on a big model; each call gets this much before it is given up on. */
 const QUERY_BUDGET_MS = 300_000
-const NO_ANSWER = `altimate-code gave no answer: if it is older than the release with the dbt_cte_profile tool, update it with \`npm i -g @altimateai/altimate-code\`.`
-const NEEDS_NEWER = 'Profile CTEs needs a newer altimate-code (one with the dbt_cte_profile tool): update it with `npm i -g @altimateai/altimate-code`.'
+const NO_ANSWER = `altimate-code gave no answer: if it is older than the release with the dbt_cte_profile tool, update it with \`npm i -g @altimateai/altimate-code@0.12.14\`.`
+const NEEDS_NEWER = 'Profile CTEs needs a newer altimate-code (one with the dbt_cte_profile tool): update it with `npm i -g @altimateai/altimate-code@0.12.14`.'
 
 const stateAtom = atom({ plugin: 'altimate-code', key: 'cteProfile' } as const, null as CteProfileState | null)
 

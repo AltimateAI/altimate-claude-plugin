@@ -459,18 +459,23 @@ test('a sync the CLI skipped shows its reason, not synced', async ($, on) => {
   await ui.unmount()
 })
 
+const LINK_NOTICE_TEXT =
+  'Linking shares with everyone in this workspace: what altimate-code learns while running delegated tasks here (project facts, conventions, corrections) and any memory you ask Claude to save. They see it in the CLI, the IDE and Studio. Memory already on this machine is not uploaded. To turn memory off, set ALTIMATE_DISABLE_MEMORY=1 in the environment Claude Code starts in.'
+
 test('an unlinked folder offers Link workspace; choosing one links, then syncs', async ($, on) => {
   const clock = mock.clock(on)
   on('command.register', () => ({ value: { command: 'integrations' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   const calls: string[][] = []
   let linked = false
-  on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
+  let linkEnv: Record<string, string> | undefined
+  on('process.run', (_: unknown, e: { readonly argv: readonly string[]; readonly init?: { readonly env?: Record<string, string> } }) => {
     const argv = e.argv.slice(1)
     calls.push(argv)
     const reply = (body: unknown) => ({ value: { exitCode: 0, stdout: JSON.stringify(body), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (argv[0] === 'workspace') return reply({ ok: true, workspaces: [{ id: 7, name: 'Analytics' }, { id: 9, name: 'Finance' }] })
     if (argv[0] === 'link') {
+      linkEnv = e.init?.env
       linked = true
       return reply({})
     }
@@ -488,9 +493,13 @@ test('an unlinked folder offers Link workspace; choosing one links, then syncs',
   expect(calls).toContainEqual(['workspace', 'list', '--json'])
   expect(await ui.find({ key: 'link-9' })).toBeDefined()
   expect(await ui.find({ key: 'link-cancel' })).toBeDefined()
+  const notice = await ui.find({ type: 'Text', text: /^Linking shares/ })
+  expect(String(notice?.text)).toBe(LINK_NOTICE_TEXT)
+  expect(calls.some(argv => argv[0] === 'link')).toBe(false)
 
   await ui.press({ key: 'link-7' })
   await clock.settle()
+  expect(linkEnv).toEqual({ ALTIMATE_DISABLE_MEMORY: '1' })
   const run = calls.filter(argv => argv[0] === 'link' || argv[1] === 'sync')
   expect(run).toEqual([
     ['link', '--workspace', '7', '-y'],
@@ -690,13 +699,13 @@ const versionOnly = (version: string) => (argv: readonly string[]) =>
 test('a session start with an altimate-code older than the plugin needs keeps a line on the status line with the version, the binary and the install command', async ($, on) => {
   const { drawn, toasts } = await startWithVersion($, on, versionOnly('0.12.9'))
   const line = drawn.filter(Boolean).join('\n')
-  expect(line).toContain('altimate 0.12.9 found at /opt/bin/altimate; this plugin needs ≥ 0.12.12: npm i -g @altimateai/altimate-code')
+  expect(line).toContain('altimate 0.12.9 found at /opt/bin/altimate; this plugin needs ≥ 0.12.12: npm i -g @altimateai/altimate-code@0.12.14')
   expect(toasts).toEqual([])
 })
 
 test('a session start with altimate-code 0.12.11 asks for the upgrade to 0.12.12', async ($, on) => {
   const { drawn, toasts } = await startWithVersion($, on, versionOnly('altimate-code 0.12.11'))
-  expect(drawn.filter(Boolean).join('\n')).toContain('altimate 0.12.11 found at /opt/bin/altimate; this plugin needs ≥ 0.12.12: npm i -g @altimateai/altimate-code')
+  expect(drawn.filter(Boolean).join('\n')).toContain('altimate 0.12.11 found at /opt/bin/altimate; this plugin needs ≥ 0.12.12: npm i -g @altimateai/altimate-code@0.12.14')
   expect(toasts).toEqual([])
 })
 
@@ -707,7 +716,7 @@ test('a session start with a current altimate-code leaves the status line withou
 
 test('a session start with no altimate-code on PATH says it is not installed on the status line', async ($, on) => {
   const { drawn } = await startWithVersion($, on, () => 'missing')
-  expect(drawn.filter(Boolean).join('\n')).toContain('altimate-code is not installed; this plugin needs ≥ 0.12.12: npm i -g @altimateai/altimate-code')
+  expect(drawn.filter(Boolean).join('\n')).toContain('altimate-code is not installed; this plugin needs ≥ 0.12.12: npm i -g @altimateai/altimate-code@0.12.14')
 })
 
 test('with no `altimate` on PATH the version of `altimate-code` is the one checked and named', async ($, on) => {
@@ -1070,6 +1079,40 @@ test('desktop header: signed in to a tenant with the project not linked says exa
   expect(await pane.find({ key: 'link-workspace' })).toMatchObject({ props: { label: 'Link workspace', variant: 'primary' } })
   expect(await pane.find({ key: 'refresh' })).toMatchObject({ props: { label: 'Rescan', variant: 'secondary' } })
   expect(await pane.find({ type: 'Text', text: /not signed in/i })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('desktop: the workspace list says what linking shares before one is picked, and the link keeps local memory out', async ($, on) => {
+  const clock = mock.clock(on)
+  on('command.register', () => ({ value: { command: 'integrations' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const calls: string[][] = []
+  let linkEnv: Record<string, string> | undefined
+  on('process.run', (_: unknown, e: { readonly argv: readonly string[]; readonly init?: { readonly env?: Record<string, string> } }) => {
+    const argv = e.argv.slice(1)
+    calls.push(argv)
+    const reply = (body: unknown) => ({ value: { exitCode: 0, stdout: JSON.stringify(body), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (argv[0] === 'workspace') return reply({ ok: true, workspaces: [{ id: 7, name: 'Analytics' }] })
+    if (argv[0] === 'link') {
+      linkEnv = e.init?.env
+      return reply({})
+    }
+    if (argv[1] === 'sync') return reply({ results: [] })
+    return reply({ ...STATUS, workspace: { name: 'acme', tenant: 'acme', linked: false, id: null, signedIn: true } })
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'link-workspace' })
+  await clock.settle()
+  expect(await pane.find({ key: 'link-7' })).toBeDefined()
+  expect(String((await pane.find({ type: 'Text', text: /^Linking shares/ }))?.text)).toBe(LINK_NOTICE_TEXT)
+  expect(calls.some(argv => argv[0] === 'link')).toBe(false)
+
+  await pane.press({ key: 'link-7' })
+  await clock.settle()
+  expect(linkEnv).toEqual({ ALTIMATE_DISABLE_MEMORY: '1' })
   await pane.unmount()
 })
 

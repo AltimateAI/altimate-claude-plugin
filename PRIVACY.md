@@ -1,7 +1,7 @@
 # Privacy Policy — Altimate Code plugin for Claude Code
 
 **Effective date:** November 2, 2026
-**Last revised:** December 8, 2026
+**Last revised:** December 9, 2026
 **Applies to:** the `altimate-code` Claude Code plugin distributed from this repository, and the data flows it initiates through the [altimate-code](https://github.com/AltimateAI/altimate-code) MCP server and CLI.
 
 This policy supplements the Altimate AI [Privacy Policy](https://www.altimate.ai/privacy) and [Terms](https://www.altimate.ai/terms), which govern Altimate services generally. Where this document is silent, the master policy applies. Questions: **info@altimate.ai**.
@@ -145,6 +145,18 @@ To count installs, active use and which features are used, the plugin asks the l
 
 **Bring Your Own Key (BYOK):** if you configure your own provider (Anthropic, OpenAI, Bedrock, Azure OpenAI, Ollama, and others), your prompts go directly from your machine to that provider. Altimate is not in that delegation path; workspace service requests still go to Altimate.
 
+## Workspace memory
+
+In a project linked to an Altimate workspace, the workspace keeps a shared project memory. Before Claude links a project, it tells you what is saved, that your team shares it, and how to turn it off, and links only after your yes.
+
+| What | Where it goes | Who sees it |
+|---|---|---|
+| What altimate-code learns while it runs delegated tasks in the project (facts about the project, its conventions, corrections) | Your Altimate workspace's project memory | Everyone in the workspace, in the CLI, the IDE extension and Studio; altimate-code uses it in their sessions |
+| A memory you ask Claude to save (Claude shows you the workspace, the memory id and the exact text first) | Your Altimate workspace's project memory | Everyone in the workspace |
+| Memory already on your machine when you link | Stays on your machine: Claude links with `ALTIMATE_DISABLE_MEMORY=1`, so the link uploads none of it | Only you, until you run `altimate workspace sync` |
+
+The workspace tools (`workspace_context`, `workspace_skill`, `workspace_execute`) read memory and never write it. Set `ALTIMATE_DISABLE_MEMORY=1` in the environment Claude Code starts in to keep memory off: altimate-code then saves nothing to the workspace's memory and syncs none.
+
 ## Usage telemetry
 
 The altimate-code CLI emits anonymous product usage telemetry: event names, tool categories, token counts, timing, and error types. Telemetry never includes your code, queries, credentials, file paths, or prompt content, and error messages pass through a redaction layer (API keys, emails, and internal hostnames are masked). Events are keyed to an anonymous machine ID — a random UUID generated on first run and stored at `~/.altimate/machine-id`, not tied to your hardware or identity. For logged-in users, the email identifier is SHA-256 hashed before sending. The full event list is published in the [Telemetry reference](https://docs.altimate.sh/reference/telemetry/).
@@ -184,6 +196,8 @@ The plugin and the altimate-code CLI are professional developer tools, not direc
 ## Changes to this policy
 
 We will update this document in this repository and revise the effective date when our practices change. Material changes to Altimate-wide practices are governed by the master [Privacy Policy](https://www.altimate.ai/privacy).
+
+**December 9, 2026:** added [Workspace memory](#workspace-memory): what a linked workspace saves, who sees it, and how to turn it off.
 
 **December 7, 2026:** `/sql-graph` builds its graph on this machine, and no longer sends a model's compiled SQL or its parents' column metadata to the Altimate backend, when the project's manifest is up to 4 MiB (a larger one still goes through altimate-code and the backend, as before); the workspace-rules hooks, the skills refresh (hourly and at session start; session start now only copies skills already on disk) and the `/altimate-code:rules` and `/altimate-code:refresh-skills` commands are switched off ([Workspace rules](#workspace-rules)).
 

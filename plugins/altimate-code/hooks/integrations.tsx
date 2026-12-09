@@ -308,6 +308,13 @@ async function signIn($: EngineInterface) {
 
 // ---------------------------------------------------------------- link workspace
 
+// Linking would upload the memory already on this machine, which the person has not asked for here.
+const LINK_ENV = { ALTIMATE_DISABLE_MEMORY: '1' }
+
+/** What linking shares, with whom, and how to turn it off: shown with the workspaces before one is picked. */
+const LINK_NOTICE =
+  'Linking shares with everyone in this workspace: what altimate-code learns while running delegated tasks here (project facts, conventions, corrections) and any memory you ask Claude to save. They see it in the CLI, the IDE and Studio. Memory already on this machine is not uploaded. To turn memory off, set ALTIMATE_DISABLE_MEMORY=1 in the environment Claude Code starts in.'
+
 async function listWorkspaces($: EngineInterface) {
   if (await read($, busy)) return
   await update($, busy, () => ({ provider: 'all', label: 'Loading workspaces…' }))
@@ -336,7 +343,7 @@ async function linkWorkspace($: EngineInterface, choice: WorkspaceChoice) {
   await update($, busy, () => ({ provider: 'all', label: `Linking ${choice.name}…` }))
   await update($, message, () => null)
   try {
-    const link = await runAltimate($, ['link', '--workspace', String(choice.id), '-y'], WORKSPACE_TIMEOUT_MS)
+    const link = await runAltimate($, ['link', '--workspace', String(choice.id), '-y'], WORKSPACE_TIMEOUT_MS, LINK_ENV)
     if (link.exitCode !== 0) {
       const reason = failureText(link)
       await update($, message, () => (reason === 'failed' ? 'Could not link the workspace.' : reason))
@@ -923,6 +930,7 @@ export const register: Register = (on, options) => {
           )}
           {choices && !running && (
             <Box flexDirection="column">
+              <Text>{LINK_NOTICE}</Text>
               <Text dimColor>Link this folder to:</Text>
               {choices.map(one => (
                 <Button key={`link-${one.id}`} label={one.name} onPress={() => later($, () => linkWorkspace($, one))} />
@@ -1411,11 +1419,14 @@ function desktopPane($: EngineInterface, state: DesktopState) {
           title: 'Link this project to',
           count: choices.length,
           children: (
+            <Box flexDirection="column">
+            <Text>{LINK_NOTICE}</Text>
             <Box flexDirection="row" columnGap={1} flexWrap="wrap">
               {choices.map(one => (
                 <Button key={`link-${one.id}`} label={one.name} variant="secondary" onPress={() => later($, () => linkWorkspace($, one))} />
               ))}
               <Button key="link-cancel" label="Cancel" plain onPress={() => later($, () => update($, workspaces, () => null))} />
+            </Box>
             </Box>
           ),
         })}
