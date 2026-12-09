@@ -66,7 +66,8 @@ export async function altimateCodeNotice($: EngineInterface): Promise<string | n
       }
       const version = answer.exitCode === 0 ? (parseVersion(answer.stdout ?? '') ?? parseVersion(answer.stderr ?? '')) : null
       if (!version || isPreviewBuild(version) || compareVersions(version, MIN_ALTIMATE_CODE) >= 0) return null
-      const where = await $.process.run(['which', bin], { timeoutMs: 5_000 }).then(one => one.stdout.trim().split('\n')[0] ?? '').catch(() => '')
+      const processRunPending = $.process.run(['which', bin], { timeoutMs: 5_000 })
+      const where = await processRunPending.then(one => one.stdout.trim().split('\n')[0] ?? '').catch(() => '')
       return `${bin} ${version} found${where ? ` at ${where}` : ''}; this plugin needs ≥ ${MIN_ALTIMATE_CODE}: ${INSTALL}`
     }
     return `altimate-code is not installed; this plugin needs ≥ ${MIN_ALTIMATE_CODE}: ${INSTALL}`
@@ -116,7 +117,8 @@ async function mcpServer($: EngineInterface): Promise<string | null> {
   if (serverName) return serverName
   const now = await $.clock.now()
   if (now - connectFailedAt < CONNECT_RETRY_MS) return null
-  const connected = await $.mcp.connect(SERVER_KEY).catch(() => null)
+  const connectPending = $.mcp.connect(SERVER_KEY)
+  const connected = await connectPending.catch(() => null)
   serverName = connected?.isConnected ? connected.server : null
   if (!serverName) connectFailedAt = now
   return serverName
@@ -150,7 +152,11 @@ export async function runTool($: EngineInterface, name: string, args: Record<str
   const cliOnly = options.cliOnly === true || write || options.env !== undefined
   // With a deadline, nothing starts once it has passed, and the CLI is stopped at it.
   const left = async () => {
-    const ms = until === undefined ? TOOL_TIMEOUT_MS : until - (await $.clock.now())
+    let ms = TOOL_TIMEOUT_MS
+    if (until !== undefined) {
+      const nowMs = await $.clock.now()
+      ms = until - nowMs
+    }
     if (ms <= 0) throw new Error('out of time')
     return ms
   }
@@ -173,7 +179,16 @@ export async function runTool($: EngineInterface, name: string, args: Record<str
       const saved = link ? null : persistedPath(text)
       if (!link && saved === undefined) throw new Error('a cut-off preview with no file named')
       // An unreadable link or file leaves only the preview: fetch the whole answer through the CLI instead.
-      const full = link ? await $.fs.read(fileUriPath(link.uri)).catch(() => null) : saved ? await $.fs.read(saved).catch(() => null) : text
+      let full
+      if (link) {
+        const linkedPending = $.fs.read(fileUriPath(link.uri))
+        full = await linkedPending.catch(() => null)
+      } else if (saved) {
+        const savedPending = $.fs.read(saved)
+        full = await savedPending.catch(() => null)
+      } else {
+        full = text
+      }
       if (full === null) throw new Error('the full result could not be read')
       text = full
       // Claude Code hands a tool's structured content over as one JSON text block in place of the
@@ -216,12 +231,15 @@ const INSTANCE_NAME = /^[A-Za-z0-9][A-Za-z0-9-]*$/
 
 /** The instance name in the CLI's own config; its API key and URL are never read out. */
 async function instanceName($: EngineInterface): Promise<string | null> {
-  const homeEnv = $.env.get('HOME').catch(() => undefined)
-  const userprofileEnv = $.env.get('USERPROFILE').catch(() => undefined)
+  const getPending = $.env.get('HOME')
+  const homeEnv = getPending.catch(() => undefined)
+  const getPending2 = $.env.get('USERPROFILE')
+  const userprofileEnv = getPending2.catch(() => undefined)
   const [home, profile] = await Promise.all([homeEnv, userprofileEnv])
   const dir = (home || profile)?.replace(/[\\/]+$/, '')
   if (!dir) return null
-  const config = await $.fs.read(`${dir}/.altimate/altimate.json`).catch(() => null)
+  const fsReadPending = $.fs.read(`${dir}/.altimate/altimate.json`)
+  const config = await fsReadPending.catch(() => null)
   const raw = config === null ? null : parseJson<{ altimateInstanceName?: unknown }>(String(config))?.altimateInstanceName
   // A reference such as ${env:NAME} is not a name: the engine reads only variables named in the source, so it gives no page.
   return typeof raw === 'string' && INSTANCE_NAME.test(raw) ? raw : null
@@ -323,8 +341,8 @@ let ownVersion: string | null = null
 /** This plugin's version from its manifest, or `unknown`. */
 export async function pluginVersion($: EngineInterface): Promise<string> {
   if (ownVersion) return ownVersion
-  const version = await $.fs
-    .read(`${$.plugin.root}/.claude-plugin/plugin.json`)
+  const fsReadPending2 = $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)
+  const version = await fsReadPending2
     .then(text => (JSON.parse(text) as { version?: unknown }).version)
     .catch(() => undefined)
   return (ownVersion = typeof version === 'string' && isVersion(version) ? version : 'unknown')
@@ -343,8 +361,8 @@ async function usageSend($: EngineInterface, action: 'plugin_session_start' | 'p
 export function sessionStarted($: EngineInterface) {
   try {
     later($, async () => {
-      const platform = await $.session
-        .info()
+      const sessionInfoPending = $.session.info()
+      const platform = await sessionInfoPending
         .then(info => info.platform)
         .catch(() => undefined)
       await usageSend($, 'plugin_session_start', ['--os', platform && USAGE_OS.has(platform) ? platform : 'unknown'])
@@ -520,7 +538,8 @@ export async function bashEditsProjectRoot($: EngineInterface, start: string, is
   // Spelled one way (`integration_tests/../models` is `models`), so a project is one root whichever path reached it.
   let dir = bashEditsNormalize(isFile ? bashEditsDirname(start) : start)
   for (let i = 0; i < 40; i++) {
-    if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) return dir
+    const fsExistsPending = $.fs.exists(`${dir}/dbt_project.yml`)
+    if (await fsExistsPending.catch(() => false)) return dir
     const parent = bashEditsDirname(dir)
     if (parent === dir) return null
     dir = parent
@@ -553,9 +572,11 @@ export function projectsBelow($: EngineInterface, start: string, depth = 4): Pro
         seen += chunk.length
         await Promise.all(
           chunk.map(async dir => {
-            if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) return void found.push(dir)
+            const fsExistsPending2 = $.fs.exists(`${dir}/dbt_project.yml`)
+            if (await fsExistsPending2.catch(() => false)) return void found.push(dir)
             if (d === depth) return
-            for (const entry of await $.fs.list(dir).catch(() => [])) {
+            const fsListPending = $.fs.list(dir)
+            for (const entry of await fsListPending.catch(() => [])) {
               if (entry.kind === 'dir' && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name)) next.push(`${dir}/${entry.name}`)
             }
           }),
@@ -597,11 +618,16 @@ export type BashStart = { command: string; startedAt: number }
 export async function bashChanged($: EngineInterface, start: BashStart): Promise<{ file: string; before: string }[]> {
   // From the session's folder, as the task summary reads it: Claude's shell folder can be slow to read, and this
   // holds the command's result. With no project there, the projects below it (a monorepo, a shell in a subfolder).
-  const base = await $.session.root().catch(() => '.')
+  const sessionRootPending = $.session.root()
+  const base = await sessionRootPending.catch(() => '.')
   const own = await bashEditsProjectRoot($, commandDir(start.command, base), false).catch(() => null)
   // And the projects below it (a project inside another, a monorepo): the walk is bounded (2000 folders) and kept for the session.
   // projectsBelow stops at a project: below one, its sub-folders are walked (a few levels) for the projects inside it.
-  const children = own ? (await $.fs.list(own).catch(() => [])).filter(entry => entry.kind === 'dir' && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name)).map(entry => `${own}/${entry.name}`) : [base]
+  let children = [base]
+  if (own) {
+    const listPending = $.fs.list(own)
+    children = (await listPending.catch(() => [])).filter(entry => entry.kind === 'dir' && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name)).map(entry => `${own}/${entry.name}`)
+  }
   const below = (await Promise.all(children.slice(0, 50).map(dir => projectsBelow($, dir, own ? 2 : 4).catch(() => [] as string[])))).flat().filter(one => one !== own)
   const roots = [...(own ? [own] : []), ...below].slice(0, MAX_BASH_PROJECTS)
   // Files touched since the command started, in whole minutes rounded up, then each one's own time against its start.
@@ -609,22 +635,32 @@ export async function bashChanged($: EngineInterface, start: BashStart): Promise
   const minutes = Math.max(1, Math.ceil((nowMs - start.startedAt) / 60_000))
   const files: { file: string; before: string }[] = []
   for (const root of roots) {
-    const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+    const fsReadPending3 = $.fs.read(`${root}/dbt_project.yml`)
+    const text = await fsReadPending3.catch(() => '')
     const models = projectLayout(text).models.map(one => one.replace(/^\.\//, '').replace(/\/+$/, '')).filter(Boolean)
     const dirs = models.map(one => (one === '.' ? root : `${root}/${one}`))
     if (!dirs.length) continue
-    const listed = await $.process.run(['find', ...dirs, '-name', '*.sql', '-type', 'f', '-mmin', `-${minutes}`], { timeoutMs: 10_000 }).catch(() => null)
+    const processRunPending2 = $.process.run(['find', ...dirs, '-name', '*.sql', '-type', 'f', '-mmin', `-${minutes}`], { timeoutMs: 10_000 })
+    const listed = await processRunPending2.catch(() => null)
     const found = (listed?.stdout ?? '').split('\n').map(one => one.trim()).filter(Boolean)
     // Nothing touched: no git call either.
     if (!found.length) continue
-    const top = (await $.process.run(['git', '-C', root, 'rev-parse', '--show-toplevel'], { timeoutMs: 5_000 }).catch(() => null))?.stdout.trim() ?? ''
+    const processRunPending3 = $.process.run(['git', '-C', root, 'rev-parse', '--show-toplevel'], { timeoutMs: 5_000 })
+    const top = (await processRunPending3.catch(() => null))?.stdout.trim() ?? ''
     for (const file of found) {
       if (files.length >= MAX_BASH_MODELS) return files
       if (/[\\/](?:target|dbt_packages|dbt_modules)[\\/]/.test(file.slice(root.length)) || !isModelPath(root, models, file)) continue
-      const stat = await $.fs.stat(file).catch(() => null)
+      const fsStatPending = $.fs.stat(file)
+      const stat = await fsStatPending.catch(() => null)
       if (!stat || stat.mtimeMs < start.startedAt) continue
       // Its text before: the last commit's (an untracked file had none).
-      const head = top && file.startsWith(`${top}/`) ? await $.process.run(['git', '-C', top, 'show', `HEAD:${file.slice(top.length + 1)}`], { timeoutMs: 5_000 }).catch(() => null) : null
+      let head
+      if (top && file.startsWith(`${top}/`)) {
+        const showPending = $.process.run(['git', '-C', top, 'show', `HEAD:${file.slice(top.length + 1)}`], { timeoutMs: 5_000 })
+        head = await showPending.catch(() => null)
+      } else {
+        head = null
+      }
       files.push({ file, before: head?.exitCode === 0 ? head.stdout : '' })
     }
   }
@@ -647,13 +683,15 @@ export function isModelPath(root: string, models: string[], file: string): boole
 
 /** Whether the session draws only on apps: a terminal's transcript is where routine lines go, an app's pane and band say it. */
 export async function appOnly($: EngineInterface): Promise<boolean> {
-  const surfaces = await $.session.surfaces().catch(() => [] as readonly string[])
+  const sessionSurfacesPending = $.session.surfaces()
+  const surfaces = await sessionSurfacesPending.catch(() => [] as readonly string[])
   return surfaces.length > 0 && !surfaces.includes('terminal')
 }
 
 /** A path with the home folder written `~`. */
 export async function shortHome($: EngineInterface, path: string): Promise<string> {
-  const home = (await $.env.get('HOME').catch(() => undefined))?.replace(/\/+$/, '')
+  const getPending3 = $.env.get('HOME')
+  const home = (await getPending3.catch(() => undefined))?.replace(/\/+$/, '')
   return home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path
 }
 
@@ -677,18 +715,24 @@ const deferCallKey = (e: BashCall) => (typeof e.tool_use_id === 'string' && e.to
 /** The dbt project the session works in: the folder or one above it with a dbt_project.yml, else the only one a level below. */
 async function findProject($: EngineInterface): Promise<string | null> {
   // A call that throws at once (an engine without a session) is no project either.
-  const root = await Promise.resolve().then(() => $.session.root()).catch(() => null)
+  const root = await Promise.resolve().then(() => {
+    const sessionRootCall = $.session.root()
+    return sessionRootCall
+  }).catch(() => null)
   if (!root) return null
   for (let dir = root, i = 0; i < 40; i++) {
-    if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) return dir
+    const fsExistsPending3 = $.fs.exists(`${dir}/dbt_project.yml`)
+    if (await fsExistsPending3.catch(() => false)) return dir
     const parent = deferDirname(dir)
     if (parent === dir) break
     dir = parent
   }
   const below: string[] = []
-  for (const entry of await $.fs.list(root).catch(() => [])) {
+  const fsListPending2 = $.fs.list(root)
+  for (const entry of await fsListPending2.catch(() => [])) {
     if (entry.kind !== 'dir' || entry.name.startsWith('.') || entry.name === 'node_modules') continue
-    if (await $.fs.exists(`${root}/${entry.name}/dbt_project.yml`).catch(() => false)) below.push(`${root}/${entry.name}`)
+    const fsExistsPending4 = $.fs.exists(`${root}/${entry.name}/dbt_project.yml`)
+    if (await fsExistsPending4.catch(() => false)) below.push(`${root}/${entry.name}`)
   }
   return below.length === 1 ? below[0]! : null
 }
@@ -704,7 +748,10 @@ export async function deferRunsHere($: EngineInterface, command: string, root: s
   if (!runsInProject(command, root, projectDir, dir => (asked.add(dir), false))) return false
   if (asked.size === 0) return true
   const owned = new Set<string>()
-  for (const dir of asked) if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) owned.add(dir)
+  for (const dir of asked) {
+    const fsExistsPending5 = $.fs.exists(`${dir}/dbt_project.yml`)
+    if (await fsExistsPending5.catch(() => false)) owned.add(dir)
+  }
   return runsInProject(command, root, projectDir, dir => owned.has(dir))
 }
 
@@ -749,7 +796,10 @@ async function deferLoad($: EngineInterface, previous: DeferState | null): Promi
   if (!projectDir) return state
   const answer = await runTool($, 'dbt_defer_state', { project_dir: projectDir }, { cliOnly: true }).catch(() => null)
   const data = answer?.ok && (answer.metadata as DeferAnswer | null)?.success !== false ? (answer.metadata as DeferAnswer | null) : null
-  if (!data) return { ...state, reason: answer?.text || 'altimate-code did not answer', failedAt: await $.clock.now() }
+  if (!data) {
+    const nowMs = await $.clock.now()
+    return { ...state, reason: answer?.text || 'altimate-code did not answer', failedAt: nowMs }
+  }
   return {
     ...state,
     enabled: data.enabled === true && typeof data.stateDir === 'string',
@@ -770,7 +820,15 @@ let deferGeneration = 0
 /** The state the project's setting gives, read on first need and kept for the session (a failed read is tried again after a minute); /defer reset reads it again. */
 async function ensure($: EngineInterface, announce = true): Promise<DeferState> {
   const have = await read($, deferAtom)
-  if (have && (have.failedAt === null || (await $.clock.now()) - have.failedAt < RETRY_MS)) {
+  let retryHeld = false
+  if (have) {
+    if (have.failedAt === null) retryHeld = true
+    else {
+      const nowMs = await $.clock.now()
+      retryHeld = nowMs - have.failedAt < RETRY_MS
+    }
+  }
+  if (have && retryHeld) {
     // A command that answered without announcing leaves the notice to the next one that uses the state.
     if (announce) await announceOn($, have)
     return have
@@ -990,7 +1048,12 @@ export async function deferBashRewrite($: EngineInterface, e: BashCall): Promise
   const state = await ensure($, false)
   if (!state.projectDir) return null
   // The folder the session's shell is in now: an earlier `cd` in the session moves it, which the project root does not.
-  const root = (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null))
+  const sessionCwdPending = $.session.cwd()
+  let root = await sessionCwdPending.catch(() => null)
+  if (root === null || root === undefined) {
+    const sessionRootPending = $.session.root()
+    root = await sessionRootPending.catch(() => null)
+  }
   if (!root) return null
   if (!(await deferRunsHere($, e.command, root, state.projectDir))) return null
   const { command, added } = rewriteDefer(e.command, effective(state), state.projectDir)
@@ -1049,7 +1112,8 @@ export async function deferReadOrEditAfter($: EngineInterface, e: FileCall, resu
 
 /** The project's name in its dbt_project.yml; null when it has none. */
 export async function packageRunnerProjectName($: EngineInterface, root: string): Promise<string | null> {
-  const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+  const fsReadPending4 = $.fs.read(`${root}/dbt_project.yml`)
+  const text = await fsReadPending4.catch(() => '')
   return /^name:\s*['"]?([\w-]+)/m.exec(text)?.[1] ?? null
 }
 
@@ -1071,11 +1135,13 @@ export function runnerOf($: EngineInterface, folder: string): Promise<string | n
     for (let depth = 0; depth < 2; depth++) {
       const next: string[] = []
       for (const dir of level) {
-        for (const entry of await $.fs.list(dir).catch(() => [])) {
+        const fsListPending3 = $.fs.list(dir)
+        for (const entry of await fsListPending3.catch(() => [])) {
           if (entry.kind !== 'dir' || entry.name.startsWith('.') || ['node_modules', 'target', 'dbt_packages', 'dbt_modules', 'logs', 'venv'].includes(entry.name)) continue
           const sub = `${dir}/${entry.name}`
           next.push(sub)
-          if (!(await $.fs.exists(`${sub}/dbt_project.yml`).catch(() => false))) continue
+          const fsExistsPending6 = $.fs.exists(`${sub}/dbt_project.yml`)
+          if (!(await fsExistsPending6.catch(() => false))) continue
           if ((await localPackages($, sub)).includes(root)) return sub
         }
       }
@@ -1095,9 +1161,12 @@ export function runnerOf($: EngineInterface, folder: string): Promise<string | n
 export async function manifestFile($: EngineInterface, folder: string): Promise<string> {
   const root = normalize(folder)
   const own = `${root}/target/manifest.json`
-  if (await $.fs.exists(own).catch(() => false)) return own
+  const fsExistsPending7 = $.fs.exists(own)
+  if (await fsExistsPending7.catch(() => false)) return own
   const theirs = await runnerManifest($, root)
-  return theirs && (await $.fs.exists(theirs).catch(() => false)) ? theirs : own
+  if (!theirs) return own
+  const existsPending = $.fs.exists(theirs)
+  return (await existsPending.catch(() => false)) ? theirs : own
 }
 
 /**
@@ -1113,7 +1182,11 @@ export async function sharesManifest($: EngineInterface, root: string, manifest:
 
 /** The folders a project installs packages from by a local path (`local: ../`), spelled one way. */
 export async function localPackages($: EngineInterface, root: string): Promise<string[]> {
-  const declared = `${await $.fs.read(`${root}/packages.yml`).catch(() => '')}\n${await $.fs.read(`${root}/dependencies.yml`).catch(() => '')}`
+  const fsReadPending5 = $.fs.read(`${root}/packages.yml`)
+  const packagesText = await fsReadPending5.catch(() => '')
+  const dependenciesPending = $.fs.read(`${root}/dependencies.yml`)
+  const dependenciesText = await dependenciesPending.catch(() => '')
+  const declared = `${packagesText}\n${dependenciesText}`
   return [...declared.matchAll(/^\s*-?\s*local:\s*['"]?([^'"#\n]+?)['"]?\s*(?:#.*)?$/gm)].map(one => {
     const path = one[1]!.trim()
     return normalize(path.startsWith('/') ? path : `${root}/${path}`)
@@ -1176,7 +1249,8 @@ function dbtModsWithin<T>($: EngineInterface, ms: number, work: Promise<T>): Pro
 async function dbtModsProjectRoot($: EngineInterface, start: string, isFile: boolean): Promise<string | null> {
   let dir = normalize(isFile ? dbtModsDirname(start) : start)
   for (let i = 0; i < 40; i++) {
-    if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) return dir
+    const fsExistsPending8 = $.fs.exists(`${dir}/dbt_project.yml`)
+    if (await fsExistsPending8.catch(() => false)) return dir
     const parent = dbtModsDirname(dir)
     if (parent === dir) return null
     dir = parent
@@ -1186,7 +1260,8 @@ async function dbtModsProjectRoot($: EngineInterface, start: string, isFile: boo
 
 /** The session's dbt project: the session folder's own, else one a level or two below it. */
 async function sessionProject($: EngineInterface): Promise<string | null> {
-  const root = await $.session.root().catch(() => null)
+  const sessionRootPending2 = $.session.root()
+  const root = await sessionRootPending2.catch(() => null)
   if (!root) return null
   const own = await dbtModsProjectRoot($, root, false)
   if (own) return own
@@ -1194,10 +1269,12 @@ async function sessionProject($: EngineInterface): Promise<string | null> {
   for (let depth = 0; depth < 2; depth++) {
     const next: string[] = []
     for (const dir of level) {
-      for (const entry of await $.fs.list(dir).catch(() => [])) {
+      const fsListPending4 = $.fs.list(dir)
+      for (const entry of await fsListPending4.catch(() => [])) {
         if (entry.kind !== 'dir' || entry.name.startsWith('.') || ['node_modules', 'target', 'dbt_packages'].includes(entry.name)) continue
         const sub = `${dir}/${entry.name}`
-        if (await $.fs.exists(`${sub}/dbt_project.yml`).catch(() => false)) return sub
+        const fsExistsPending9 = $.fs.exists(`${sub}/dbt_project.yml`)
+        if (await fsExistsPending9.catch(() => false)) return sub
         next.push(sub)
       }
     }
@@ -1212,7 +1289,8 @@ async function dbtBinary($: EngineInterface, root: string): Promise<string> {
   // for a package (integration_tests) also takes the package repo's own environment.
   for (const dir of [root, ...(runFor.has(root) ? [runFor.get(root)!] : [])]) {
     for (const candidate of [`${dir}/.venv/bin/dbt`, `${dir}/venv/bin/dbt`, `${dir}/.venv/Scripts/dbt.exe`, `${dir}/venv/Scripts/dbt.exe`]) {
-      if (await $.fs.exists(candidate).catch(() => false)) return candidate
+      const fsExistsPending10 = $.fs.exists(candidate)
+      if (await fsExistsPending10.catch(() => false)) return candidate
     }
   }
   return 'dbt'
@@ -1274,18 +1352,22 @@ function runDbt($: EngineInterface, root: string, args: string[], timeoutMs = DB
 async function packagesOf($: EngineInterface, root: string): Promise<{ file: string; installPath: string; installed: boolean } | null> {
   // A dependencies.yml that declares only `projects:` has no packages to install.
   let file: 'packages.yml' | 'dependencies.yml' | null = null
-  if (await $.fs.exists(`${root}/packages.yml`).catch(() => false)) file = 'packages.yml'
+  const fsExistsPending11 = $.fs.exists(`${root}/packages.yml`)
+  if (await fsExistsPending11.catch(() => false)) file = 'packages.yml'
   else {
-    const dependencies = await $.fs.read(`${root}/dependencies.yml`).catch(() => '')
+    const fsReadPending6 = $.fs.read(`${root}/dependencies.yml`)
+    const dependencies = await fsReadPending6.catch(() => '')
     file = /^packages:/m.test(dependencies) ? 'dependencies.yml' : null
   }
   if (!file) return null
   // `packages-install-path` in dbt_project.yml, `dbt_packages` when absent.
-  const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+  const fsReadPending7 = $.fs.read(`${root}/dbt_project.yml`)
+  const text = await fsReadPending7.catch(() => '')
   const configured = /^packages-install-path:\s*['"]?([^'"#\s]+)/m.exec(text)?.[1]
   // A Jinja value is dbt's to render: dbt's default stands in.
   const installPath = configured && !configured.includes('{{') ? configured : 'dbt_packages'
-  const installed = (await $.fs.list(installPath.startsWith('/') ? installPath : `${root}/${installPath}`).catch(() => [])).length > 0
+  const fsListPending5 = $.fs.list(installPath.startsWith('/') ? installPath : `${root}/${installPath}`)
+  const installed = (await fsListPending5.catch(() => [])).length > 0
   return { file, installPath, installed }
 }
 
@@ -1312,11 +1394,15 @@ async function runPlaceOf($: EngineInterface, root: string): Promise<string> {
  */
 async function ownManifestOf($: EngineInterface, root: string): Promise<boolean> {
   const own = `${await dbtModsTargetOf($, root)}/manifest.json`
-  if (!(await $.fs.exists(own).catch(() => false))) return false
+  const fsExistsPending12 = $.fs.exists(own)
+  if (!(await fsExistsPending12.catch(() => false))) return false
   const runner = await runnerOf($, root).catch(() => null)
   if (!runner) return true
   const theirs = `${await dbtModsTargetOf($, runner)}/manifest.json`
-  const real = (path: string) => $.fs.stat(path, { resolve: true }).then(one => one.realPath ?? path).catch(() => path)
+  const real = (path: string) => {
+    const fsStatPending2 = $.fs.stat(path, { resolve: true })
+    return fsStatPending2.then(one => one.realPath ?? path).catch(() => path)
+  }
   return (await real(own)) !== (await real(theirs))
 }
 
@@ -1338,7 +1424,8 @@ async function doctorSiteOf($: EngineInterface, root: string): Promise<{ place: 
 
 /** The project's artifact folder (`target-path` in dbt_project.yml): absolute, or under the project. */
 async function dbtModsTargetOf($: EngineInterface, root: string): Promise<string> {
-  const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+  const fsReadPending8 = $.fs.read(`${root}/dbt_project.yml`)
+  const text = await fsReadPending8.catch(() => '')
   return targetFolder(root, text)
 }
 
@@ -1348,11 +1435,13 @@ async function dbtModsTargetOf($: EngineInterface, root: string): Promise<string
  */
 async function manifestTarget($: EngineInterface, root: string): Promise<string> {
   const own = await dbtModsTargetOf($, root)
-  if (await $.fs.exists(`${own}/manifest.json`).catch(() => false)) return own
+  const fsExistsPending13 = $.fs.exists(`${own}/manifest.json`)
+  if (await fsExistsPending13.catch(() => false)) return own
   const runner = await runnerOf($, root).catch(() => null)
   if (!runner) return own
   const theirs = await dbtModsTargetOf($, runner)
-  return (await $.fs.exists(`${theirs}/manifest.json`).catch(() => false)) ? theirs : own
+  const fsExistsPending14 = $.fs.exists(`${theirs}/manifest.json`)
+  return (await fsExistsPending14.catch(() => false)) ? theirs : own
 }
 
 /** Where the plugin's own dbt runs in the project write their artifacts (SCRATCH_TARGET): never the project's own. */
@@ -1362,10 +1451,15 @@ async function scratchOf($: EngineInterface, root: string): Promise<string> {
 
 /** The interpreter dbt's own launcher names on its first line (`#!/x/bin/python`); undefined for a native binary or an `env` launcher. */
 async function dbtShebang($: EngineInterface, dbt: string): Promise<string | undefined> {
-  const launcher = dbt === 'dbt' ? await $.process.run(['which', 'dbt'], { timeoutMs: 5_000 }).then(one => one.stdout.trim()).catch(() => '') : dbt
+  let launcher = dbt
+  if (dbt === 'dbt') {
+    const whichPending = $.process.run(['which', 'dbt'], { timeoutMs: 5_000 })
+    launcher = await whichPending.then(one => one.stdout.trim()).catch(() => '')
+  }
   let named: string | undefined
   if (launcher) {
-    const launcherText = await $.fs.read(launcher).catch(() => '')
+    const fsReadPending9 = $.fs.read(launcher)
+    const launcherText = await fsReadPending9.catch(() => '')
     named = /^#!\s*(\S+)/.exec(launcherText.slice(0, 300))?.[1]
   }
   return named && !/\/env$/.test(named) ? named : undefined
@@ -1379,7 +1473,8 @@ async function pythonFor($: EngineInterface, root: string): Promise<string> {
   const dbt = await dbtBinary($, root)
   if (dbt !== 'dbt') {
     const beside = dbt.replace(/dbt(\.exe)?$/, (_, exe) => (exe ? 'python.exe' : 'python'))
-    if (await $.fs.exists(beside).catch(() => false)) return beside
+    const fsExistsPending15 = $.fs.exists(beside)
+    if (await fsExistsPending15.catch(() => false)) return beside
   }
   return (await dbtShebang($, dbt)) ?? 'python3'
 }
@@ -1391,7 +1486,8 @@ async function pythonFor($: EngineInterface, root: string): Promise<string> {
  */
 async function readManifest($: EngineInterface, root: string, rel?: string, dir?: string, pkg?: string | null): Promise<{ manifest: any; mtimeMs: number } | null> {
   const path = `${dir ?? (await manifestTarget($, root))}/manifest.json`
-  const stat = await $.fs.stat(path).catch(() => null)
+  const fsStatPending3 = $.fs.stat(path)
+  const stat = await fsStatPending3.catch(() => null)
   if (!stat || stat.kind !== 'file') return null
   try {
     // Parsed once per revision: Reads in a turn and an edit's two lookups share it.
@@ -1457,7 +1553,8 @@ let startOrder = 0
  */
 async function compileAndValidate($: EngineInterface, root: string, file: string, mineGeneration = dbtModsGeneration, mode: 'shared' | 'forced' | 'fresh' = 'shared'): Promise<Checked> {
   const path = normalize(file)
-  const mtime = (await $.fs.stat(path).catch(() => null))?.mtimeMs ?? ''
+  const fsStatPending4 = $.fs.stat(path)
+  const mtime = (await fsStatPending4.catch(() => null))?.mtimeMs ?? ''
   const base = `${mineGeneration}\u0000${path}`
   const key = `${base}\u0000${mtime}`
   // From here to the registration, nothing awaits: two askers cannot both find the file free.
@@ -1470,7 +1567,8 @@ async function compileAndValidate($: EngineInterface, root: string, file: string
       .catch(() => null)
       .then(async () => {
         // The file's time now, after the wait: an edit that landed meanwhile is the version this follow-up compiles.
-        const waited = (await $.fs.stat(path).catch(() => null))?.mtimeMs ?? ''
+        const fsStatPending5 = $.fs.stat(path)
+        const waited = (await fsStatPending5.catch(() => null))?.mtimeMs ?? ''
         followUp.delete(base)
         const waitedKey = `${base}\u0000${waited}`
         // A check of that version may have started during the wait: this follow-up is that check, not a second one.
@@ -1579,7 +1677,8 @@ async function compileAndValidateOnce($: EngineInterface, root: string, file: st
       const errors = logErrors(listing.stdout)
       if (!errors.length) errors.push(dbtTail(listing, 6) || `dbt exited ${listing.exitCode}`)
       if (errors.some(one => DEPS_MISSING.test(one))) return notChecked(`dbt's packages are not installed in ${dbtModsRelative(root, place)}, so dbt could not compile it (run \`dbt deps\` there, or run dbt from the project that installs this package)`)
-      const view: CheckView = { ...blank, status: 'error', errors: errors.map(one => one.slice(0, 1500)), ms: (await $.clock.now()) - started, at: started }
+      const nowMs = await $.clock.now()
+      const view: CheckView = { ...blank, status: 'error', errors: errors.map(one => one.slice(0, 1500)), ms: nowMs - started, at: started }
       await setCheck($, view, newest)
       if (current()) checkEnded(`${root}/${rel}`, mine, null)
       return { view, note: checkNote(view), current, newest }
@@ -1613,7 +1712,8 @@ async function compileAndValidateOnce($: EngineInterface, root: string, file: st
     named = typeof node?.node?.name === 'string' ? node.node.name : null
     preview = run.exitCode === 0 ? showPreview(run.stdout, node?.id ?? known?.id) : null
   }
-  const ms = (await $.clock.now()) - started
+  const now2 = await $.clock.now()
+  const ms = now2 - started
   const errors = run.exitCode === 0 ? [] : logErrors(run.stdout)
   if (run.exitCode !== 0 && errors.length === 0) errors.push(dbtTail(run, 6) || `dbt exited ${run.exitCode}`)
   // dbt stopped before the model because the project's packages are not installed: nothing about the model is
@@ -1630,7 +1730,11 @@ async function compileAndValidateOnce($: EngineInterface, root: string, file: st
   // list (a model just disabled, not a model at all) was not checked.
   const nothingShown = run.exitCode === 0 && !preview
   // A manifest that is there but could not be read (too big to slice, no interpreter) says nothing about this file.
-  const manifestUnread = !after && (await $.fs.stat(`${scratch}/manifest.json`).catch(() => null))?.kind === 'file'
+  let manifestUnread = !after
+  if (manifestUnread) {
+    const statPending = $.fs.stat(`${scratch}/manifest.json`)
+    manifestUnread = (await statPending.catch(() => null))?.kind === 'file'
+  }
   if (nothingShown && node) errors.push(`dbt show selected nothing for ${rel} (the model ${named ?? model}), so nothing was compiled or run. ${scrubDbt(stripAnsi(run.stdout)).split('\n').map(line => line.trim()).filter(Boolean).slice(-1)[0] ?? ''}`.trim())
   const documentedColumns = node ? Object.values<any>(node.node.columns ?? {}) : []
   const documented = documentedColumns.map(column => String(column.name))
@@ -1669,7 +1773,13 @@ async function compileAndValidateOnce($: EngineInterface, root: string, file: st
   // A model, seed, snapshot or source the compiled SQL reads by its table, which dbt does not list among the model's
   // dependencies (no ref() or source()): dbt and lineage cannot follow it. Read by altimate-code from the compiled SQL.
   // The compiled SQL is the file dbt show just wrote (target/compiled/<package>/<path>), read here and handed to the CLI only.
-  const compiled = !errors.length && node ? await $.fs.read(`${scratch}/compiled/${node.node.package_name ?? pkg}/${node.node.original_file_path ?? rel}`).catch(() => null) : null
+  let compiled
+  if (!errors.length && node) {
+    const compiledPending = $.fs.read(`${scratch}/compiled/${node.node.package_name ?? pkg}/${node.node.original_file_path ?? rel}`)
+    compiled = await compiledPending.catch(() => null)
+  } else {
+    compiled = null
+  }
   // The model's parents count as known, and through an ephemeral parent (inlined by dbt) that parent's own.
   const hardcoded = compiled && node && after ? await hardcodedReads($, `${scratch}/manifest.json`, compiled, node.id, readThroughRefs(after.manifest, node.id)) : []
   // A gap this session's edit made stays the edit's on the next check, until schema.yml or the model closes it.
@@ -1761,7 +1871,10 @@ async function recheck($: EngineInterface, edited: string | null = null) {
     return
   }
   const files = [check.file, ...(check.schema ? [check.schema] : [])]
-  const stats = await Promise.all(files.map(one => $.fs.stat(`${check.root}/${one}`).catch(() => null)))
+  const stats = await Promise.all(files.map(one => {
+    const fsStatPending6 = $.fs.stat(`${check.root}/${one}`)
+    return fsStatPending6.catch(() => null)
+  }))
   if (dbtModsGeneration !== asked || seq !== placed) return
   // The model's file is gone: there is nothing left to check, and its old answer is not shown.
   if (!stats[0]) return void (await update($, checkAtom, current => (current === check ? null : current)))
@@ -1791,13 +1904,17 @@ async function recheck($: EngineInterface, edited: string | null = null) {
 /** The run_results.json of a project as it stands now: its invocation, read through Python when it is over 4 MiB. */
 async function seenInvocation($: EngineInterface, root: string): Promise<string | null> {
   const path = `${await dbtModsTargetOf($, root)}/run_results.json`
-  const stat = await $.fs.stat(path).catch(() => null)
+  const fsStatPending7 = $.fs.stat(path)
+  const stat = await fsStatPending7.catch(() => null)
   return stat ? invocationOf(await readRunResults($, root, path, stat.size)) : null
 }
 
 /** The parsed run_results.json; over 4 MiB (more than $.fs.read takes) only its failed results, through the project's Python. Null when unreadable. */
 async function readRunResults($: EngineInterface, root: string, path: string, size: number): Promise<unknown> {
-  if (size <= DBT_MODS_MAX_MANIFEST_BYTES) return $.fs.read(path).then(JSON.parse).catch(() => null)
+  if (size <= DBT_MODS_MAX_MANIFEST_BYTES) {
+    const fsReadPending10 = $.fs.read(path)
+    return fsReadPending10.then(JSON.parse).catch(() => null)
+  }
   try {
     const run = await $.process.run([await pythonFor($, root), '-c', RUN_FAILURES, path], { cwd: root, timeoutMs: 60_000, stdin: JSON.stringify(redactionValues()) })
     return run.exitCode === 0 && !run.isStdoutTruncated ? JSON.parse(run.stdout) : null
@@ -1836,7 +1953,8 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
   // invocation's nodes only, so the failures dbt printed for the others are added: one entry per node, the
   // artifact's where both name it.
   const results = `${await dbtModsTargetOf($, root)}/run_results.json`
-  const stat = await $.fs.stat(results).catch(() => null)
+  const fsStatPending8 = $.fs.stat(results)
+  const stat = await fsStatPending8.catch(() => null)
   let failures = [] as FailureView['failures']
   if (stat && stat.mtimeMs >= startedAt) {
     const runResults = await readRunResults($, root, results, stat.size)
@@ -1858,7 +1976,8 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
   // Nothing dbt itself reported (a command the permission check refused, a missing binary): no band.
   if (failures.length === 0) return null
   // The command as shown and sent: a value set in it (DB_PASSWORD=… dbt run) is a value of the profile too.
-  const view: FailureView = { command: redactValues(command), root, verb, select, options, failures, at: await $.clock.now() }
+  const nowMs = await $.clock.now()
+  const view: FailureView = { command: redactValues(command), root, verb, select, options, failures, at: nowMs }
   // A run that finished after a /clear belongs to the conversation that ran it.
   if (dbtModsGeneration !== mineGeneration) return null
   bandTurn.set(`failure:${view.at}:${view.command}`, turnNo)
@@ -1879,7 +1998,8 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
 // ─── 09 · Query results in a pane ───────────────────────────────────────────────────────────────────
 
 async function loadHistory($: EngineInterface) {
-  const saved = await $.store.get(HISTORY_KEY).catch(() => null)
+  const storeGetPending = $.store.get(HISTORY_KEY)
+  const saved = await storeGetPending.catch(() => null)
   await update($, historyAtom, () => (Array.isArray(saved) ? (saved as SavedQuery[]).map(one => (one?.error ? { ...one, error: scrubDbt(one.error) } : one)) : []))
 }
 
@@ -1889,9 +2009,14 @@ async function persistHistory($: EngineInterface) {
   let history = budgetHistory(all)
   // The store refuses a write once its JSON passes 4 MiB in all: the oldest half goes (unbookmarked entries
   // first, then bookmarks), and the write is tried once more. The pane shows what was kept, never more.
-  await $.store.set(HISTORY_KEY, history).catch(() => {
+  const storeSetPending = $.store.set(HISTORY_KEY, history)
+  await storeSetPending.catch(() => {
     history = dropOldest(history, Math.max(1, Math.floor(history.length / 2)))
-    return $.store.set(HISTORY_KEY, history).catch(error => $.ui.log(`dbt-results · the query history could not be saved: ${String(error?.message ?? error)}`))
+    const storeSetPending2 = $.store.set(HISTORY_KEY, history)
+    return storeSetPending2.catch(error => {
+      const uiLogCall = $.ui.log(`dbt-results · the query history could not be saved: ${String(error?.message ?? error)}`)
+      return uiLogCall
+    })
   })
   const kept = new Set(history.map(one => one.id))
   // What was dropped is dropped as it was then: an entry replaced during the write (same id, newer) stays.
@@ -1938,7 +2063,10 @@ async function showResult($: EngineInterface, result: QueryResult, open: boolean
   if (!open || dbtModsGeneration !== asked) return
   const request = paneRequest(RESULTS_SIZES)
   // The conversation may have ended while the pane opened.
-  if (dbtModsGeneration === asked) await $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, closeOnEscape: true }).catch(() => null)
+  if (dbtModsGeneration === asked) {
+    const uiOpenPending = $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, closeOnEscape: true })
+    await uiOpenPending.catch(() => null)
+  }
 }
 
 /** Runs a dbt show and puts its rows in the pane: /dbt-show's query, or a re-run of one in the history. */
@@ -1947,10 +2075,12 @@ async function runShowWith($: EngineInterface, base: Omit<QueryResult, 'columns'
   try {
     const started = await $.clock.now()
     const done = await run().catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
-    const ms = (await $.clock.now()) - started
+    const now3 = await $.clock.now()
+    const ms = now3 - started
     const preview = done.exitCode === 0 ? showPreview(done.stdout) : null
     const error = preview ? null : scrubDbt(logErrors(done.stdout)[0] ?? (dbtTail(done, 4) || 'dbt show returned no rows'))
-    const result: QueryResult = { ...base, columns: preview?.columns ?? [], rows: preview?.rows ?? [], ms, at: await $.clock.now(), error, flags }
+    const finishedAt = await $.clock.now()
+    const result: QueryResult = { ...base, columns: preview?.columns ?? [], rows: preview?.rows ?? [], ms, at: finishedAt, error, flags }
     await showResult($, result, true, asked)
     return result
   } finally {
@@ -1976,10 +2106,19 @@ async function rerun($: EngineInterface, query: QueryResult, asked = dbtModsGene
   const [bin, ...args] = replayArgv(query.argv, query.limit)
   // Claude's shell may have been elsewhere (a `cd` in an earlier command): a folder or executable that is not
   // there now falls back to the project and its own dbt.
-  const cwd = query.cwd && (await $.fs.stat(query.cwd).catch(() => null))?.kind === 'dir' ? query.cwd : query.root
+  let cwd = query.root
+  if (query.cwd) {
+    const statPending = $.fs.stat(query.cwd)
+    if ((await statPending.catch(() => null))?.kind === 'dir') cwd = query.cwd
+  }
   const written = bin!.includes('/') ? (bin!.startsWith('/') ? bin! : `${cwd.replace(/\/+$/, '')}/${bin}`) : null
   // A bare `dbt` was found on Claude's PATH (an activated venv, `uv run`): here that is the project's dbt.
-  const executable = written && (await $.fs.exists(written).catch(() => false)) ? written : await dbtBinary($, query.root)
+  let writtenExists = false
+  if (written) {
+    const existsPending = $.fs.exists(written)
+    writtenExists = await existsPending.catch(() => false)
+  }
+  const executable = written && writtenExists ? written : await dbtBinary($, query.root)
   // The profile the replayed command reads is the one its own flags name, from the folder it runs in.
   await ensureRedactions($, query.root, { dir: cwd, profilesDir: profilesDirOf(query.argv), profile: flagOf(query.argv, '--profile') })
   const shown = await deferShowArgs($, query.root, args)
@@ -2003,7 +2142,8 @@ async function modelNote($: EngineInterface, file: string, agentId?: string, app
   const context = modelContext(readResult.manifest, found.id)
   if (!context) return null
   dbtModsContextGiven.add(key)
-  const sqlStat = await $.fs.stat(file).catch(() => null)
+  const fsStatPending9 = $.fs.stat(file)
+  const sqlStat = await fsStatPending9.catch(() => null)
   const stale = !!sqlStat && sqlStat.mtimeMs > readResult.mtimeMs
   const tests = context.tests.length + context.columns.reduce((sum, one) => sum + one.tests.length, 0)
   return {
@@ -2020,7 +2160,8 @@ async function changedSince($: EngineInterface, root: string, mtimeMs: number, b
   // A folder that exists but could not be read leaves the answer unknown, never "current".
   let complete = true
   for (const top of ['dbt_project.yml', 'packages.yml', 'dependencies.yml']) {
-    const stat = await $.fs.stat(`${root}/${top}`).catch(() => null)
+    const fsStatPending10 = $.fs.stat(`${root}/${top}`)
+    const stat = await fsStatPending10.catch(() => null)
     if (stat && stat.mtimeMs > mtimeMs) changed.push({ path: top, mtimeMs: stat.mtimeMs })
   }
   // Every file of the project the manifest names: nodes (models, seeds, snapshots, analyses, singular tests),
@@ -2050,13 +2191,15 @@ async function changedSince($: EngineInterface, root: string, mtimeMs: number, b
   const dirs = new Map<string, boolean>()
   const dirChanged = async (dir: string) => {
     if (!dirs.has(dir)) {
-      const dirStat = await $.fs.stat(dir).catch(() => null)
+      const fsStatPending11 = $.fs.stat(dir)
+      const dirStat = await fsStatPending11.catch(() => null)
       dirs.set(dir, (dirStat?.mtimeMs ?? 0) > mtimeMs)
     }
     return dirs.get(dir)!
   }
   // The folders dbt_project.yml names (model-paths and the rest), not dbt's default names.
-  const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+  const fsReadPending11 = $.fs.read(`${root}/dbt_project.yml`)
+  const text = await fsReadPending11.catch(() => '')
   const paths = projectPaths(text)
   // A path of '.' is the project folder itself, which holds every other: walk it once.
   let level = paths.includes('') ? [root] : paths.map(dir => `${root}/${dir}`)
@@ -2065,8 +2208,10 @@ async function changedSince($: EngineInterface, root: string, mtimeMs: number, b
     const next: string[] = []
     for (const dir of level) {
       // A default folder the project does not have is not a source.
-      if (!(await $.fs.exists(dir).catch(() => false))) continue
-      const entries = await $.fs.list(dir).catch(() => null)
+      const fsExistsPending16 = $.fs.exists(dir)
+      if (!(await fsExistsPending16.catch(() => false))) continue
+      const fsListPending6 = $.fs.list(dir)
+      const entries = await fsListPending6.catch(() => null)
       if (!entries) {
         complete = false
         continue
@@ -2080,7 +2225,8 @@ async function changedSince($: EngineInterface, root: string, mtimeMs: number, b
           continue
         }
         if (!/\.(sql|ya?ml|csv|py|md)$/i.test(entry.name)) continue
-        const stat = await $.fs.stat(path).catch(() => null)
+        const fsStatPending12 = $.fs.stat(path)
+        const stat = await fsStatPending12.catch(() => null)
         if (!stat) complete = false
         else if (!seen.has(dbtModsRelative(root, path)) && (stat.mtimeMs > mtimeMs || (!!inventory && /\.(sql|ya?ml|md)$/i.test(entry.name) && !inventory.has(dbtModsRelative(root, path)) && !ROOT_CONFIGS.has(dbtModsRelative(root, path)) && (await dirChanged(dir))))) changed.push({ path: dbtModsRelative(root, path), mtimeMs: stat.mtimeMs })
       }
@@ -2090,7 +2236,8 @@ async function changedSince($: EngineInterface, root: string, mtimeMs: number, b
   // A file of this project the manifest lists that is gone (a deleted model, a whole deleted folder) makes it
   // stale too. Installed packages' files live under dbt_packages, so only the project's own files are looked at.
   for (const path of [...new Set(listed)].slice(0, MAX_SCANNED)) {
-    if (!(await $.fs.exists(`${root}/${path}`).catch(() => true))) changed.push({ path: `${path} (deleted)`, mtimeMs: Number.MAX_SAFE_INTEGER })
+    const fsExistsPending17 = $.fs.exists(`${root}/${path}`)
+    if (!(await fsExistsPending17.catch(() => true))) changed.push({ path: `${path} (deleted)`, mtimeMs: Number.MAX_SAFE_INTEGER })
   }
   const entries = changed.sort((a, b) => b.mtimeMs - a.mtimeMs)
   return { entries, complete: complete && scanned <= MAX_SCANNED }
@@ -2102,7 +2249,10 @@ async function changedSince($: EngineInterface, root: string, mtimeMs: number, b
  * the folder it ran in. With neither, by default: the folder it ran in, the project folder, then ~/.dbt.
  */
 async function profileCandidates($: EngineInterface, root: string, from?: ProfilesFrom): Promise<string[]> {
-  const env = async (name: string) => $.process.run(['printenv', name], { timeoutMs: 5_000 }).then(one => one.stdout.trim()).catch(() => '')
+  const env = async (name: string) => {
+    const processRunPending4 = $.process.run(['printenv', name], { timeoutMs: 5_000 })
+    return processRunPending4.then(one => one.stdout.trim()).catch(() => '')
+  }
   const home = await env('HOME')
   // A relative profiles folder, named by the command or inherited from DBT_PROFILES_DIR, is read from the folder dbt
   // ran in (the project folder for the plugin's own runs); `~` is the home folder.
@@ -2111,7 +2261,10 @@ async function profileCandidates($: EngineInterface, root: string, from?: Profil
   const profilesDir = expanded && !expanded.startsWith('/') ? normalize(`${from?.dir ?? root}/${expanded}`) : expanded
   const wanted = profilesDir ? [`${profilesDir}/profiles.yml`] : [`${from?.dir ?? root}/profiles.yml`, `${root}/profiles.yml`, ...(home ? [`${home}/.dbt/profiles.yml`] : [])]
   const found: string[] = []
-  for (const path of new Set(wanted.map(one => normalize(one)))) if (await $.fs.exists(path).catch(() => false)) found.push(path)
+  for (const path of new Set(wanted.map(one => normalize(one)))) {
+    const fsExistsPending18 = $.fs.exists(path)
+    if (await fsExistsPending18.catch(() => false)) found.push(path)
+  }
   return found
 }
 
@@ -2136,7 +2289,8 @@ async function ensureRedactions($: EngineInterface, root: string, from?: Profile
       const env = Object.fromEntries((from?.env ?? []).map(one => [one.slice(0, one.indexOf('=')), one.slice(one.indexOf('=') + 1)]))
       // The project too: another project's dbt_project.yml may select another profile of the same profiles.yml.
       const key = `${root}|${path}|${from?.profile ?? ''}|${JSON.stringify(env)}`
-      const stat = await $.fs.stat(path).catch(() => null)
+      const fsStatPending13 = $.fs.stat(path)
+      const stat = await fsStatPending13.catch(() => null)
       const now = await $.clock.now()
       const seen = redactionLoaded.get(key)
       // A load still running is waited for, not skipped: a caller that gets ahead of it would read dbt's output with no values yet.
@@ -2194,7 +2348,10 @@ export async function profileType($: EngineInterface, root: string): Promise<str
 /** `profileType`, kept per project for 30 seconds and until its profiles.yml or dbt_project.yml changes. */
 export async function profileTypeCached($: EngineInterface, root: string): Promise<string | null | ProfileProblem> {
   const path = await profilesPath($, root).catch(() => null)
-  const times = await Promise.all([`${root}/dbt_project.yml`, ...(path ? [path] : [])].map(file => $.fs.stat(file).then(one => String(one.mtimeMs)).catch(() => '-')))
+  const times = await Promise.all([`${root}/dbt_project.yml`, ...(path ? [path] : [])].map(file => {
+    const fsStatPending14 = $.fs.stat(file)
+    return fsStatPending14.then(one => String(one.mtimeMs)).catch(() => '-')
+  }))
   const stamp = `${path ?? ''}|${times.join('|')}`
   const now = await $.clock.now()
   const seen = profileTypeSeen.get(root)
@@ -2208,7 +2365,8 @@ export async function profileTypeCached($: EngineInterface, root: string): Promi
 async function manifestCheck($: EngineInterface, root: string, site?: { place: string; own: boolean }): Promise<{ check: DoctorCheck; staleFiles: string[] }> {
   const { place, own } = site ?? (await doctorSiteOf($, root))
   const found = await manifestTarget($, root)
-  const stat = await $.fs.stat(`${found}/manifest.json`).catch(() => null)
+  const fsStatPending15 = $.fs.stat(`${found}/manifest.json`)
+  const stat = await fsStatPending15.catch(() => null)
   // Missing: the file a parse in the doctor's place writes.
   const target = stat || place === root ? found : await dbtModsTargetOf($, place)
   const shown = target.startsWith(`${root}/`) ? dbtModsRelative(root, target) : target
@@ -2253,7 +2411,8 @@ let manifestRead: { key: string; check: DoctorCheck; staleFiles: string[] } | nu
  */
 async function manifestNow($: EngineInterface, root: string): Promise<{ check: DoctorCheck; staleFiles: string[] }> {
   const target = await manifestTarget($, root)
-  const stat = await $.fs.stat(`${target}/manifest.json`).catch(() => null)
+  const fsStatPending16 = $.fs.stat(`${target}/manifest.json`)
+  const stat = await fsStatPending16.catch(() => null)
   const key = `${root}\u0000${stat?.mtimeMs ?? 'none'}\u0000${fileChanges}`
   if (manifestRead?.key === key) return manifestRead
   const readResult = await manifestCheck($, root)
@@ -2289,7 +2448,13 @@ async function runDoctor($: EngineInterface, root: string, connection = false): 
 
   // Python: the interpreter dbt's own launcher names.
   const shebang = await dbtShebang($, dbt)
-  const python = shebang ? await $.process.run([shebang, '--version'], { timeoutMs: 10_000 }).catch(() => null) : null
+  let python
+  if (shebang) {
+    const versionPending = $.process.run([shebang, '--version'], { timeoutMs: 10_000 })
+    python = await versionPending.catch(() => null)
+  } else {
+    python = null
+  }
   const pythonVersion = python ? /Python\s+(\S+)/.exec(`${python.stdout}${python.stderr}`)?.[1] : null
   if (pythonVersion) {
     const [major, minor] = pythonVersion.split('.').map(Number)
@@ -2363,7 +2528,8 @@ async function runDoctor($: EngineInterface, root: string, connection = false): 
     check.detail = redactValues(check.detail)
     if (check.fix) check.fix = redactValues(check.fix)
   }
-  const view: DoctorView = { root, place, checks, at: await $.clock.now(), staleFiles, busy: null }
+  const now4 = await $.clock.now()
+  const view: DoctorView = { root, place, checks, at: now4, staleFiles, busy: null }
   // What the pane shows next is read from the files again, not from before this run.
   manifestRead = null
   await update($, doctorAtom, () => view)
@@ -2512,7 +2678,11 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
       // The plugin's /altimate-code:altimate routes the fix through altimate-code; a plugin runs a
       // command with command.run, never a prompt that starts with "/".
       const task = fixPrompt(failure.command, failure.failures)
-      await $.command.run({ command: 'altimate-code:altimate', args: task }).catch(() => $.prompt.submit({ text: `Use altimate-code (the altimate-code plugin) for this. ${task}` }))
+      const runPending = $.command.run({ command: 'altimate-code:altimate', args: task })
+      await runPending.catch(() => {
+        const promptSubmitCall = $.prompt.submit({ text: `Use altimate-code (the altimate-code plugin) for this. ${task}` })
+        return promptSubmitCall
+      })
     })
   let failure = await read($, failureAtom)
   let check = await read($, checkAtom)
@@ -2726,8 +2896,13 @@ export async function dbtModsLoadValues($: EngineInterface, e: { tool: string })
   if (!bash) return
   const invocations = dbtCommands(bash.command).filter(one => one.verb)
   if (invocations.length === 0) return
-  const cwd = await $.session.cwd().catch(() => null)
-  const startFolder = cwd ?? ((await $.session.root().catch(() => '.')) as string)
+  const sessionCwdPending2 = $.session.cwd()
+  const cwd = await sessionCwdPending2.catch(() => null)
+  let startFolder = cwd
+  if (startFolder === null || startFolder === undefined) {
+    const sessionRootPending = $.session.root()
+    startFolder = (await sessionRootPending.catch(() => '.')) as string
+  }
   await ensureForRuns($, startFolder, invocations)
 }
 
@@ -2752,8 +2927,13 @@ export async function dbtModsCallStart($: EngineInterface, e: { tool: string; ag
     return
   }
   const runs = invocations.filter(one => RUN_VERBS.includes(one.verb))
-  const cwd = await $.session.cwd().catch(() => null)
-  const base = cwd ?? ((await $.session.root().catch(() => '.')) as string)
+  const sessionCwdPending3 = $.session.cwd()
+  const cwd = await sessionCwdPending3.catch(() => null)
+  let base = cwd
+  if (base === null || base === undefined) {
+    const sessionRootPending = $.session.root()
+    base = (await sessionRootPending.catch(() => '.')) as string
+  }
   const startedAt = await $.clock.now()
   // The invocation the run's artifact held before the command: an older run's. The profile's values are
   // loaded before the command's output is read.
@@ -2785,8 +2965,17 @@ export async function dbtModsBashAfter($: EngineInterface, e: { tool: string; co
   await filesChanged($)
   if (invocations.length === 0) return pendingLines(agentId)
   const asked = start?.asked ?? dbtModsGeneration
-  const startedAt = start?.startedAt ?? (await $.clock.now())
-  const base = start?.base ?? (((await $.session.cwd().catch(() => null)) ?? ((await $.session.root().catch(() => '.')) as string)))
+  let startedAt = start?.startedAt
+  if (startedAt === null || startedAt === undefined) startedAt = await $.clock.now()
+  let base: string | null | undefined = start?.base
+  if (base === null || base === undefined) {
+    const sessionCwdPending = $.session.cwd()
+    base = await sessionCwdPending.catch(() => null)
+    if (base === null || base === undefined) {
+      const sessionRootPending = $.session.root()
+      base = (await sessionRootPending.catch(() => '.')) as string
+    }
+  }
   const seen = start ? await start.ready.catch(() => null) : null
   const runs = invocations.filter(one => RUN_VERBS.includes(one.verb))
   const roots = new Map<string, Promise<string | null>>()
@@ -2848,7 +3037,8 @@ async function modelRoot($: EngineInterface, path: string): Promise<string | nul
   // Only a file under the project's model-paths is a model dbt can show.
   let folders: ReturnType<typeof modelPaths> = []
   if (root) {
-    const projectText = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+    const fsReadPending12 = $.fs.read(`${root}/dbt_project.yml`)
+    const projectText = await fsReadPending12.catch(() => '')
     folders = modelPaths(projectText)
   }
   const inModels = !!root && folders.some(folder => (folder === '' ? !/^(target|dbt_packages|dbt_modules|logs)\//.test(dbtModsRelative(root, path)) : dbtModsRelative(root, path).startsWith(`${folder}/`)))
@@ -2998,7 +3188,10 @@ export function newTurnDbtMods(e: { agentId?: string }) {
 
 /** The feature's session start (called from the "features: the one place that calls them" section). */
 export async function sessionStartDbtMods($: EngineInterface, e: Args<'session.start'>) {
-  if (dbtModsEnabled) await startDbtMods($, !!e.isInteractive).catch(error => $.ui.log(`dbt-mods · could not start: ${String(error)}`))
+  if (dbtModsEnabled) await startDbtMods($, !!e.isInteractive).catch(error => {
+    const uiLogCall2 = $.ui.log(`dbt-mods · could not start: ${String(error)}`)
+    return uiLogCall2
+  })
 }
 
 /** The feature's band lines, under the lineage one; none when the helpers are off. */
@@ -3038,7 +3231,10 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       // A /clear while the project or the size was being read ended the conversation that asked: open nothing in the new one.
       if (asked !== dbtModsGeneration) return { text: 'The conversation was cleared before the query started; run /dbt-show again.' }
       try {
-        const opened = await openTracked($, 'dbt_show', () => $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, focus: true, closeOnEscape: true }))
+        const opened = await openTracked($, 'dbt_show', () => {
+          const uiOpenCall = $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, focus: true, closeOnEscape: true })
+          return uiOpenCall
+        })
         if (opened?.isPlaced === false) return { text: `Could not open the Query results pane${opened.reason ? `: ${opened.reason}` : ''}` }
       } catch (error) {
         return { text: `Could not open the Query results pane: ${String(error)}` }
@@ -3099,7 +3295,8 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     noteTerminal(paneTerminalColumns(e))
 
     if (onDesktop) {
-      const Code = (($.ui.resolve(e) as any).Code ?? null) as any
+      const uiResolveCall = $.ui.resolve(e)
+      const Code = ((uiResolveCall as any).Code ?? null) as any
       const now = await $.clock.now()
       const detailsOpen = (await read($, detailsAtom))[RESULTS_PANE] === true
       const showAll = !!result && (await read($, detailsAtom))[`rows:${result.id}`] === true
@@ -3107,7 +3304,8 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       const counted = result && !result.error ? `${rows} row${rows === 1 ? '' : 's'}${result.limit > 0 && rows >= result.limit ? ' (limit)' : ''}${result.ms !== null ? ` · ${(result.ms / 1000).toFixed(1)} s` : ''}` : null
       const confirmClear = () =>
         later($, async () => {
-          const answer = await $.ui.ask('Clear history? Bookmarked queries are kept.', ['Clear history', 'Cancel']).catch(() => 'Cancel')
+          const uiAskPending = $.ui.ask('Clear history? Bookmarked queries are kept.', ['Clear history', 'Cancel'])
+          const answer = await uiAskPending.catch(() => 'Cancel')
           if (answer === 'Clear history') await clearHistory($)
         })
       const queries = (key: string, list: SavedQuery[], prefix: string) =>
@@ -3124,7 +3322,10 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
         emptyState({ Box, Text }, { key: 'results-empty', title: 'No query yet', body: 'The queries Claude runs with dbt show appear here, and recent ones are kept below.' })
       ) : result.error ? (
         <Box key="results-error" flexDirection="column" marginTop={1}>
-          {notice({ Box, Text }, { key: 'results-cause', tone: 'error', text: causeLine(result.error), action: <Button key="results-fix" variant="secondary" label="Ask Claude to fix" onPress={() => later($, async () => void (await $.prompt.submit({ text: `The dbt query ${result.inline ? `"${result.inline}"` : `for ${result.select}`} failed with: ${causeLine(result.error!, 400)}\n\nFind the cause and fix it.` })))} /> })}
+          {notice({ Box, Text }, { key: 'results-cause', tone: 'error', text: causeLine(result.error), action: <Button key="results-fix" variant="secondary" label="Ask Claude to fix" onPress={() => later($, async () => {
+            const promptSubmitResult = await $.prompt.submit({ text: `The dbt query ${result.inline ? `"${result.inline}"` : `for ${result.select}`} failed with: ${causeLine(result.error!, 400)}\n\nFind the cause and fix it.` })
+            return void promptSubmitResult
+          })} /> })}
           <Box>
             <Button key="results-details" plain label={detailsOpen ? 'Hide details' : 'Show details'} onPress={() => later($, () => toggleDetails($, RESULTS_PANE))} />
           </Box>
@@ -3824,7 +4025,8 @@ export async function commentsSessionStart($: EngineInterface, e: Args<'session.
   interactive = e.isInteractive !== false
   // Nothing of an earlier session is shown in this one.
   await commentsChange($, () => INITIAL)
-  const cwd = (e as { cwd?: string }).cwd ?? (await $.session.cwd())
+  let cwd = (e as { cwd?: string }).cwd
+  if (cwd === null || cwd === undefined) cwd = await $.session.cwd()
   await attach($, cwd)
 }
 
@@ -3838,7 +4040,12 @@ export async function commentsClearStart($: EngineInterface) {
   if ((await get($)).root) return
   searched.clear()
   commentsWithin.clear()
-  const cwd = (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null))
+  const sessionCwdPending4 = $.session.cwd()
+  let cwd = await sessionCwdPending4.catch(() => null)
+  if (cwd === null || cwd === undefined) {
+    const sessionRootPending = $.session.root()
+    cwd = await sessionRootPending.catch(() => null)
+  }
   if (cwd) await attach($, cwd)
 }
 
@@ -3927,7 +4134,8 @@ export async function commentsReadOrEditAfter($: EngineInterface, e: FileCall, r
   if (root === null || current.threads.length === 0) return null
   const here = threadsOnFile(current.threads, root, file.path, current.project)
   if (here.length === 0) return null
-  const text = await $.fs.read(file.path).catch(() => null)
+  const fsReadPending13 = $.fs.read(file.path)
+  const text = await fsReadPending13.catch(() => null)
   return [contextBlock(relativePath(root, file.path), here, text)]
 }
 
@@ -3941,8 +4149,10 @@ async function commentsProjectOf($: EngineInterface, start: string, stop?: strin
   for (let i = 0; i < 40; i++) {
     // Looking for a project nested in the loaded one: its own folder is not looked at again.
     if (stop !== undefined && slashes(dir) === slashes(stop)) return null
-    if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) {
-      const text = await $.fs.read(`${dir}/dbt_project.yml`).catch(() => '')
+    const fsExistsPending19 = $.fs.exists(`${dir}/dbt_project.yml`)
+    if (await fsExistsPending19.catch(() => false)) {
+      const fsReadPending14 = $.fs.read(`${dir}/dbt_project.yml`)
+      const text = await fsReadPending14.catch(() => '')
       return { root: dir, project: commentsProjectName(text) }
     }
     const parent = dirOf(dir)
@@ -4015,7 +4225,10 @@ function startPoll($: EngineInterface) {
 
 /** The pane a person opens (/comments, the band's Open), counted as a use of it. */
 function openCommentsPane($: EngineInterface) {
-  return openTracked($, 'comments', () => $.ui.open({ id: COMMENTS_PANE, title: COMMENTS_PANE_TITLE, focus: true, closeOnEscape: true })).then(mustBePlaced)
+  return openTracked($, 'comments', () => {
+    const uiOpenCall2 = $.ui.open({ id: COMMENTS_PANE, title: COMMENTS_PANE_TITLE, focus: true, closeOnEscape: true })
+    return uiOpenCall2
+  }).then(mustBePlaced)
 }
 
 async function commentsOpen($: EngineInterface) {
@@ -4067,7 +4280,8 @@ async function fetchThreads($: EngineInterface) {
     const askedAt = await $.clock.now()
     // A call that never answers ends here too, so the pane never stays on Loading.
     // Hook modules have no timer globals: the host clock times the watchdog.
-    const silence = $.clock.sleep(LIST_TIMEOUT_MS + 5_000).then(() => null)
+    const clockSleepPending = $.clock.sleep(LIST_TIMEOUT_MS + 5_000)
+    const silence = clockSleepPending.then(() => null)
     const answered = await Promise.race([runTool($, COMMENTS_TOOL, { action: 'list', project: before.project }, { cliOnly: true, until: askedAt + LIST_TIMEOUT_MS }), silence])
     const out = answered ?? { ok: false, text: 'no answer in time', metadata: null }
     const listed = out.metadata as Listed
@@ -4441,7 +4655,9 @@ let seenDir: string | null = null
 const UNSUPPORTED_KEEP_MS = 10 * 60_000
 /** Whether the finding of a warehouse with no dry run is still within its ten minutes. */
 async function unsupportedFresh($: EngineInterface): Promise<boolean> {
-  return unsupportedSince != null && (await $.clock.now()) - unsupportedSince < UNSUPPORTED_KEEP_MS
+  if (unsupportedSince == null) return false
+  const nowMs = await $.clock.now()
+  return nowMs - unsupportedSince < UNSUPPORTED_KEEP_MS
 }
 /** Commands that can rewrite a model, the project or its profile from the shell: an estimate made before one is not reused. */
 const MAY_CHANGE_PROJECT = /(^|[\s;&|(])(git\s+((-[Cc]|--git-dir|--namespace|--work-tree)\s+(\S+|"[^"]*"|'[^']*')\s+|-\S+\s+)*(checkout|restore|reset|stash|apply|clean|switch|merge|rebase|pull|cherry-pick|revert|am|worktree)|sed|awk|perl|python3?|node|bun|patch|mv|cp|rm|tee|touch|make|sh|bash|dd|ed|ex)(\s|$)|>/
@@ -4502,10 +4718,14 @@ async function sessionDir($: EngineInterface, look: Look, fallback: string | nul
   const began = Date.now()
   // A lookup that does not answer in time loses the pass: the folder is not known, and the last one is not assumed.
   // One that fails outright (a host with no session folder) is the session's root, as before: the gate goes on with it.
-  const failed = async () => ({ dir: (await $.session.root().catch(() => fallback)) as string | null })
+  const failed = async () => {
+    const sessionRootPending3 = $.session.root()
+    return ({ dir: (await sessionRootPending3.catch(() => fallback)) as string | null })
+  }
   let readResult: { dir: string | null } | null = null
   if (left > 0) {
-    const cwdLookup = $.session.cwd().then(dir => ({ dir: dir as string | null }), failed)
+    const sessionCwdPending5 = $.session.cwd()
+    const cwdLookup = sessionCwdPending5.then(dir => ({ dir: dir as string | null }), failed)
     readResult = await within($, left, cwdLookup)
   }
   look.spent += Date.now() - began
@@ -4681,7 +4901,8 @@ async function costGate($: EngineInterface, e: BashCall, mine: { note?: object }
   let estimated = false
   const over: { label: string; bytes: number; point: number; display: string }[] = []
   // One wait for the whole command, however many queries it names.
-  const waitUntil = (await $.clock.now()) + COST_GATE_WAIT_MS
+  const now5 = await $.clock.now()
+  const waitUntil = now5 + COST_GATE_WAIT_MS
   const pending: string[] = []
   // A refusal that keeps what the pass already found over the limit, and marks the command refused: its retry is no change,
   // and a failed estimate then cannot free a command already known to be expensive.
@@ -4903,7 +5124,8 @@ async function startWhenIdle<T>(
     if (look.lost) return null
     const running = [...costActive].filter(([, d]) => d === dir).map(([p]) => p)
     if (running.length === 0) break
-    const left = waitUntil - (await $.clock.now())
+    const now6 = await $.clock.now()
+    const left = waitUntil - now6
     if (left <= 0 || !(await within($, left, Promise.all(running).then(() => true)))) return null
   }
   return reuse() ?? begin(startEstimate($, args, waitUntil + ESTIMATE_BUDGET_MS, dir))
@@ -5141,7 +5363,12 @@ async function estimateWithin($: EngineInterface, args: { model?: string; sql?: 
       },
       started => {
         const made = { answer: started.answer, settled: started.settled, doneAt: null as number | null, generation: costGeneration, dir: started.dir }
-        void made.answer.then(async () => void (made.doneAt = await $.clock.now())).catch(() => {})
+        void made.answer
+          .then(async () => {
+            const doneAt = await $.clock.now()
+            made.doneAt = doneAt
+          })
+          .catch(() => {})
         inflight.set(key, made)
         return made
       },
@@ -5149,7 +5376,8 @@ async function estimateWithin($: EngineInterface, args: { model?: string; sql?: 
     if (!entry) return look.lost ? 'unreadable' : 'pending'
     running = entry
   }
-  const left = waitUntil - (await $.clock.now())
+  const now7 = await $.clock.now()
+  const left = waitUntil - now7
   const done = left > 0 ? await within($, left, running.answer.then(answer => ({ answer }))) : null
   if (!done) return 'pending'
   // The project may have changed while it ran (an edit, a /cd, or a dbt run let through meanwhile): that answer is of the old one, and the next pass asks again.
@@ -5233,7 +5461,8 @@ export const relationParts = (name: string) => quotedRelationParts(name).map(one
 const TABLES = new Set(['model', 'seed', 'snapshot', 'source'])
 
 async function sqlGraphSourceLoad($: EngineInterface, manifest: string): Promise<Loaded | 'large' | null> {
-  const stat = await $.fs.stat(manifest).catch(() => null)
+  const fsStatPending17 = $.fs.stat(manifest)
+  const stat = await fsStatPending17.catch(() => null)
   if (!stat || stat.kind !== 'file') return null
   if (stat.size > SQL_GRAPH_SOURCE_MAX_MANIFEST_BYTES) return 'large'
   const hit = cache.get(manifest)
@@ -5268,8 +5497,10 @@ async function sqlGraphSourceRoots($: EngineInterface, file: string | null): Pro
     if (root && !found.includes(bashEditsNormalize(root))) found.push(bashEditsNormalize(root))
   }
   if (file) push(await bashEditsProjectRoot($, file, true).catch(() => null))
-  const session = await $.session.root().catch(() => null)
-  const cwd = await $.session.cwd().catch(() => null)
+  const sessionRootPending4 = $.session.root()
+  const session = await sessionRootPending4.catch(() => null)
+  const sessionCwdPending6 = $.session.cwd()
+  const cwd = await sessionCwdPending6.catch(() => null)
   for (const start of [session, cwd]) if (start) push(await bashEditsProjectRoot($, start, false).catch(() => null))
   // `searched`: no project holds the session's folder, so these are the ones below it, any of which may be the one meant.
   const searched = found.length === 0
@@ -5297,9 +5528,11 @@ function modelNode(loaded: Loaded, model: string, pkg: string | null, file: stri
 
 /** When the project's own inputs to a compile last changed: its settings and its macros (their files, as far as the first 300 entries go). */
 async function inputsChanged($: EngineInterface, root: string): Promise<number> {
-  let newest = (await $.fs.stat(`${root}/dbt_project.yml`).catch(() => null))?.mtimeMs ?? 0
+  const fsStatPending18 = $.fs.stat(`${root}/dbt_project.yml`)
+  let newest = (await fsStatPending18.catch(() => null))?.mtimeMs ?? 0
   let budget = 300
-  const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+  const fsReadPending15 = $.fs.read(`${root}/dbt_project.yml`)
+  const text = await fsReadPending15.catch(() => '')
   const yml = String(text)
   const inline = /^macro-paths:\s*\[([^\]]*)\]/m.exec(yml)?.[1]?.split(',')
   const block = /^macro-paths:[ \t]*(?:#.*)?\n((?:[ \t]*-[^\n]*\n?)+)/m.exec(yml)?.[1]?.split('\n').map(line => line.replace(/^\s*-\s*/, '').replace(/\s+#.*$/, ''))
@@ -5307,12 +5540,14 @@ async function inputsChanged($: EngineInterface, root: string): Promise<number> 
   const queue = (declared?.length ? declared : ['macros']).map(one => bashEditsNormalize(one.startsWith('/') ? one : `${root}/${one}`))
   while (queue.length > 0 && budget > 0) {
     const dir = queue.shift()!
-    for (const entry of await $.fs.list(dir).catch(() => [])) {
+    const fsListPending7 = $.fs.list(dir)
+    for (const entry of await fsListPending7.catch(() => [])) {
       if (--budget < 0) break
       const path = `${dir}/${entry.name}`
       if (entry.kind === 'dir') queue.push(path)
       else {
-        const entryStat = await $.fs.stat(path).catch(() => null)
+        const fsStatPending19 = $.fs.stat(path)
+        const entryStat = await fsStatPending19.catch(() => null)
         newest = Math.max(newest, entryStat?.mtimeMs ?? 0)
       }
     }
@@ -5322,11 +5557,13 @@ async function inputsChanged($: EngineInterface, root: string): Promise<number> 
 
 /** The manifest the project writes: the folder its dbt_project.yml names as target-path, else the usual one. */
 async function sqlGraphSourceManifestOf($: EngineInterface, root: string): Promise<string> {
-  const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+  const fsReadPending16 = $.fs.read(`${root}/dbt_project.yml`)
+  const text = await fsReadPending16.catch(() => '')
   const declared = /^target-path:\s*['"]?([^'"#\n]+?)['"]?\s*(?:#.*)?$/m.exec(String(text))?.[1]?.trim()
   if (declared) {
     const custom = bashEditsNormalize(declared.startsWith('/') ? declared : `${root}/${declared}`) + '/manifest.json'
-    if (await $.fs.exists(custom).catch(() => false)) return custom
+    const fsExistsPending20 = $.fs.exists(custom)
+    if (await fsExistsPending20.catch(() => false)) return custom
   }
   return manifestFile($, root)
 }
@@ -5371,7 +5608,8 @@ const sourceRoot = (root: string, own: string | null, installed: string, node: S
 
 /** The folder dbt installs packages in: `packages-install-path` of dbt_project.yml, `dbt_packages` when absent or a Jinja value. */
 async function sqlGraphSourceInstallPath($: EngineInterface, root: string): Promise<string> {
-  const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+  const fsReadPending17 = $.fs.read(`${root}/dbt_project.yml`)
+  const text = await fsReadPending17.catch(() => '')
   const configured = /^packages-install-path:\s*['"]?([^'"#\n]+?)['"]?\s*(?:#.*)?$/m.exec(String(text))?.[1]
   const given = configured && !configured.includes('{{') ? configured : 'dbt_packages'
   return bashEditsNormalize(/^(?:\/|[A-Za-z]:)/.test(given) ? given : `${root}/${given}`)
@@ -5386,16 +5624,19 @@ async function compiledOf($: EngineInterface, loaded: Loaded, root: string, own:
   const installed = await sqlGraphSourceInstallPath($, root)
   for (const one of [node, ...ephemeralParents(loaded, node)]) {
     if (one.original_file_path) {
-      const sourceStat = await $.fs.stat(`${sourceRoot(root, own, installed, one)}/${one.original_file_path}`).catch(() => null)
+      const fsStatPending20 = $.fs.stat(`${sourceRoot(root, own, installed, one)}/${one.original_file_path}`)
+      const sourceStat = await fsStatPending20.catch(() => null)
       source = Math.max(source, sourceStat?.mtimeMs ?? 0)
     }
   }
   const file = `${sqlGraphSourceDirname(loaded.manifest)}/compiled/${node.package_name ?? ''}/${relative}`
-  const stat = await $.fs.stat(file).catch(() => null)
+  const fsStatPending21 = $.fs.stat(file)
+  const stat = await fsStatPending21.catch(() => null)
   if (stat && stat.kind === 'file') {
     if (source > stat.mtimeMs) return null
     if ((await inputs()) > stat.mtimeMs) return null
-    const text = await $.fs.read(file).catch(() => '')
+    const fsReadPending18 = $.fs.read(file)
+    const text = await fsReadPending18.catch(() => '')
     return String(text) || null
   }
   const code = node.compiled_code ?? node.compiled_sql
@@ -5579,7 +5820,8 @@ async function modelFileFromManifest($: EngineInterface, root: string, model: st
   let found = nodes.filter(node => node.resource_type === 'model' && typeof node.original_file_path === 'string' && String(node.name).toLowerCase() === model)
   if (found.length > 1) {
     // The same name in an installed package: the project's own model is the one asked about.
-    const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+    const fsReadPending19 = $.fs.read(`${root}/dbt_project.yml`)
+    const text = await fsReadPending19.catch(() => '')
     const own = projectLayout(String(text)).name
     found = found.filter(node => node.package_name === own)
   }
@@ -5595,7 +5837,8 @@ async function modelFileFromManifest($: EngineInterface, root: string, model: st
   }
   if (files.length !== 1 || !insideProject(files[0]!)) return null
   const path = `${root}/${files[0]}`
-  return (await $.fs.exists(path).catch(() => false)) ? path : null
+  const fsExistsPending21 = $.fs.exists(path)
+  return (await fsExistsPending21.catch(() => false)) ? path : null
 }
 
 /** A path relative to the project that stays in it, is a `.sql` file, and is not in a build or package folder. */
@@ -5606,7 +5849,8 @@ const insideProject = (relative: string) => /\.sql$/i.test(relative) && !NOT_A_M
  * saw every folder: a search cut short by a limit or an unreadable folder cannot say that a file is the only one.
  */
 async function searchModels($: EngineInterface, root: string, model: string): Promise<{ hits: string[]; complete: boolean }> {
-  const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+  const fsReadPending20 = $.fs.read(`${root}/dbt_project.yml`)
+  const text = await fsReadPending20.catch(() => '')
   const yml = String(text)
   // Settings that cannot be read say nothing of where the models are.
   if (!yml.trim()) return { hits: [], complete: false }
@@ -5637,10 +5881,12 @@ async function searchModels($: EngineInterface, root: string, model: string): Pr
         const batch = await Promise.all(
           dirs.slice(at, at + LISTING_BATCH).map(async dir => {
             try {
-              return { dir, entries: await $.fs.list(dir) }
+              const fsListResult = await $.fs.list(dir)
+              return { dir, entries: fsListResult }
             } catch {
               // A folder that is not there holds nothing; one that is there and cannot be read leaves the search open.
-              if (await $.fs.exists(dir).catch(() => true)) complete = false
+              const fsExistsPending22 = $.fs.exists(dir)
+              if (await fsExistsPending22.catch(() => true)) complete = false
               return null
             }
           }),
@@ -5686,8 +5932,10 @@ async function projectsFor($: EngineInterface, model: string, at: ReadsAtStart |
   const readResult = at ? at.read : rememberedModelFile(model)
   const readRoot = readResult ? await bashEditsProjectRoot($, readResult, true).catch(() => null) : null
   if (readRoot) roots.add(readRoot)
-  const cwd = (await $.session.cwd().catch(() => null)) as string | null
-  const sessionRoot = (await $.session.root().catch(() => null)) as string | null
+  const sessionCwdPending7 = $.session.cwd()
+  const cwd = (await sessionCwdPending7.catch(() => null)) as string | null
+  const sessionRootPending5 = $.session.root()
+  const sessionRoot = (await sessionRootPending5.catch(() => null)) as string | null
   const starts = [...new Set([cwd, sessionRoot].filter((one): one is string => !!one))]
   for (const start of starts) {
     const own = await bashEditsProjectRoot($, start, false).catch(() => null)
@@ -5703,13 +5951,19 @@ async function projectsFor($: EngineInterface, model: string, at: ReadsAtStart |
 
 /** The path a person typed: as given when absolute and there, else joined to the working folder, the session root or a project, whichever has the file; none when no folder has it. */
 async function explicitFile($: EngineInterface, path: string, at: ReadsAtStart | undefined): Promise<string | null> {
-  if (path.startsWith('/') || /^[a-z]:[\\/]/i.test(path)) return (await $.fs.exists(path).catch(() => false)) ? path : null
-  const cwd = (await $.session.cwd().catch(() => null)) as string | null
-  const sessionRoot = (await $.session.root().catch(() => null)) as string | null
+  if (path.startsWith('/') || /^[a-z]:[\\/]/i.test(path)) {
+    const fsExistsPending23 = $.fs.exists(path)
+    return (await fsExistsPending23.catch(() => false)) ? path : null
+  }
+  const sessionCwdPending8 = $.session.cwd()
+  const cwd = (await sessionCwdPending8.catch(() => null)) as string | null
+  const sessionRootPending6 = $.session.root()
+  const sessionRoot = (await sessionRootPending6.catch(() => null)) as string | null
   const { roots } = await projectsFor($, nameOfPath(path), at)
   for (const base of [...new Set([cwd, sessionRoot, ...roots].filter((one): one is string => !!one))]) {
     const joined = bashEditsNormalize(`${base}/${path}`)
-    if (await $.fs.exists(joined).catch(() => false)) return joined
+    const fsExistsPending24 = $.fs.exists(joined)
+    if (await fsExistsPending24.catch(() => false)) return joined
   }
   return null
 }
@@ -5727,11 +5981,15 @@ export async function resolveModelFile($: EngineInterface, model: string, given:
     // dbt writes a path from the project's root; a path that names no file falls through to the project's own answer.
     const absolute = given.startsWith('/') || /^[a-z]:[\\/]/i.test(given)
     if (absolute) {
-      if (await $.fs.exists(given).catch(() => false)) return given
+      const fsExistsPending25 = $.fs.exists(given)
+      if (await fsExistsPending25.catch(() => false)) return given
     } else if (insideProject(given)) {
       // Several projects with a file at that path leave it open which one the tool meant, unless Claude read the model in one of them.
       const holding: string[] = []
-      for (const root of roots) if (await $.fs.exists(`${root}/${given}`).catch(() => false) && (await bashEditsProjectRoot($, `${root}/${given}`, true).catch(() => null)) === root) holding.push(`${root}/${given}`)
+      for (const root of roots) {
+        const fsExistsPending26 = $.fs.exists(`${root}/${given}`)
+        if (await fsExistsPending26.catch(() => false) && (await bashEditsProjectRoot($, `${root}/${given}`, true).catch(() => null)) === root) holding.push(`${root}/${given}`)
+      }
       const mine = readRoot ? holding.find(path => path.startsWith(`${readRoot}/`)) : undefined
       if (mine ?? (holding.length === 1 ? holding[0] : undefined)) return (mine ?? holding[0])!
     }
@@ -5927,7 +6185,10 @@ function missingTool(text: string): boolean {
 }
 
 async function cteProfileOpenPane($: EngineInterface) {
-  await openTracked($, 'profile_ctes', () => $.ui.open({ id: CTE_PROFILE_PANE, title: CTE_PROFILE_PANE_TITLE, ...CTE_PROFILE_PANE_SIZE, focus: true, closeOnEscape: true }))
+  await openTracked($, 'profile_ctes', () => {
+    const uiOpenCall3 = $.ui.open({ id: CTE_PROFILE_PANE, title: CTE_PROFILE_PANE_TITLE, ...CTE_PROFILE_PANE_SIZE, focus: true, closeOnEscape: true })
+    return uiOpenCall3
+  })
 }
 
 /** The model the command names, else the one last read or edited. */
@@ -5995,7 +6256,8 @@ async function cteProfileRun($: EngineInterface, model: string, generation: numb
       await setStatusPart($, 'cteProfile', `profiling CTEs ${i + 1}/${list.length}`)
       if (!current()) return
       await setState($, prev => ({ ...prev, rows: prev.rows.map((row, at) => (at === i ? { ...row, status: 'running' as const } : row)) }))
-      const until = (await $.clock.now()) + QUERY_BUDGET_MS
+      const now8 = await $.clock.now()
+      const until = now8 + QUERY_BUDGET_MS
       // Stop and a session end can arrive during the awaits above: ask once more right before the query starts.
       const heard = (await read($, cteProfileStateAtom))?.status
       if (!current()) return
@@ -6149,12 +6411,24 @@ async function cteProfileTerminalPane($: EngineInterface, ui: { Box: any; Button
     clip(`${marker} ${fitMiddle(name, nameW, true)}  ${at.padStart(4)}  ${time.padStart(10)}  ${bar.padEnd(8)}  ${tier.padEnd(6)}  ${pct.padStart(5)}${wide ? `  ${total.padStart(8)}  ${rows.padStart(6)}` : ''}`.trimEnd(), columns)
   const bar = (row: CteRow) => (row.marginalMs !== undefined && top > 0 ? '█'.repeat(Math.max(row.marginalMs > 0 ? 1 : 0, Math.round((row.marginalMs / top) * 8))) : '')
   const file = fileOf(state)
-  const source = chosen && state.showSql && file ? await $.fs.read(file).catch(() => null) : null
+  let source
+  if (chosen && state.showSql && file) {
+    const filePending = $.fs.read(file)
+    source = await filePending.catch(() => null)
+  } else {
+    source = null
+  }
   const span = chosen && source !== null ? cteSpan(String(source), chosen.name, chosen.line, state.brackets) : null
   const select = (id: string) => later($, () => setState($, prev => ({ ...prev, selected: id, showSql: true, note: null })))
   const copy = (press: any) =>
     later($, async () => {
-      const fresh = file ? await $.fs.read(file).catch(() => null) : null
+      let fresh
+      if (file) {
+        const filePending = $.fs.read(file)
+        fresh = await filePending.catch(() => null)
+      } else {
+        fresh = null
+      }
       const lines = fresh !== null ? cteSpan(String(fresh), chosen!.name, chosen!.line, state.brackets) : null
       const text = lines?.text ?? chosen!.name
       const result = await $.ui.copy({ text, surface: press?.surface })
@@ -6439,7 +6713,8 @@ async function schemaFileWith($: EngineInterface, project: Project, model: strin
     let budget = 400
     while (queue.length > 0 && budget > 0) {
       const dir = queue.shift()!
-      for (const entry of await $.fs.list(dir).catch(() => [])) {
+      const fsListPending8 = $.fs.list(dir)
+      for (const entry of await fsListPending8.catch(() => [])) {
         if (entry.kind !== 'dir' && !/\.ya?ml$/i.test(entry.name)) continue
         if (--budget < 0) break
         const path = `${dir}/${entry.name}`
@@ -6453,7 +6728,8 @@ async function schemaFileWith($: EngineInterface, project: Project, model: strin
   let listed: { path: string; text: string } | null = null
   for (const path of scan.paths) {
     if (!scan.read.has(path)) {
-      const text = await $.fs.read(path).catch(() => null)
+      const fsReadPending21 = $.fs.read(path)
+      const text = await fsReadPending21.catch(() => null)
       scan.read.set(path, text ? { text: String(text) } : null)
     }
     const file = scan.read.get(path)
@@ -6471,7 +6747,8 @@ async function docFileBlocks($: EngineInterface, root: string, folders: string[]
   let budget = 300
   while (queue.length > 0 && budget > 0) {
     const dir = queue.shift()!
-    for (const entry of await $.fs.list(dir).catch(() => [])) {
+    const fsListPending9 = $.fs.list(dir)
+    for (const entry of await fsListPending9.catch(() => [])) {
       // Only folders and .md files count against the budget: a folder of many SQL files does not hide the doc file beside it.
       if (entry.kind !== 'dir' && !/\.md$/i.test(entry.name)) continue
       if (--budget < 0) break
@@ -6479,7 +6756,8 @@ async function docFileBlocks($: EngineInterface, root: string, folders: string[]
       if (entry.kind === 'dir') {
         if (!/^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(entry.name)) queue.push(path)
       } else {
-        const text2 = await $.fs.read(path).catch(() => '')
+        const fsReadPending22 = $.fs.read(path)
+        const text2 = await fsReadPending22.catch(() => '')
         const text = String(text2 ?? '')
         for (const match of text.matchAll(DOC_BLOCK)) out.set(match[1]!, match[2]!.trim())
       }
@@ -6530,7 +6808,8 @@ async function sortByDescription($: EngineInterface, project: Project, manifest:
     let readFine = false
     if (path) {
       if (!files.has(path)) {
-        const text = await $.fs.read(path).catch(() => null)
+        const fsReadPending23 = $.fs.read(path)
+        const text = await fsReadPending23.catch(() => null)
         files.set(path, text == null ? null : String(text))
       }
       const list = files.get(path) ?? null
@@ -6601,8 +6880,10 @@ async function docsProjectOf($: EngineInterface, file: string): Promise<Project 
   const path = normal(file)
   let dir = path.slice(0, path.lastIndexOf('/'))
   for (let guard = 0; dir && guard < 40; guard++) {
-    if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) {
-      const text = await $.fs.read(`${dir}/dbt_project.yml`).catch(() => '')
+    const fsExistsPending27 = $.fs.exists(`${dir}/dbt_project.yml`)
+    if (await fsExistsPending27.catch(() => false)) {
+      const fsReadPending24 = $.fs.read(`${dir}/dbt_project.yml`)
+      const text = await fsReadPending24.catch(() => '')
       const folders = docsModelPaths(text ?? '')
       const under = folders.some(folder => {
         const name = folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')
@@ -6626,7 +6907,8 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   const fileKey = tidy(file.path)
   const project = await docsProjectOf($, file.path)
   if (!project) return []
-  const after = await $.fs.read(file.path).catch(() => null)
+  const fsReadPending25 = $.fs.read(file.path)
+  const after = await fsReadPending25.catch(() => null)
   // A file that is gone writes nothing, so what was offered from it no longer holds.
   const written = columnDescriptions(after ?? '')
   // A before-text that could not be read says nothing about what changed: no offer rather than every description.
@@ -6679,7 +6961,8 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   await update($, docsAtom, prev => (prev?.coverage ? { ...prev, coverage: withWrittenDescriptions(prev.coverage, project.root, written, before) } : prev))
   await docsShowStatus($)
   if (!changed.length) return []
-  if (!(await $.fs.exists(project.manifest).catch(() => false))) {
+  const fsExistsPending28 = $.fs.exists(project.manifest)
+  if (!(await fsExistsPending28.catch(() => false))) {
     // Named where the project keeps it (its target-path), relative to the project when it is inside it.
     const shown = project.manifest.startsWith(`${project.root}/`) ? project.manifest.slice(project.root.length + 1) : project.manifest
     return [`◆ docs · no ${shown}: run \`dbt compile\` so the downstream columns of a description can be found`]
@@ -6700,7 +6983,8 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   // The groups and context lines the answers make; a description that is no longer the file's is left out.
   const build = async (answers: typeof traced, fresh: (one: { model: string; column: string }) => boolean) => {
     // The answers can be late: only a description that is still the file's is offered.
-    const text2 = await $.fs.read(file.path).catch(() => null)
+    const fsReadPending26 = $.fs.read(file.path)
+    const text2 = await fsReadPending26.catch(() => null)
     const now = columnDescriptions(text2 ?? '')
     const groups: DocsGroup[] = []
     const lines: string[] = []
@@ -6843,10 +7127,12 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
   const project = await docsProjectOf($, file.path)
   if (!project) return []
   const model = normal(file.path).split('/').pop()!.replace(/\.sql$/i, '')
-  const manifest = await $.fs.stat(project.manifest).catch(() => null)
+  const fsStatPending22 = $.fs.stat(project.manifest)
+  const manifest = await fsStatPending22.catch(() => null)
   if (!manifest || manifest.kind !== 'file') return []
   // dbt wrote the manifest before this edit: its compiled SQL is the model as it was, not as it is now.
-  const edited = await $.fs.stat(file.path).catch(() => null)
+  const fsStatPending23 = $.fs.stat(file.path)
+  const edited = await fsStatPending23.catch(() => null)
   const stale = !!edited && manifest.mtimeMs < edited.mtimeMs
   if (mine !== coverageSeq) return []
   const asked = stale ? { file: normal(file.path), model, project } : null
@@ -6886,7 +7172,8 @@ async function coverageAfterCheck($: EngineInterface, asked: { file: string; mod
   const nowMs = await $.clock.now()
   const readResult = await coverageOf($, asked.project, asked.model, landed.manifest, nowMs + RECHECK_MS)
   // The plugin's next dbt run rewrites that manifest: an answer read from another run's is not this edit's.
-  const now = await $.fs.stat(landed.manifest).catch(() => null)
+  const fsStatPending24 = $.fs.stat(landed.manifest)
+  const now = await fsStatPending24.catch(() => null)
   if (now?.mtimeMs !== landed.mtimeMs) return
   // A newer edit asks for its own coverage: this one is no longer shown.
   if (waiting !== asked || !readResult || 'line' in readResult) return
@@ -6938,7 +7225,8 @@ function applyOffers($: EngineInterface, drawn: Set<string>) {
         }
       }
       try {
-        const answer = (await $.prompt.submit({ text: prompt })) as { drop?: unknown } | undefined
+        const promptSubmitResult2 = await $.prompt.submit({ text: prompt })
+        const answer = promptSubmitResult2 as { drop?: unknown } | undefined
         // A request the engine or a hook refused was not sent: the offers stay for the next Apply.
         if (answer && typeof answer === 'object' && answer.drop !== undefined) {
           for (const key of marks) applied.delete(key)
@@ -7120,7 +7408,13 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
   const traced = await lineageParent($, project, node, parents, column)
   const build = async (parent: DocsRawNode, wanted: string): Promise<Upstream | null> => {
     const patch = patchFileOf(project, parent)
-    const text = patch ? await $.fs.read(patch).catch(() => null) : null
+    let text
+    if (patch) {
+      const patchPending = $.fs.read(patch)
+      text = await patchPending.catch(() => null)
+    } else {
+      text = null
+    }
     let yaml = text != null ? String(text) : null
     let written = yaml != null ? describedColumns(yaml, pickOf(parent)).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
     let file = patch
@@ -7158,7 +7452,11 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const mine = ++propagateSeq
   const heldIn = docsConversation
   const starts: string[] = []
-  for (const start of [await $.session.cwd().catch(() => null), await $.session.root().catch(() => null)]) if (start) starts.push(start)
+  const sessionCwdPending9 = $.session.cwd()
+  const cwdStart = await sessionCwdPending9.catch(() => null)
+  const sessionRootPending = $.session.root()
+  const rootStart = await sessionRootPending.catch(() => null)
+  for (const start of [cwdStart, rootStart]) if (start) starts.push(start)
   const roots: string[] = []
   for (const start of starts) {
     const root = await bashEditsProjectRoot($, start, false).catch(() => null)
@@ -7168,10 +7466,12 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   let seen: { project: Project; manifest: LoadedManifest } | null = null
   let missing = ''
   for (const root of roots) {
-    const text2 = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+    const fsReadPending27 = $.fs.read(`${root}/dbt_project.yml`)
+    const text2 = await fsReadPending27.catch(() => '')
     const yaml = String(text2 ?? '')
     const path = manifestIn(root, yaml)
-    const there = await $.fs.exists(path).catch(() => false)
+    const fsExistsPending29 = $.fs.exists(path)
+    const there = await fsExistsPending29.catch(() => false)
     const loaded = there ? await loadManifest($, path) : null
     if (!loaded) {
       missing = there ? `${path} could not be read: it is not valid JSON, or larger than altimate-code reads.` : `${path} is missing: run \`dbt compile\` so the models can be found.`
@@ -7246,7 +7546,13 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   const ownName = node.name!
   let patch = patchFileOf(project, node)
-  let yamlText = patch ? await $.fs.read(patch).catch(() => null) : null
+  let yamlText
+  if (patch) {
+    const patchPending = $.fs.read(patch)
+    yamlText = await patchPending.catch(() => null)
+  } else {
+    yamlText = null
+  }
   let written = yamlText ? describedColumns(yamlText, pickOf(node)).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
   if (!written) {
     // A description added to a schema file after the last compile: the manifest does not know the file yet.
@@ -7306,7 +7612,8 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   if (!current()) return `${head}\n${stale}`
   // The description may have been changed or removed in its file while the trace ran.
   if (yamlText != null && patch) {
-    const now = await $.fs.read(patch).catch(() => null)
+    const fsReadPending28 = $.fs.read(patch)
+    const now = await fsReadPending28.catch(() => null)
     // A file that is gone or cannot be read is a changed source too: what was traced is no longer there to copy.
     if (now == null || describedColumns(String(now), pickOf(node)).find(one => sameName(one.model, ownName) && sameName(one.column, column2))?.description !== raw) {
       const changed = `${label} was changed while it was traced: run /propagate again.`
@@ -7642,7 +7949,8 @@ async function realFolder($: EngineInterface, dir: string, seen: Map<string, Pro
   const known = seen.get(dir)
   if (known) return known
   const work = (async () => {
-    const stat = await $.fs.stat(dir, { resolve: true }).catch(() => null)
+    const fsStatPending25 = $.fs.stat(dir, { resolve: true })
+    const stat = await fsStatPending25.catch(() => null)
     if (stat?.realPath) return norm(stat.realPath)
     // A deleted or renamed file's folder may be gone too: resolve the nearest folder that exists and keep the rest.
     const slash = dir.lastIndexOf('/')
@@ -7683,7 +7991,8 @@ async function projectAbove($: EngineInterface, dir: string): Promise<string | n
       break
     }
     seen.push(at)
-    if (await $.fs.exists(`${at}/dbt_project.yml`).catch(() => false)) {
+    const fsExistsPending30 = $.fs.exists(`${at}/dbt_project.yml`)
+    if (await fsExistsPending30.catch(() => false)) {
       found = at
       break
     }
@@ -7720,19 +8029,25 @@ async function healthIsModelFile($: EngineInterface, file: string): Promise<bool
  * a running tool daemon keeps the environment it started with.
  */
 async function checkEnv($: EngineInterface): Promise<Record<string, string> | undefined> {
-  const root = await $.session.root().catch(() => '')
+  const sessionRootPending7 = $.session.root()
+  const root = await sessionRootPending7.catch(() => '')
   const project = root ? await projectAbove($, root) : null
   if (!project) return undefined
-  const text = await $.fs.read(`${project}/dbt_project.yml`).catch(() => '')
+  const fsReadPending29 = $.fs.read(`${project}/dbt_project.yml`)
+  const text = await fsReadPending29.catch(() => '')
   const path = targetPath(text)
   const target = path.startsWith('/') ? path : `${project}/${path}`
   const scratch = `${target}/${SCRATCH_TARGET}/${HEALTH_SCRATCH}`
   // Best effort: without the copy the check reads no catalog, as with a project that has none; an earlier copy is
   // removed first, so a catalog the project no longer has, or one that failed to copy, is never read.
-  await $.process.run(['rm', '-f', `${scratch}/catalog.json`], { timeoutMs: 10_000 }).catch(() => null)
-  if (await $.fs.exists(`${target}/catalog.json`).catch(() => false)) {
-    await $.process.run(['mkdir', '-p', scratch], { timeoutMs: 10_000 }).catch(() => null)
-    await $.process.run(['cp', '-p', `${target}/catalog.json`, `${scratch}/catalog.json`], { timeoutMs: 60_000 }).catch(() => null)
+  const processRunPending5 = $.process.run(['rm', '-f', `${scratch}/catalog.json`], { timeoutMs: 10_000 })
+  await processRunPending5.catch(() => null)
+  const fsExistsPending31 = $.fs.exists(`${target}/catalog.json`)
+  if (await fsExistsPending31.catch(() => false)) {
+    const processRunPending6 = $.process.run(['mkdir', '-p', scratch], { timeoutMs: 10_000 })
+    await processRunPending6.catch(() => null)
+    const processRunPending7 = $.process.run(['cp', '-p', `${target}/catalog.json`, `${scratch}/catalog.json`], { timeoutMs: 60_000 })
+    await processRunPending7.catch(() => null)
   }
   return { DBT_TARGET_PATH: scratch, ALTIMATE_TOOL_DAEMON: '0' }
 }
@@ -7743,7 +8058,8 @@ async function healthCheck($: EngineInterface): Promise<HealthRun> {
   if (badConfig) return { problem: badConfig }
   let result: Awaited<ReturnType<typeof runTool>>
   try {
-    const until = (await $.clock.now()) + CHECK_MS
+    const now9 = await $.clock.now()
+    const until = now9 + CHECK_MS
     // One CLI call at a time, its folder's preparation included, across a /clear or a new session too: a call whose
     // loop was cut short still runs, and the next one would share its artifact folder, so it takes its turn after it.
     result = await oneAtATime(async () => {
@@ -7950,7 +8266,8 @@ export async function healthSessionStart($: EngineInterface, e: Args<'session.st
 
 /** Turns the checks on when the session's folder is in a dbt project, and starts the baseline. */
 async function enable($: EngineInterface) {
-  const root = await $.session.root().catch(() => '')
+  const sessionRootPending8 = $.session.root()
+  const root = await sessionRootPending8.catch(() => '')
   if (!eligible || !root || !(await projectAbove($, root))) return
   healthEnabled = true
   later($, () => kick($))
@@ -8067,7 +8384,8 @@ async function healthDecide($: EngineInterface, e: BashCall): Promise<{ deny: st
   if (((await read($, healthAtom))?.touched.length ?? 0) === 0) return 'run'
   // The wait is what is left of the gate's budget: the work above counts against the chain's deadline too.
   if ((await wantsCheck($, true)) || running?.generation === healthGeneration) {
-    const left = HEALTH_GATE_WAIT_MS - ((await $.clock.now()) - startedAt)
+    const now10 = await $.clock.now()
+    const left = HEALTH_GATE_WAIT_MS - (now10 - startedAt)
     if (left > 0) await within($, left, kick($))
   }
   const state = await read($, healthAtom)
@@ -8086,13 +8404,18 @@ function noteFolder(e: BashCall, folder: string | null) {
 
 /** The folder the session's shell is in now; the session's root when the host does not say. */
 async function shellFolder($: EngineInterface): Promise<string> {
-  return (await $.session.cwd().catch(() => null)) || (await $.session.root().catch(() => ''))
+  const sessionCwdPending10 = $.session.cwd()
+  const sessionCwd = await sessionCwdPending10.catch(() => null)
+  if (sessionCwd) return sessionCwd
+  const sessionRootPending = $.session.root()
+  return await sessionRootPending.catch(() => '')
 }
 
 /** A model file Bash writes (a `sed -i`, a redirect, a `git checkout -- file`) is checked like one Claude edited. */
 export async function healthBashAfter($: EngineInterface, e: BashCall, result: ToolCallResult): Promise<ContextLines> {
   if (!healthEnabled) return
-  const root = await $.session.root().catch(() => '')
+  const sessionRootPending9 = $.session.root()
+  const root = await sessionRootPending9.catch(() => '')
   // A relative name is relative to the folder the session's shell is in now: an earlier `cd` moved it.
   // A command with its own `cd` is read from the folder it started in, which the gate noted.
   // A note belongs to its own command; a command with a `cd` whose start is unknown is read from the session's root, where it began.
@@ -8128,7 +8451,8 @@ async function markChanged($: EngineInterface, file: string, root: string) {
 
 /** A model file Claude changed is checked at the end of the turn. */
 export async function healthEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: EditedFile): Promise<ContextLines> {
-  const root = await $.session.root().catch(() => '')
+  const sessionRootPending10 = $.session.root()
+  const root = await sessionRootPending10.catch(() => '')
   await markChanged($, file.path.startsWith('/') || /^[A-Za-z]:/.test(file.path) ? file.path : `${root}/${file.path}`, root)
 }
 
@@ -8267,7 +8591,8 @@ async function record($: EngineInterface, e: BashCall, result?: ToolCallResult):
   // The profile's values are loaded before any message is kept: a load still running (the call's own start gave up waiting for it) is waited for here.
   const scrubbed = await dbtModsScrubReady($, e.command, began.cwd ?? root)
   // The wait for the values is not part of the read's time.
-  const until = (await $.clock.now()) + READ_MS
+  const now11 = await $.clock.now()
+  const until = now11 + READ_MS
   const mine = [...new Set(invocations.map(folderOf))]
   // Several invocations writing one artifact folder (`dbt build -s a && dbt build -s b`, a retry beside another command):
   // the file cannot say which one ran when a chain stops early, so nothing is recorded, whether the file can be read or not.
@@ -8385,7 +8710,10 @@ export function runsRegister(on: On, context: FeatureContext) {
     const open = state?.open ? runs.find(run => run.id === state.open) : undefined
     const show = (open: string | null) => update($, runsAtom, prev => (prev ? { ...prev, open, selected: 0, note: null } : prev))
     const select = (index: number) => update($, runsAtom, prev => (prev ? { ...prev, selected: index, note: null } : prev))
-    const fill = (text: string) => $.prompt.fill({ text, mode: 'replace' })
+    const fill = (text: string) => {
+      const promptFillCall = $.prompt.fill({ text, mode: 'replace' })
+      return promptFillCall
+    }
 
     if (onDesktop) {
       const now = await $.clock.now()
@@ -8482,7 +8810,10 @@ export function runsRegister(on: On, context: FeatureContext) {
           <Box key="runs-buttons" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={2}>
             <Button key="runs-rerun" variant="secondary" label="Re-run" onPress={() => fill(asked(open.commandLine))} />
             {retry ? <Button key="runs-retry" variant="primary" label="Re-run failed" onPress={() => fill(asked(open.retryLine))} /> : null}
-            {failedRows.length > 0 ? <Button key="runs-ask" variant="secondary" label="Explain" onPress={() => later($, async () => void (await $.prompt.submit({ text: runsExplainPrompt(open.commandLine, failedRows) })))} /> : null}
+            {failedRows.length > 0 ? <Button key="runs-ask" variant="secondary" label="Explain" onPress={() => later($, async () => {
+              const promptSubmitResult3 = await $.prompt.submit({ text: runsExplainPrompt(open.commandLine, failedRows) })
+              return void promptSubmitResult3
+            })} /> : null}
             <Box marginLeft={2}>
               <Button key="runs-back" plain label="Back" onPress={() => show(null)} />
             </Box>
@@ -8702,10 +9033,12 @@ async function insideInstalledPackages($: EngineInterface, root: string): Promis
     const cut = dir.lastIndexOf('/')
     if (cut <= 0) return false
     dir = dir.slice(0, cut)
-    if (!(await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false))) continue
+    const fsExistsPending32 = $.fs.exists(`${dir}/dbt_project.yml`)
+    if (!(await fsExistsPending32.catch(() => false))) continue
     const inside = root.slice(dir.length).replace(/^\/+/, '').split('/')
     if (inside.some(part => NOT_MODEL_ANYWHERE.test(part))) return true
-    const yml = await $.fs.read(`${dir}/dbt_project.yml`).catch(() => '')
+    const fsReadPending30 = $.fs.read(`${dir}/dbt_project.yml`)
+    const yml = await fsReadPending30.catch(() => '')
     const custom = /^packages-install-path:\s*['"]?([^'"#\n]+?)['"]?\s*(?:#.*)?$/m.exec(String(yml))?.[1]
     // The configured folder as a path from this project: an absolute one counts only when it is inside the project.
     const given = (custom ?? '').replace(/\\/g, '/')
@@ -8737,7 +9070,8 @@ export async function modelOf($: EngineInterface, file: string): Promise<string 
   let dir = path.slice(0, path.lastIndexOf('/'))
   let root: string | null = null
   for (let i = 0; i < 40 && dir; i++) {
-    if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) {
+    const fsExistsPending33 = $.fs.exists(`${dir}/dbt_project.yml`)
+    if (await fsExistsPending33.catch(() => false)) {
       root = dir
       break
     }
@@ -8751,7 +9085,8 @@ export async function modelOf($: EngineInterface, file: string): Promise<string 
   const relative = path.slice(root.length).replace(/^\/+/, '')
   const folders = relative.split('/').slice(0, -1)
   if (folders.some(part => NOT_MODEL_ANYWHERE.test(part)) || NOT_MODEL_TOP.test(folders[0] ?? '')) return null
-  const text = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+  const fsReadPending31 = $.fs.read(`${root}/dbt_project.yml`)
+  const text = await fsReadPending31.catch(() => '')
   const layout = projectLayout(text)
   const inside = layout.models.some(folder => {
     const own = folder.replace(/^\.\/+/, '').replace(/^\.$/, '').replace(/\/+$/, '')
@@ -8831,7 +9166,8 @@ async function showing($: EngineInterface, request: number, change: Partial<NonN
 
 /** Asks altimate-code for the model's graph, for a manifest too large to read here. It gives no line numbers, so none are shown; a credits refusal says where to add credits; any other refusal is shown as the tool gave it. */
 async function loadFromTool($: EngineInterface, request: number, model: string): Promise<'shown' | 'failed'> {
-  const until = (await $.clock.now()) + TOOL_BUDGET_MS
+  const now12 = await $.clock.now()
+  const until = now12 + TOOL_BUDGET_MS
   // The tool starts the dbt adapter, so it needs write permission: it goes through the CLI.
   const result = await runTool($, 'dbt_sql_graph', { model }, { write: true, until })
   const meta = result.metadata as { success?: boolean; error?: string; nodes?: SqlGraphView['nodes']; edges?: SqlGraphView['edges'] } | null
@@ -8869,7 +9205,13 @@ async function sqlGraphLoad($: EngineInterface, model: string): Promise<'shown' 
       const nodes = built.graph.nodes
       const graph = built.graph
       // The lines of a CTE are shown only from a file whose own dbt project is the one the graph came from.
-      const text = own && (await bashEditsProjectRoot($, own, true).catch(() => null)) === bashEditsNormalize(built.root) ? await $.fs.read(own).catch(() => null) : null
+      let text
+      if (own && (await bashEditsProjectRoot($, own, true).catch(() => null)) === bashEditsNormalize(built.root)) {
+        const ownPending = $.fs.read(own)
+        text = await ownPending.catch(() => null)
+      } else {
+        text = null
+      }
       const spans: Record<string, { start: number; end: number; text: string }> = {}
       if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name, undefined, built.brackets); if (span) spans[node.id] = span }
       await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: null, source: 'local' })
@@ -8891,7 +9233,10 @@ export function sqlGraphRegister(on: On, context: FeatureContext) {
       if (!model) return { text: 'Read or edit a dbt model, or run /sql-graph <model>.' }
       const shownModel = plain(model)
       try {
-        mustBePlaced(await openTracked($, 'sql_graph', () => $.ui.open({ id: SQL_GRAPH_PANE, title: SQL_GRAPH_PANE_TITLE, ...SQL_GRAPH_PANE_SIZE, focus: true, closeOnEscape: true })))
+        mustBePlaced(await openTracked($, 'sql_graph', () => {
+          const uiOpenCall4 = $.ui.open({ id: SQL_GRAPH_PANE, title: SQL_GRAPH_PANE_TITLE, ...SQL_GRAPH_PANE_SIZE, focus: true, closeOnEscape: true })
+          return uiOpenCall4
+        }))
       } catch (error) {
         return { text: plain(`Could not open the SQL graph: ${String(error)}`) }
       }
@@ -9201,7 +9546,8 @@ export async function sqlGraphBashAfter($: EngineInterface, e: BashCall, result:
 /** `file.before` holds the text from before the edit only when `editReadsBefore` is true. */
 export async function sqlGraphEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: EditedFile): Promise<ContextLines> {
   if (!(await modelOf($, file.path))) return
-  const sql = await $.fs.read(file.path).catch(() => null)
+  const fsReadPending32 = $.fs.read(file.path)
+  const sql = await fsReadPending32.catch(() => null)
   // The project's bracket mode is looked up only for SQL with a `[`, where it can change the count: other edits read no manifest.
   const count = sql === null ? 0 : cteCount(sql, sql.includes('[') ? await fileBrackets($, file.path) : false)
   // One line; the graph is built only when the person runs /sql-graph.
@@ -9346,7 +9692,8 @@ export async function modelsNamed($: EngineInterface, text: string, root: string
   }
   // A node of the project whose manifest a package repo borrows (integration_tests' own model) is that project's. Where the
   // manifest is counts, whether or not it could be read (over 4 MiB, the names come from the SQL files).
-  const sessionRoot = await $.session.root().catch(() => root)
+  const sessionRootPending11 = $.session.root()
+  const sessionRoot = await sessionRootPending11.catch(() => root)
   const rootOf = (id: string) => nodeOwner($, id, manifest, root, sessionRoot)
   // A backticked name or path (`models/marts/orders.sql`): its file name counts.
   const ticked = new Set([...text.matchAll(/`([\w./\\-]+)`/g)].map(match => match[1]!.toLowerCase().replace(/\.sql$/, '').split(/[\\/]/).pop()!))
@@ -9355,7 +9702,8 @@ export async function modelsNamed($: EngineInterface, text: string, root: string
   // path no node of its project has names nothing, so another project's model of that file name is never taken for it.
   const mentions: { at: number; end: number; id: string | null; name: string; root: string }[] = []
   // A relative path is the session's, whatever project the pane shows.
-  const base = await $.session.root().catch(() => root)
+  const sessionRootPending12 = $.session.root()
+  const base = await sessionRootPending12.catch(() => root)
   // Either separator: a Windows path (integration_tests\models\orders.sql) is the same file.
   for (const match of text.matchAll(/[\w./\\-]+\.sql\b/g)) {
     const written = match[0].replace(/\\/g, '/')
@@ -9405,7 +9753,8 @@ async function sqlGraph($: EngineInterface, root: string): Promise<LineageGraph>
   const cached = sqlGraphs.get(root)
   if (cached) return cached
   const generation = sqlGeneration
-  const text2 = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+  const fsReadPending33 = $.fs.read(`${root}/dbt_project.yml`)
+  const text2 = await fsReadPending33.catch(() => '')
   const layout = projectLayout(text2)
   const files: { path: string; text: string; kind: 'model' | 'snapshot' | 'seed' }[] = []
   // Set only when files were left out: a project of exactly the cap is whole.
@@ -9421,20 +9770,28 @@ async function sqlGraph($: EngineInterface, root: string): Promise<LineageGraph>
   const subfolders = (dir: string, entries: { kind: string; name: string }[]) =>
     entries.filter(entry => entry.kind === 'dir' && !entry.name.startsWith('.') && (dir || !SKIP_DIRS.has(entry.name)))
   const holds = async (dir: string, kind: Kind): Promise<boolean> => {
-    const entries = await $.fs.list(`${root}/${dir}`).catch(() => [])
+    const fsListPending10 = $.fs.list(`${root}/${dir}`)
+    const entries = await fsListPending10.catch(() => [])
     if (entries.some(entry => reads(entry, kind))) return true
     for (const entry of subfolders(dir, entries)) if (await holds(under(dir, entry.name), kind)) return true
     return false
   }
   const walk = async (dir: string, kind: Kind): Promise<void> => {
-    const entries = await $.fs.list(`${root}/${dir}`).catch(() => [])
+    const fsListPending11 = $.fs.list(`${root}/${dir}`)
+    const entries = await fsListPending11.catch(() => [])
     const matching = entries.filter(entry => reads(entry, kind))
     const here = matching.slice(0, Math.max(0, MAX_SQL_FILES - files.length))
     if (here.length < matching.length) partial = true
     // A seed is only its name; its rows are not read. Files are read 32 at a time.
     for (let i = 0; i < here.length; i += 32) {
       const batch = here.slice(i, i + 32)
-      const texts = await Promise.all(batch.map(entry => (kind === 'seed' ? '' : $.fs.read(`${root}/${under(dir, entry.name)}`).catch(() => ''))))
+      const texts = await Promise.all(
+        batch.map(entry => {
+          if (kind === 'seed') return ''
+          const entryPending = $.fs.read(`${root}/${under(dir, entry.name)}`)
+          return entryPending.catch(() => '')
+        }),
+      )
       batch.forEach((entry, j) => files.push({ path: under(dir, entry.name), text: texts[j]!, kind }))
     }
     // A symlink is `other`, never `dir`, so a link back up the tree is not walked into. Inside a
@@ -9626,7 +9983,8 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
     manifestCache = null
   }
   const current = await read($, focusAtom)
-  const sessionRoot = await $.session.root().catch(() => '.')
+  const sessionRootPending13 = $.session.root()
+  const sessionRoot = await sessionRootPending13.catch(() => '.')
   const given = input.manifest ? bashEditsNormalize(/^([\\/]|[A-Za-z]:)/.test(input.manifest) ? input.manifest : `${sessionRoot}/${input.manifest}`) : null
   // A tool call's manifest names the project. A model named without a file (a press, r, /lineage) stays
   // in the project already shown when its graph has it; otherwise the project is found from the
@@ -9663,7 +10021,8 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   if (seq > conversationSeq) projectSeen = true
   const fallback = await manifestFile($, root)
   const manifest = named ?? fallback
-  const stat = await $.fs.stat(manifest).catch(() => null)
+  const fsStatPending26 = $.fs.stat(manifest)
+  const stat = await fsStatPending26.catch(() => null)
   // No manifest: the graph comes from the project's SQL files, their ref() and source() calls.
   // A default manifest that went away (dbt clean) also falls back to the SQL files.
   const fromSql = !stat && (!named || named === fallback || named === `${root}/target/manifest.json` || named === (await runnerManifest($, root)))
@@ -9808,7 +10167,8 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   // While the pane waits on a narrow terminal each follow asks again: it may have been widened.
   if (input.open || (!paneOpened && input.auto) || (input.auto && (await read($, narrowAtom)))) {
     paneOpened = true
-    const opened = await $.ui.open({ id: LINEAGE_PANE, title: LINEAGE_PANE_TITLE, ...(paneRequest(PANE_SIZES)), ...(input.open ? { focus: true as const } : {}), closeOnEscape: true }).catch(() => null)
+    const uiOpenPending2 = $.ui.open({ id: LINEAGE_PANE, title: LINEAGE_PANE_TITLE, ...(paneRequest(PANE_SIZES)), ...(input.open ? { focus: true as const } : {}), closeOnEscape: true })
+    const opened = await uiOpenPending2.catch(() => null)
     if (opened && opened.isPlaced === false && !input.open) await narrowHint($, opened.reason)
     else if (opened) await update($, narrowAtom, () => null)
   }
@@ -9911,7 +10271,8 @@ async function loadWarehouse($: EngineInterface) {
   const graph = await read($, graphAtom)
   const node = focus && graph ? graph.nodes[focus.model] : null
   if (!node?.relation) return
-  const tools = await $.tool.list().catch(() => [])
+  const listPending = $.tool.list()
+  const tools = await listPending.catch(() => [])
   const found = tools
     .map(tool => WAREHOUSE_TOOL.exec(tool.name))
     .find((match): match is RegExpExecArray => !!match && !match[1]!.startsWith('plugin_altimate-code'))
@@ -9946,11 +10307,18 @@ async function loadWarehouse($: EngineInterface) {
 async function staleSql($: EngineInterface, root: string, node: GraphNode | undefined, manifestMtimeMs: number): Promise<string | null> {
   if (!node?.path || !manifestMtimeMs) return null
   const newer = async (path: string) => {
-    const stat = await $.fs.stat(`${root}/${path}`).catch(() => null)
+    const fsStatPending27 = $.fs.stat(`${root}/${path}`)
+    const stat = await fsStatPending27.catch(() => null)
     return !!stat && stat.mtimeMs > manifestMtimeMs
   }
   // Gone: no stat and no file. A file that exists but cannot be stat'ed (permissions) is not gone.
-  const gone = (path: string) => $.fs.stat(path).then(() => false, async () => (await $.fs.exists(path).catch(() => true)) === false)
+  const gone = (path: string) => {
+    const fsStatPending28 = $.fs.stat(path)
+    return fsStatPending28.then(() => false, async () => {
+      const fsExistsPending34 = $.fs.exists(path)
+      return (await fsExistsPending34.catch(() => true)) === false
+    })
+  }
   const base = (path: string) => path.split(/[\\/]/).pop()
   if (await newer(node.path)) return `${base(node.path)} changed after the manifest was written: run \`dbt compile\`, then press r`
   // Its schema.yml: the tests and documented columns the pane counts come from there. One deleted since leaves them
@@ -9968,7 +10336,8 @@ async function staleSql($: EngineInterface, root: string, node: GraphNode | unde
  * Whether the pane now shows the new manifest.
  */
 async function reloadIfRewritten($: EngineInterface, focus: LineageFocus): Promise<boolean> {
-  const stat = await $.fs.stat(focus.manifest).catch(() => null)
+  const fsStatPending29 = $.fs.stat(focus.manifest)
+  const stat = await fsStatPending29.catch(() => null)
   if (!stat || stat.mtimeMs <= focus.mtimeMs) return false
   const revision = `${focus.model}\u0000${focus.manifest}\u0000${stat.mtimeMs}`
   if (reloadAttempted === revision) return false
@@ -10036,7 +10405,10 @@ export async function lineageOpenPane($: EngineInterface) {
   paneOpened = true
   await update($, narrowAtom, () => null)
   const request = paneRequest(PANE_SIZES)
-  await openTracked($, 'lineage', () => $.ui.open({ id: LINEAGE_PANE, title: LINEAGE_PANE_TITLE, ...request, focus: true, closeOnEscape: true }))
+  await openTracked($, 'lineage', () => {
+    const uiOpenCall5 = $.ui.open({ id: LINEAGE_PANE, title: LINEAGE_PANE_TITLE, ...request, focus: true, closeOnEscape: true })
+    return uiOpenCall5
+  })
 }
 
 /** The text an edit replaces and the text it writes: Edit's strings, MultiEdit's pairs, or a Write's whole file. */
@@ -10046,7 +10418,8 @@ async function editTexts($: EngineInterface, e: any): Promise<{ before: string[]
     const edits: any[] = Array.isArray(e.edits) ? e.edits : []
     return { before: edits.map(one => String(one?.old_string ?? '')), after: edits.map(one => String(one?.new_string ?? '')) }
   }
-  return { before: [await $.fs.read(String(e.file_path)).catch(() => '')], after: [String(e.content ?? '')] }
+  const fsReadPending34 = $.fs.read(String(e.file_path))
+  return { before: [await fsReadPending34.catch(() => '')], after: [String(e.content ?? '')] }
 }
 
 /**
@@ -10061,7 +10434,8 @@ async function impactFirst($: EngineInterface, e: any, edited: string, deadline:
   if (!root) return null
   projectSeen = true
   const manifest = await manifestFile($, root)
-  const stat = await $.fs.stat(manifest).catch(() => null)
+  const fsStatPending30 = $.fs.stat(manifest)
+  const stat = await fsStatPending30.catch(() => null)
   // A dbt project with a manifest: from here, running out of time is worth telling.
   progress.project = !!stat
   if (!stat) return null
@@ -10081,7 +10455,13 @@ async function impactFirst($: EngineInterface, e: any, edited: string, deadline:
   const node = graph.nodes[id]!
   // The file already changed after the last compile: the manifest describes an older version of it.
   // A file a shell command just changed is judged by its time before the command (unknown: not said).
-  const fileStat = changedAt === undefined ? await $.fs.stat(file).catch(() => null) : null
+  let fileStat
+  if (changedAt === undefined) {
+    const statPending = $.fs.stat(file)
+    fileStat = await statPending.catch(() => null)
+  } else {
+    fileStat = null
+  }
   const stale = changedAt === undefined ? !!fileStat && fileStat.mtimeMs > stat.mtimeMs : changedAt !== null && changedAt > stat.mtimeMs
   const counts = impactOf(graph, id)
   const downstream = counts.direct + counts.transitive
@@ -10337,7 +10717,10 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       lineageContextGiven.clear()
       turnCount++
       // The end-of-task summary's share of these events (a plugin hooks each event once).
-      await taskTurnStart($).catch(error => $.ui.log(`lineage-summary · task start: ${String(error)}`))
+      await taskTurnStart($).catch(error => {
+        const uiLogCall3 = $.ui.log(`lineage-summary · task start: ${String(error)}`)
+        return uiLogCall3
+      })
     }
     // The features' turn start (the features section): this is the plugin's one turn.start hook.
     await featuresTurnStart($, e)
@@ -10356,13 +10739,17 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     const turn = turnCount
     later($, async () => {
       // A read Claude made this turn may still be loading: let it land first (5 s at most).
-      for (let i = 0; i < 50 && followsInFlight > 0; i++) await $.clock.sleep(100).catch(() => {})
+      for (let i = 0; i < 50 && followsInFlight > 0; i++) {
+        const clockSleepPending2 = $.clock.sleep(100)
+        await clockSleepPending2.catch(() => {})
+      }
       // A newer turn has started: this answer is no longer the one shown.
       if (turnCount !== turn) return
       // The project shown (with the manifest it was read from), else the session's, else the projects
       // below a monorepo root: the first whose models the answer names.
       const focus = await read($, focusAtom)
-      const sessionRoot = await $.session.root().catch(() => '.')
+      const sessionRootPending14 = $.session.root()
+      const sessionRoot = await sessionRootPending14.catch(() => '.')
       // The manifest the shown graph came from, read directly or through altimate-code; none for SQL files.
       const shown = focus ? [{ root: focus.root, manifest: focus.via === 'sql' ? undefined : focus.manifest }] : []
       const own = await bashEditsProjectRoot($, sessionRoot, false)
@@ -10430,7 +10817,10 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
   // Follow the model Claude reads or edits; before an edit lands, look up what it reaches.
   on('tool.call', async ($, e, next) => {
     // Never holds an edit back on its own failure.
-    await taskBeforeTool($, e).catch(error => $.ui.log(`lineage-summary · before ${e.tool}: ${String(error)}`))
+    await taskBeforeTool($, e).catch(error => {
+      const uiLogCall4 = $.ui.log(`lineage-summary · before ${e.tool}: ${String(error)}`)
+      return uiLogCall4
+    })
     const file = (LINEAGE_EDIT_TOOLS.has(e.tool) || e.tool === 'Read') && 'file_path' in e ? String(e.file_path) : null
     const isSql = !!file && /\.sql$/i.test(file)
     const isEdit = isSql && LINEAGE_EDIT_TOOLS.has(e.tool)
@@ -10441,13 +10831,25 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     if (isEdit) later($, async () => void (await follow($, { file: file!, auto: true })))
     // A shell command that may write (`python3 …`, `sed -i`): its start, so a model it rewrites gets the same note as
     // an Edit. Nothing is read or run before it: a slow lookup never holds the command or the gates after this hook.
-    const bash: BashStart | null = e.tool === 'Bash' && 'command' in e && !(e as { agentId?: string }).agentId && WRITES.test(String(e.command)) ? { command: String(e.command), startedAt: (await $.clock.now()) - MTIME_SLACK_MS } : null
+    let bash: BashStart | null = null
+    if (e.tool === 'Bash' && 'command' in e && !(e as { agentId?: string }).agentId && WRITES.test(String(e.command))) {
+      const nowMs = await $.clock.now()
+      bash = { command: String(e.command), startedAt: nowMs - MTIME_SLACK_MS }
+    }
     // The model file it names: the pane moves to it as the command starts, in the background.
     if (bash && /\.sql\b/i.test(bash.command)) {
       later($, async () => {
-        const base = (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => '.'))
+        const sessionCwdPending11 = $.session.cwd()
+        let base = await sessionCwdPending11.catch(() => null)
+        if (base === null || base === undefined) {
+          const sessionRootPending = $.session.root()
+          base = await sessionRootPending.catch(() => '.')
+        }
         const first = sqlFilesIn(bash.command, commandDir(bash.command, base))[0]
-        if (first && (await $.fs.exists(first).catch(() => false))) await follow($, { file: first, auto: true })
+        if (first) {
+          const existsPending = $.fs.exists(first)
+          if (await existsPending.catch(() => false)) await follow($, { file: first, auto: true })
+        }
       })
     }
     if (isEdit) {
@@ -10481,13 +10883,15 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       if (changed?.length) {
         clearSqlGraphs()
         later($, async () => void (await follow($, { file: changed[0]!.file, auto: true })))
-        const deadline = (await $.clock.now()) + HOLD_TOTAL_MS - 500
+        const now13 = await $.clock.now()
+        const deadline = now13 + HOLD_TOTAL_MS - 500
         const notes = await within(
           $,
           HOLD_TOTAL_MS,
           Promise.all(
             changed.map(async one => {
-              const editedText = await $.fs.read(one.file).catch(() => '')
+              const fsReadPending35 = $.fs.read(one.file)
+              const editedText = await fsReadPending35.catch(() => '')
               return impactFirst($, { tool: 'Edit', file_path: one.file, old_string: one.before, new_string: editedText }, one.file, deadline, { project: false }, null).catch(() => null)
             }),
           ),
@@ -10535,7 +10939,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     else if (e.tool === 'Bash' && 'command' in e) {
       // The file may be named in the command, or only in its output (`f=$(find … -name x.sql); cat $f`).
       const command = String(e.command)
-      const sessionRoot2 = await $.session.root().catch(() => '.')
+      const sessionRootPending15 = $.session.root()
+      const sessionRoot2 = await sessionRootPending15.catch(() => '.')
       const dir = commandDir(command, sessionRoot2)
       const raw = (result as any).result ?? result.text
       const output = (typeof raw === 'string' ? raw : typeof raw?.stdout === 'string' ? raw.stdout : textOf(raw)).slice(0, 65536)
@@ -10554,7 +10959,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           // its name either (that name may be another package's model).
           let projectFile = false
           for (const file of named) {
-            if (!(await $.fs.exists(file).catch(() => false))) continue
+            const fsExistsPending35 = $.fs.exists(file)
+            if (!(await fsExistsPending35.catch(() => false))) continue
             if (await bashEditsProjectRoot($, file, true).catch(() => null)) projectFile = true
             // A read that started while this check waited owns the pane now.
             if (readsStarted() - start > own) return
@@ -10651,7 +11057,8 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // A warning from before a compile (the plugin's own Compile & validate, or the person's) clears once the manifest is newer:
     // checked once for each manifest write, so the pane's own redraw never loops.
     if (stale && focus) {
-      const written = (await $.fs.stat(focus.manifest).catch(() => null))?.mtimeMs ?? 0
+      const fsStatPending31 = $.fs.stat(focus.manifest)
+      const written = (await fsStatPending31.catch(() => null))?.mtimeMs ?? 0
       if (written > focus.mtimeMs && staleRechecked !== written) {
         staleRechecked = written
         later($, () => recheckStale($))
@@ -10678,8 +11085,13 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         const again = () => later($, async () => void (lastAsked ? await follow($, { model: lastAsked, dottedColumn: true, open: true }) : await lineageOpenPane($)))
         const parse = () =>
           later($, async () => {
-            const sessionRoot3 = await $.session.root().catch(() => '.')
-            const root = (await bashEditsProjectRoot($, sessionRoot3, false).catch(() => null)) ?? (await $.session.root().catch(() => '.'))
+            const sessionRootPending16 = $.session.root()
+            const sessionRoot3 = await sessionRootPending16.catch(() => '.')
+            let root = await bashEditsProjectRoot($, sessionRoot3, false).catch(() => null)
+            if (root === null || root === undefined) {
+              const sessionRootPending = $.session.root()
+              root = await sessionRootPending.catch(() => '.')
+            }
             if ((await runDbtSubcommand($, root, 'parse')) && lastAsked) await follow($, { model: lastAsked, dottedColumn: true, open: true })
           })
         const body = !message
@@ -10834,9 +11246,11 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       later($, async () => {
         // The new drawing may not be on screen yet: retry briefly until the model's box is there.
         for (let tries = 0; tries < 10; tries++) {
-          const moved = await $.ui.scroll({ to: { key: `graph-${focusRow}-${focus.model}` }, in: LINEAGE_PANE, block: 'center' }).catch(() => ({ deny: 'failed' }))
+          const uiScrollPending = $.ui.scroll({ to: { key: `graph-${focusRow}-${focus.model}` }, in: LINEAGE_PANE, block: 'center' })
+          const moved = await uiScrollPending.catch(() => ({ deny: 'failed' }))
           if (!moved.deny || !/no element/.test(moved.deny)) return
-          await $.clock.sleep(100).catch(() => {})
+          const clockSleepPending3 = $.clock.sleep(100)
+          await clockSleepPending3.catch(() => {})
         }
       })
     if (revealFor === focus.model && focusRow >= 0) {
@@ -10974,7 +11388,10 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       const cut = [graph.upTruncated && 'upstream', graph.truncated && 'downstream'].filter(Boolean).join(' and ')
       const kind = node.materialized ? lineageSentence(node.materialized) : node.type === 'model' ? 'Model' : lineageSentence(node.type)
       const risk = RISK[counts.severity]
-      const ask = () => later($, async () => void (await $.prompt.submit({ text: `Explain the lineage of ${node.name}${column ? `.${column}` : ''} and what a change to it would affect.` })))
+      const ask = () => later($, async () => {
+        const promptSubmitResult4 = await $.prompt.submit({ text: `Explain the lineage of ${node.name}${column ? `.${column}` : ''} and what a change to it would affect.` })
+        return void promptSubmitResult4
+      })
       const pickView = async (value: string) => {
         await update($, viewAtom, () => (value === 'list' ? 'list' : 'graph'))
         await update($, viewChosenAtom, () => true)
@@ -11455,7 +11872,8 @@ const COPY_GLOB = '.altimate-*manifest*.json'
 const MANIFEST_COPIES_KEPT_MINUTES = '+1440'
 /** This session's id as a file-name part. */
 export async function sessionTag($: EngineInterface): Promise<string> {
-  const sessionId = await $.session.id().catch(() => 'session')
+  const sessionIdPending = $.session.id()
+  const sessionId = await sessionIdPending.catch(() => 'session')
   return String(sessionId).replace(/[^A-Za-z0-9_-]/g, '_')
 }
 // What a report needs of the last finished task, so one can be built after a restart too.
@@ -11521,7 +11939,8 @@ function taskImpactIsModelFile(layout: Layout, rel: string): boolean {
 }
 
 async function git($: EngineInterface, args: string[]): Promise<string | null> {
-  const result = await $.process.run(['git', ...args], { timeoutMs: 10_000 }).catch(() => null)
+  const processRunPending8 = $.process.run(['git', ...args], { timeoutMs: 10_000 })
+  const result = await processRunPending8.catch(() => null)
   return result && result.exitCode === 0 ? result.stdout : null
 }
 
@@ -11542,7 +11961,8 @@ function prepareRoot($: EngineInterface, t: Task, root: string): Promise<RootSta
   const known = t.roots.get(root)
   if (known) return known
   const work = (async (): Promise<RootState> => {
-    const text2 = await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')
+    const fsReadPending36 = $.fs.read(`${root}/dbt_project.yml`)
+    const text2 = await fsReadPending36.catch(() => '')
     const layout = projectLayout(text2)
     // Models only: impact_analysis does not take a snapshot as the column's model.
     const models = { models: layout.models }
@@ -11551,11 +11971,13 @@ function prepareRoot($: EngineInterface, t: Task, root: string): Promise<RootSta
     let copying = t.copies.get(manifest)
     if (!copying) {
       copying = (async () => {
-        if (!(await $.fs.exists(manifest).catch(() => false))) return null
+        const fsExistsPending36 = $.fs.exists(manifest)
+        if (!(await fsExistsPending36.catch(() => false))) return null
         // The manifest can be far over the 4 MiB a plugin reads, so it is copied, never read; beside it, so a package's
         // copy of integration_tests/target/manifest.json is read from that project too.
         const copy = `${taskImpactDirname(manifest)}/${runningManifest(await sessionTag($))}`
-        const copied = await $.process.run(['cp', manifest, copy], { timeoutMs: 20_000 }).catch(() => null)
+        const processRunPending9 = $.process.run(['cp', manifest, copy], { timeoutMs: 20_000 })
+        const copied = await processRunPending9.catch(() => null)
         return copied?.exitCode === 0 ? copy : null
       })()
       t.copies.set(manifest, copying)
@@ -11567,8 +11989,12 @@ function prepareRoot($: EngineInterface, t: Task, root: string): Promise<RootSta
       const dirty = new Map<string, string | null>()
       const unreadable = new Set<string>()
       for (const abs of (await changedSql($, top, root, models)).slice(0, MAX_DIRTY)) {
-        const text = await $.fs.read(abs).then(String).catch(() => null)
-        if (text === null && (await $.fs.exists(abs).catch(() => true))) unreadable.add(abs)
+        const fsReadPending37 = $.fs.read(abs)
+        const text = await fsReadPending37.then(String).catch(() => null)
+        if (text === null) {
+          const existsPending = $.fs.exists(abs)
+          if (await existsPending.catch(() => true)) unreadable.add(abs)
+        }
         dirty.set(abs, text)
       }
       gitStart = { top, dirty, unreadable }
@@ -11609,7 +12035,8 @@ async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[
   for (const [file, one] of files) {
     const state = await t.roots.get(one.root)?.catch(() => null)
     if (state && !taskImpactIsModelFile(state.layout, taskImpactRelative(one.root, file))) continue
-    const current = await $.fs.read(file).catch(() => '')
+    const fsReadPending38 = $.fs.read(file)
+    const current = await fsReadPending38.catch(() => '')
     if (current === one.original) continue
     const snapshot = state?.snapshot ?? null
     const key = `${one.root}\0${snapshot ?? ''}`
@@ -11781,12 +12208,12 @@ async function freezeManifests($: EngineInterface, t: Task, changes: ModelChange
     const state = await t.roots.get(root)?.catch(() => null)
     // The copies sit beside the manifest they were taken from: the project's target/, or the one below that installs it.
     const dir = state?.snapshot ? taskImpactDirname(state.snapshot) : `${root}/${COPY_DIR}`
-    await $.process
-      .run(['find', dir, '-maxdepth', '1', '-name', COPY_GLOB, '-mmin', MANIFEST_COPIES_KEPT_MINUTES, '-delete'], { timeoutMs: 5_000 })
+    const processRunPending10 = $.process.run(['find', dir, '-maxdepth', '1', '-name', COPY_GLOB, '-mmin', MANIFEST_COPIES_KEPT_MINUTES, '-delete'], { timeoutMs: 5_000 })
+    await processRunPending10
       .catch(() => null)
     // Copies an older version kept in LINEAGE_DIR.
-    await $.process
-      .run(['find', `${root}/${LINEAGE_DIR}`, '-maxdepth', '1', '-name', '*manifest*.json', '-mmin', MANIFEST_COPIES_KEPT_MINUTES, '-delete'], { timeoutMs: 5_000 })
+    const processRunPending11 = $.process.run(['find', `${root}/${LINEAGE_DIR}`, '-maxdepth', '1', '-name', '*manifest*.json', '-mmin', MANIFEST_COPIES_KEPT_MINUTES, '-delete'], { timeoutMs: 5_000 })
+    await processRunPending11
       .catch(() => null)
     if (!state?.snapshot) {
       out[root] = null
@@ -11798,7 +12225,8 @@ async function freezeManifests($: EngineInterface, t: Task, changes: ModelChange
       continue
     }
     const frozen = `${dir}/${taskManifest(tag)}`
-    const moved = await $.process.run(['mv', '-f', state.snapshot, frozen], { timeoutMs: 5_000 }).catch(() => null)
+    const processRunPending12 = $.process.run(['mv', '-f', state.snapshot, frozen], { timeoutMs: 5_000 })
+    const moved = await processRunPending12.catch(() => null)
     out[root] = moved?.exitCode === 0 ? frozen : state.snapshot
     frozenCopies.set(state.snapshot, out[root]!)
   }
@@ -11823,10 +12251,12 @@ async function finishTask($: EngineInterface, t: Task) {
   await update($, summaryAtom, () => tracing)
   await update($, planAtom, () => null)
   await update($, hiddenAtom, () => false)
-  const done: Finished = { finishedAt: await $.clock.now(), changes, manifests: await freezeManifests($, t, changes), downs: null, full: null }
+  const now14 = await $.clock.now()
+  const done: Finished = { finishedAt: now14, changes, manifests: await freezeManifests($, t, changes), downs: null, full: null }
   const root = changes[0]!.root
   // The last task's report is no longer the last task's.
-  await $.process.run(['rm', '-f', reportPathOf(done)], { timeoutMs: 5_000 }).catch(() => null)
+  const processRunPending13 = $.process.run(['rm', '-f', reportPathOf(done)], { timeoutMs: 5_000 })
+  await processRunPending13.catch(() => null)
   taskImpactFinished = done
   const saved: SavedTask = { version: 1, finishedAt: done.finishedAt, changes, manifests: done.manifests }
   await saveTask($, root, saved)
@@ -11916,10 +12346,14 @@ let saveQueue: Promise<void> = Promise.resolve()
 function saveTask($: EngineInterface, root: string, saved: SavedTask, stillCurrent: () => boolean = () => true): Promise<void> {
   const run = async () => {
     if (!stillCurrent()) return
-    await $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 }).catch(() => null)
-    await $.fs
-      .write(`${root}/${LINEAGE_DIR}/${TASK_FILE}`, JSON.stringify(saved))
-      .catch(error => $.ui.log(`lineage-summary · the task could not be saved: ${String(error)}`, { to: 'debug' }))
+    const processRunPending14 = $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 })
+    await processRunPending14.catch(() => null)
+    const fsWritePending = $.fs.write(`${root}/${LINEAGE_DIR}/${TASK_FILE}`, JSON.stringify(saved))
+    await fsWritePending
+      .catch(error => {
+        const uiLogCall5 = $.ui.log(`lineage-summary · the task could not be saved: ${String(error)}`, { to: 'debug' })
+        return uiLogCall5
+      })
   }
   const next = saveQueue.then(run, run)
   saveQueue = next.catch(() => undefined)
@@ -11927,10 +12361,12 @@ function saveTask($: EngineInterface, root: string, saved: SavedTask, stillCurre
 }
 
 async function readSaved($: EngineInterface): Promise<{ root: string; saved: SavedTask } | null> {
-  const sessionRoot = await $.session.root().catch(() => '.')
+  const sessionRootPending17 = $.session.root()
+  const sessionRoot = await sessionRootPending17.catch(() => '.')
   const own = await bashEditsProjectRoot($, sessionRoot, false).catch(() => null)
   if (!own) return null
-  const text = await $.fs.read(`${own}/${LINEAGE_DIR}/${TASK_FILE}`).catch(() => null)
+  const fsReadPending39 = $.fs.read(`${own}/${LINEAGE_DIR}/${TASK_FILE}`)
+  const text = await fsReadPending39.catch(() => null)
   if (!text) return null
   try {
     const saved = JSON.parse(text)
@@ -11946,8 +12382,10 @@ async function readSaved($: EngineInterface): Promise<{ root: string; saved: Sav
  * first launch (`usage().startedAt`) stays the same, so that names the conversation.
  */
 export async function conversationMark($: EngineInterface): Promise<{ conversation: number | null; turns: number | null }> {
-  const usage = await $.session.usage().catch(() => null)
-  const turns = await $.session.turns().catch(() => null)
+  const sessionUsagePending = $.session.usage()
+  const usage = await sessionUsagePending.catch(() => null)
+  const sessionTurnsPending = $.session.turns()
+  const turns = await sessionTurnsPending.catch(() => null)
   return { conversation: typeof usage?.startedAt === 'number' ? usage.startedAt : null, turns: typeof turns === 'number' ? turns : null }
 }
 
@@ -11980,7 +12418,8 @@ async function lastTask($: EngineInterface): Promise<Finished | null> {
 async function movedOn($: EngineInterface, done: Finished): Promise<string[]> {
   const out: string[] = []
   for (const change of done.changes) {
-    const now = await $.fs.read(`${change.root}/${change.file}`).catch(() => '')
+    const fsReadPending40 = $.fs.read(`${change.root}/${change.file}`)
+    const now = await fsReadPending40.catch(() => '')
     if (change.ended && fingerprint(now) !== change.ended) out.push(change.file)
   }
   return out
@@ -11990,13 +12429,22 @@ async function movedOn($: EngineInterface, done: Finished): Promise<string[]> {
 async function buildReport($: EngineInterface, done: Finished): Promise<{ path: string } | { error: string }> {
   const missing: string[] = []
   for (const [root, frozen] of Object.entries(done.manifests)) {
-    if (frozen && !(await $.fs.exists(frozen).catch(() => false))) {
+    let frozenMissing = false
+    if (frozen) {
+      const existsPending = $.fs.exists(frozen)
+      frozenMissing = !(await existsPending.catch(() => false))
+    }
+    if (frozen && frozenMissing) {
       // Its copy is gone (`dbt clean`, say): the project's manifest as it is now, or nothing.
       done.manifests[root] = null
       done.downs = null
       done.full = null
     }
-    if (!done.manifests[root] && !(await $.fs.exists(await manifestFile($, root)).catch(() => false))) missing.push(root)
+    if (!done.manifests[root]) {
+      const manifestPath = await manifestFile($, root)
+      const existsPending = $.fs.exists(manifestPath)
+      if (!(await existsPending.catch(() => false))) missing.push(root)
+    }
   }
   if (missing.length > 0) return { error: `The manifest this task was read from is gone. Run \`dbt compile\` and ask again.` }
   const traces = await (done.full ??= traceFull($, done))
@@ -12028,9 +12476,16 @@ async function buildReport($: EngineInterface, done: Finished): Promise<{ path: 
 async function planReady($: EngineInterface, e: { plan?: unknown; planFilePath?: unknown }) {
   const seq = ++planSeq
   // The engine hands the hook the plan's text, though the tool's input type leaves it out; its file is the fallback.
-  const text = typeof e.plan === 'string' && e.plan ? e.plan : await $.fs.read(String(e.planFilePath ?? '')).catch(() => '')
+  let text
+  if (typeof e.plan === 'string' && e.plan) {
+    text = e.plan
+  } else {
+    const planPending = $.fs.read(String(e.planFilePath ?? ''))
+    text = await planPending.catch(() => '')
+  }
   if (!text) return
-  const sessionRoot = await $.session.root().catch(() => '.')
+  const sessionRootPending18 = $.session.root()
+  const sessionRoot = await sessionRootPending18.catch(() => '.')
   const root = await bashEditsProjectRoot($, sessionRoot, false).catch(() => null)
   if (!root) return
   const named = (await modelsNamed($, text, root)).filter(one => one.id.startsWith('model.'))
@@ -12072,12 +12527,15 @@ async function planReady($: EngineInterface, e: { plan?: unknown; planFilePath?:
 /** Which opener family this machine has: macOS, Linux, WSL (Linux under Windows), or Windows itself. */
 async function platformOf($: EngineInterface): Promise<Platform> {
   // -r too: a WSL kernel's release names Microsoft, with no environment variable needed.
-  const uname = await $.process.run(['uname', '-sr'], { timeoutMs: 5_000 }).catch(() => null)
+  const processRunPending15 = $.process.run(['uname', '-sr'], { timeoutMs: 5_000 })
+  const uname = await processRunPending15.catch(() => null)
   if (!uname || uname.exitCode !== 0) return 'windows'
   if (/darwin/i.test(uname.stdout)) return 'mac'
   if (/microsoft/i.test(uname.stdout)) return 'wsl'
-  if (await $.env.get('WSL_DISTRO_NAME').catch(() => undefined)) return 'wsl'
-  const text = await $.fs.read('/proc/version').catch(() => '')
+  const getPending4 = $.env.get('WSL_DISTRO_NAME')
+  if (await getPending4.catch(() => undefined)) return 'wsl'
+  const fsReadPending41 = $.fs.read('/proc/version')
+  const text = await fsReadPending41.catch(() => '')
   return /microsoft/i.test(text) ? 'wsl' : 'linux'
 }
 
@@ -12086,12 +12544,15 @@ export async function openReport($: EngineInterface, path: string): Promise<bool
   const platform = await platformOf($)
   let wsl = {}
   if (platform === 'wsl') {
-    const windows = await $.process.run(['wslpath', '-w', path], { timeoutMs: 5_000 }).catch(() => null)
-    wsl = { windowsPath: windows?.exitCode === 0 ? windows.stdout.trim() || null : null, explorerAtC: await $.fs.exists(WINDOWS_EXPLORER).catch(() => false) }
+    const processRunPending16 = $.process.run(['wslpath', '-w', path], { timeoutMs: 5_000 })
+    const windows = await processRunPending16.catch(() => null)
+    const explorerPending = $.fs.exists(WINDOWS_EXPLORER)
+    wsl = { windowsPath: windows?.exitCode === 0 ? windows.stdout.trim() || null : null, explorerAtC: await explorerPending.catch(() => false) }
   }
   // The first that starts and exits as it does on success; one that cannot start, or fails, gives way to the next.
   for (const opener of openersFor(platform, path, wsl)) {
-    const result = await $.process.run(opener.argv, { timeoutMs: 15_000 }).catch(() => null)
+    const processRunPending17 = $.process.run(opener.argv, { timeoutMs: 15_000 })
+    const result = await processRunPending17.catch(() => null)
     if (result && opener.okExits.includes(result.exitCode)) return true
   }
   return false
@@ -12127,11 +12588,13 @@ export function reportRequest(args: string): { kind: 'task' } | { kind: 'column'
 
 /** Traces one column both ways in the project's manifest as it is now and writes its report; a plain error when it can't. */
 async function buildColumnReport($: EngineInterface, model: string, column: string): Promise<{ path: string; name: string } | { error: string }> {
-  const sessionRoot = await $.session.root().catch(() => '.')
+  const sessionRootPending19 = $.session.root()
+  const sessionRoot = await sessionRootPending19.catch(() => '.')
   const root = await bashEditsProjectRoot($, sessionRoot, false).catch(() => null)
   if (!root) return { error: 'No dbt project here: /lineage-report <model>.<column> reads the target/manifest.json of the dbt project this session runs in.' }
   const manifest = await manifestFile($, root)
-  if (!(await $.fs.exists(manifest).catch(() => false))) return { error: 'This project has no target/manifest.json yet. Run `dbt parse` or `dbt compile`, then ask again.' }
+  const fsExistsPending37 = $.fs.exists(manifest)
+  if (!(await fsExistsPending37.catch(() => false))) return { error: 'This project has no target/manifest.json yet. Run `dbt parse` or `dbt compile`, then ask again.' }
   // Through the CLI, as for a task: nobody asked for these calls by name.
   const traceAs = (asked: string) =>
     Promise.all((['downstream', 'upstream'] as const).map(direction => runTool($, 'impact_analysis', { manifest_path: manifest, model: asked, column, change_type: 'modify', direction }, { cliOnly: true }).catch(() => null)))
@@ -12166,7 +12629,8 @@ async function buildColumnReport($: EngineInterface, model: string, column: stri
   const data = columnReportData(name, column, trace, { builtAt: stamp(nowMs), manifest: 'target/manifest.json as it is now' })
   const path = `${root}/${LINEAGE_DIR}/${COLUMN_REPORT}`
   try {
-    await $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 }).catch(() => null)
+    const processRunPending18 = $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 })
+    await processRunPending18.catch(() => null)
     await $.fs.write(path, reportHtml(data))
     return { path, name: `${name}.${column}` }
   } catch (error) {
@@ -12263,7 +12727,8 @@ export async function taskTurnStart($: EngineInterface) {
   task = t
   await update($, summaryAtom, () => null)
   await update($, planAtom, () => null)
-  const sessionRoot = await $.session.root().catch(() => '.')
+  const sessionRootPending20 = $.session.root()
+  const sessionRoot = await sessionRootPending20.catch(() => '.')
   const own = await bashEditsProjectRoot($, sessionRoot, false).catch(() => null)
   if (own) await within($, 20_000, prepareRoot($, t, own))
 }
@@ -12271,7 +12736,10 @@ export async function taskTurnStart($: EngineInterface) {
 /** Before an edit lands: the model file's text as it was, the first time the task touches it. */
 export async function taskBeforeTool($: EngineInterface, e: any) {
   // A plan is about to go up for approval: `next(e)` is what opens the dialog, and this does not hold it.
-  if (e.tool === 'ExitPlanMode' && !e.agentId) later($, () => planReady($, e).catch(error => $.ui.log(`lineage-summary · plan: ${String(error)}`, { to: 'debug' })))
+  if (e.tool === 'ExitPlanMode' && !e.agentId) later($, () => planReady($, e).catch(error => {
+    const uiLogCall6 = $.ui.log(`lineage-summary · plan: ${String(error)}`, { to: 'debug' })
+    return uiLogCall6
+  }))
   const file = TASK_IMPACT_EDIT_TOOLS.has(e.tool) && 'file_path' in e ? String(e.file_path) : null
   if (!file || !/\.sql$/i.test(file)) return
   const t = (task ??= newTask())
@@ -12281,8 +12749,10 @@ export async function taskBeforeTool($: EngineInterface, e: any) {
   // A project first touched mid-task has its manifest copied now, before the edit.
   await within($, 20_000, prepareRoot($, t, root))
   if (!t.originals.has(file)) {
-    const originalText = await $.fs.read(file).catch(() => '')
-    const originalExists = await $.fs.exists(file).catch(() => true)
+    const fsReadPending42 = $.fs.read(file)
+    const originalText = await fsReadPending42.catch(() => '')
+    const fsExistsPending38 = $.fs.exists(file)
+    const originalExists = await fsExistsPending38.catch(() => true)
     t.originals.set(file, { root, text: originalText, absent: !originalExists })
   }
 }
@@ -12292,7 +12762,10 @@ export function taskTurnComplete($: EngineInterface, e: { agentId?: string }) {
   if (e.agentId || !task) return
   const done = task
   task = null
-  later($, () => finishTask($, done).catch(error => $.ui.log(`lineage-summary · failed: ${String(error)}`)))
+  later($, () => finishTask($, done).catch(error => {
+    const uiLogCall7 = $.ui.log(`lineage-summary · failed: ${String(error)}`)
+    return uiLogCall7
+  }))
 }
 
 /** /lineage-report: builds the last finished task's report and opens it; with model.column, that column's. */
@@ -12322,7 +12795,8 @@ const toModelStateAtom = atom({ plugin: 'altimate-code', key: 'toModel' } as con
 
 async function sqlOf($: EngineInterface, path: string | null): Promise<{ sql: string; source: string; projectDir?: string; modelsDir?: string } | { error: string }> {
   if (path) {
-    const root = await $.session.root().catch(() => null)
+    const sessionRootPending21 = $.session.root()
+    const root = await sessionRootPending21.catch(() => null)
     const full = isAbsolute(path) || !root ? path : `${root.replace(/[\\/]$/, '')}/${path}`
     try {
       const sql = await $.fs.read(full)
@@ -12335,10 +12809,12 @@ async function sqlOf($: EngineInterface, path: string | null): Promise<{ sql: st
       return { error: `Could not read ${path}.` }
     }
   }
-  const selected = await $.ui.selection().catch(() => undefined)
+  const uiSelectionPending = $.ui.selection()
+  const selected = await uiSelectionPending.catch(() => undefined)
   if (selected?.text.trim()) {
     // A selection has no file: the project is the one at the session's root, if any.
-    const root = await $.session.root().catch(() => null)
+    const sessionRootPending22 = $.session.root()
+    const root = await sessionRootPending22.catch(() => null)
     const project = root ? await projectNear($, `${root.replace(/[\\/]$/, '')}/selection.sql`, root) : {}
     return { sql: selected.text, source: 'selection', ...project }
   }
@@ -12360,8 +12836,10 @@ async function projectNear($: EngineInterface, file: string, root: string | null
   const top = root?.replace(/\\/g, '/').replace(/\/$/, '') ?? null
   let dir = kept.slice(0, -1).join('/')
   for (let step = 0; step < 32 && dir; step++) {
-    if (await $.fs.exists(`${dir}/dbt_project.yml`).catch(() => false)) {
-      const yml = await $.fs.read(`${dir}/dbt_project.yml`).catch(() => '')
+    const fsExistsPending39 = $.fs.exists(`${dir}/dbt_project.yml`)
+    if (await fsExistsPending39.catch(() => false)) {
+      const fsReadPending43 = $.fs.read(`${dir}/dbt_project.yml`)
+      const yml = await fsReadPending43.catch(() => '')
       const models = (projectLayout(yml).models[0] ?? 'models').replace(/^\.\//, '').replace(/[\\/]+$/, '') || '.'
       // The models folder as the prompt names it: from the session's root, or whole when the project is outside it.
       const inside = dir === top ? '' : top === '' ? dir.replace(/^\//, '') : top && dir.startsWith(`${top}/`) ? dir.slice(top.length + 1) : null
@@ -12414,13 +12892,15 @@ export function toModelRegister(on: On, context: FeatureContext) {
       const used = (result.metadata as { manifest_path?: unknown } | null)?.manifest_path
       let modelsDir = got.modelsDir
       if (!modelsDir && typeof used === 'string') {
-        const root = await $.session.root().catch(() => null)
+        const sessionRootPending23 = $.session.root()
+        const root = await sessionRootPending23.catch(() => null)
         const full = isAbsolute(used) || !root ? used : `${root.replace(/[\\/]$/, '')}/${used}`
         modelsDir = (await projectNear($, full, root)).modelsDir
       }
       let sourceKept = false
       if (got.source !== 'selection') {
-        const sessionRootNow = await $.session.root().catch(() => null)
+        const sessionRootPending24 = $.session.root()
+        const sessionRootNow = await sessionRootPending24.catch(() => null)
         sourceKept = atRoot(got.source, got.projectDir, sessionRootNow)
       }
       const view: ToModelState = { name: parsed.name, source: got.source, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept }
@@ -12429,7 +12909,10 @@ export function toModelRegister(on: On, context: FeatureContext) {
       toModelEpoch++
       await update($, toModelStateAtom, () => view)
       try {
-        await openTracked($, 'to_model', () => $.ui.open({ id: TO_MODEL_PANE, title: TO_MODEL_PANE_TITLE, focus: true, closeOnEscape: true }))
+        await openTracked($, 'to_model', () => {
+          const uiOpenCall6 = $.ui.open({ id: TO_MODEL_PANE, title: TO_MODEL_PANE_TITLE, focus: true, closeOnEscape: true })
+          return uiOpenCall6
+        })
       } catch {
         // No surface to draw on: the prompt below still carries the whole mapping.
       }
@@ -12438,7 +12921,11 @@ export function toModelRegister(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
       // The host refuses a submit made inside a command's own hook, so it goes out right after this one returns.
-      if (submit !== null && asked === toModelConversation) later($, async () => void (asked === toModelConversation && (await $.prompt.submit({ text: submit! }))))
+      if (submit !== null && asked === toModelConversation) {
+        later($, async () => {
+          if (asked === toModelConversation) await $.prompt.submit({ text: submit! })
+        })
+      }
     }
   })
 
@@ -12465,7 +12952,10 @@ export function toModelRegister(on: On, context: FeatureContext) {
     const rows = view.rows.map(row => ({ row, verdict: judge(row, view.name) }))
     const open = rows.filter(one => one.verdict.kind !== 'exact')
     const needsOk = open.length > 0
-    const send = (text: string) => later($, async () => void (await $.prompt.submit({ text })))
+    const send = (text: string) => later($, async () => {
+      const promptSubmitResult5 = await $.prompt.submit({ text })
+      return void promptSubmitResult5
+    })
     const button = (key: string, label: string, onPress: () => void, primary = false) => (
       <Button key={key} label={label} {...(app ? { variant: primary ? 'primary' : 'secondary' } : {})} onPress={onPress} />
     )
@@ -12482,7 +12972,8 @@ export function toModelRegister(on: On, context: FeatureContext) {
     if (phase === 'done' && view.file) {
       const created = view.created
       const facts = ['compiles', created?.columns ? `${created.columns} column${created.columns === 1 ? '' : 's'}` : null].filter(Boolean)
-      const text = await $.fs.read(await fullPath($, view.file)).catch(() => '')
+      const fsReadPending44 = $.fs.read(await fullPath($, view.file))
+      const text = await fsReadPending44.catch(() => '')
       const names = columnNames(text, view.created?.brackets)
       const peek = text.split('\n').map(one => one.trimEnd()).filter(one => one.trim() && !one.trim().startsWith('--')).slice(0, 3)
       return (
@@ -12517,7 +13008,12 @@ export function toModelRegister(on: On, context: FeatureContext) {
 
     // Once the model file is written the decision is behind: the person may have answered in chat instead of here.
     const decide = needsOk && !view.decided && !view.file
-    const tableUi = needsOk && app ? $.ui.resolve(e) : null
+    let tableUi
+    if (needsOk && app) {
+      tableUi = $.ui.resolve(e)
+    } else {
+      tableUi = null
+    }
     const table = !needsOk
       ? null
       : app
@@ -12548,7 +13044,10 @@ export function toModelRegister(on: On, context: FeatureContext) {
         {decide
           ? buttons([
               button('to-model-use', 'Use these', () => (void update($, toModelStateAtom, prev => (prev ? { ...prev, decided: true } : prev)), send(decisionFor(view))), true),
-              button('to-model-tell', 'Tell Claude', () => later($, async () => void (await $.prompt.fill({ text: 'About the table mapping: ', mode: 'replace' })))),
+              button('to-model-tell', 'Tell Claude', () => later($, async () => {
+                const promptFillResult = await $.prompt.fill({ text: 'About the table mapping: ', mode: 'replace' })
+                return void promptFillResult
+              })),
             ])
           : view.file
             ? buttons([button('to-model-compile', 'Compile', () => send(`Run dbt compile --select ${view.name} and tell me the result.`), true), openFile(false)])
@@ -12560,7 +13059,8 @@ export function toModelRegister(on: On, context: FeatureContext) {
 
 async function fullPath($: EngineInterface, file: string): Promise<string> {
   if (isAbsolute(file)) return file
-  const root = await $.session.root().catch(() => null)
+  const sessionRootPending25 = $.session.root()
+  const root = await sessionRootPending25.catch(() => null)
   return root ? `${root.replace(/[\\/]$/, '')}/${file}` : file
 }
 
@@ -12606,7 +13106,8 @@ export async function toModelBashRewrite($: EngineInterface, e: BashCall): Promi
 export async function toModelBashGate($: EngineInterface, e: BashCall): Promise<{ deny: string } | null> {
   // Only a command of this conversion's project needs to know where it began.
   if (!(await read($, toModelStateAtom))) return null
-  const cwd = await $.session.cwd().catch(() => null)
+  const sessionCwdPending12 = $.session.cwd()
+  const cwd = await sessionCwdPending12.catch(() => null)
   while (shellStart.size > 50) shellStart.delete(shellStart.keys().next().value as string)
   shellStart.set(toModelStartKey(e), [...(shellStart.get(toModelStartKey(e)) ?? []), { cwd, epoch: toModelEpoch }])
   return null
@@ -12629,7 +13130,8 @@ async function toModelRunsHere($: EngineInterface, view: ToModelState, one: Retu
 
 /** Whether a path written for the model is the conversion's own: under the project's models folder of this session, not a same-named file of another project. */
 async function ownFile($: EngineInterface, view: ToModelState, path: string): Promise<boolean> {
-  const root = await $.session.root().catch(() => null)
+  const sessionRootPending26 = $.session.root()
+  const root = await sessionRootPending26.catch(() => null)
   if (!root) return true
   const models = (view.modelsDir ?? '').replace(/^\.\/?$/, '')
   const base = toModelCanonical(isAbsolute(models) ? models : `${root}/${models}`)
@@ -12658,13 +13160,24 @@ export async function toModelBashAfter($: EngineInterface, e: BashCall, result: 
   const raw = (result as { result?: { stdout?: unknown; stderr?: unknown } }).result
   const output = typeof raw?.stdout === 'string' ? `${raw.stdout}\n${typeof raw.stderr === 'string' ? raw.stderr : ''}` : String((result as { text?: unknown }).text ?? '')
   // A model written from the shell (a redirect, tee, cp, mv, sed -i) is a written model like a Write or an Edit.
-  const root = await $.session.root().catch(() => null)
+  const sessionRootPending27 = $.session.root()
+  const root = await sessionRootPending27.catch(() => null)
   // Relative paths of a shell that an earlier call moved are read from where it stood, kept relative to the session root when under it.
   const start = !began.cwd || began.cwd === root ? '' : root && began.cwd.startsWith(`${root.replace(/[\\/]$/, '')}/`) ? began.cwd.slice(root.replace(/[\\/]$/, '').length + 1) : began.cwd
   const written = shellWrite(e.command, view.name, view.modelsDir, start)
   // A command that failed wrote the model only when the output shows dbt ran (a failed compile after a good write) and the file is there; a failed cp wrote nothing.
   const dbtRan = /Running with dbt=/.test(output) || dbtVerdict(output, parseDbtCommand(withoutHeredocs(e.command)).map(one => one.subcommand ?? '')).failed
-  if (written && (await ownFile($, view, written)) && (!result.isError || (dbtRan && (await $.fs.exists(await fullPath($, written)).catch(() => false))))) {
+  let writtenHere = false
+  if (written && (await ownFile($, view, written))) {
+    if (!result.isError) {
+      writtenHere = true
+    } else if (dbtRan) {
+      const writtenPath = await fullPath($, written)
+      const existsPending = $.fs.exists(writtenPath)
+      writtenHere = await existsPending.catch(() => false)
+    }
+  }
+  if (written && writtenHere) {
     if (mine !== toModelEpoch) return
     const file = written
     view = { ...view, file, phase: 'mapping', created: undefined, error: undefined }
@@ -12693,7 +13206,16 @@ export async function toModelBashAfter($: EngineInterface, e: BashCall, result: 
   const membership = (word: string) => graphOperator(word) || /^(?:\d*\+|@)?(?:tag|config(?:\.[\w.]+)?|state|result|resource_type|access|group|version|test_type|test_name):/.test(word)
   const mayHold = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one) || words(one).every(membership))
   // A run in another project, or where the shell was not known, says nothing about this model.
-  const base = began.cwd ?? (await $.session.cwd().catch(() => null)) ?? (await $.session.root().catch(() => null)) ?? '.'
+  let known: string | null | undefined = began.cwd
+  if (known === null || known === undefined) {
+    const sessionCwdPending = $.session.cwd()
+    known = await sessionCwdPending.catch(() => null)
+  }
+  if (known === null || known === undefined) {
+    const sessionRootPending = $.session.root()
+    known = await sessionRootPending.catch(() => null)
+  }
+  const base = known ?? '.'
   if (!(await Promise.all(runs.map(one => toModelRunsHere($, view!, one, base, command)))).every(Boolean)) return
   const invocations = parseDbtCommand(command)
   const verdict = dbtVerdict(output, invocations.map(one => one.subcommand ?? ''))
@@ -12736,12 +13258,17 @@ export async function toModelBashAfter($: EngineInterface, e: BashCall, result: 
   if (!asks && !(mayHold && (compiled || ranOk))) return
   if (!/Running with dbt=/.test(clean) || !named(clean, view.name) || (raw as { interrupted?: unknown } | undefined)?.interrupted || !(settled || compiled || /\bDone\./.test(clean))) return
   const path = await fullPath($, view.file)
-  const text = await $.fs.read(path).catch(() => '')
+  const fsReadPending45 = $.fs.read(path)
+  const text = await fsReadPending45.catch(() => '')
   const reads = [...new Set(refsIn(text))]
   const sources = [...text.matchAll(/\bsource\(\s*(?:'([^']+)'|"([^"]+)")\s*,\s*(?:'([^']+)'|"([^"]+)")\s*\)/g)].map(m => `${m[1] ?? m[2]}.${m[3] ?? m[4]}`)
   const brackets = await fileBrackets($, path)
   const columns = outputColumnCount(text, brackets) ?? 0
-  const kept = view.sourceKept && view.source !== 'selection' ? await $.fs.exists(isAbsolute(view.source) || !root ? view.source : `${root.replace(/[\\/]$/, '')}/${view.source}`).catch(() => false) : false
+  let kept = false
+  if (view.sourceKept && view.source !== 'selection') {
+    const sourcePending = $.fs.exists(isAbsolute(view.source) || !root ? view.source : `${root.replace(/[\\/]$/, '')}/${view.source}`)
+    kept = await sourcePending.catch(() => false)
+  }
   await apply(prev => ({ ...prev, phase: 'done', error: undefined, created: { columns: columns || null, reads: [...reads, ...[...new Set(sources)]], ...(brackets && { brackets }) }, sourceKept: kept }))
 }
 
@@ -12750,11 +13277,13 @@ async function selectorTarget($: EngineInterface, view: ToModelState): Promise<S
   const owner = await bashEditsProjectRoot($, file, true)
   let yml = ''
   if (owner) {
-    const projectText = await $.fs.read(`${owner}/dbt_project.yml`).catch(() => '')
+    const fsReadPending46 = $.fs.read(`${owner}/dbt_project.yml`)
+    const projectText = await fsReadPending46.catch(() => '')
     yml = String(projectText ?? '')
   }
   const pkg = /^name:\s*['"]?([A-Za-z0-9_]+)['"]?\s*(?:#.*)?$/m.exec(yml)?.[1]
-  const root = await $.session.root().catch(() => null)
+  const sessionRootPending28 = $.session.root()
+  const root = await sessionRootPending28.catch(() => null)
   const models = (view.modelsDir ?? '').replace(/^\.\/?$/, '')
   const base = toModelCanonical(isAbsolute(models) || !root ? models : `${root.replace(/[\\/]$/, '')}/${models}`)
   const prefix = `${base === '/' ? '' : base}/`
@@ -12830,8 +13359,10 @@ export async function toModelReadOrEditAfter($: EngineInterface, e: FileCall, re
 // project, model or column names are collected.
 
 async function homesOf($: EngineInterface): Promise<string[]> {
-  const homeEnv = $.env.get('HOME').catch(() => undefined)
-  const userprofileEnv = $.env.get('USERPROFILE').catch(() => undefined)
+  const getPending5 = $.env.get('HOME')
+  const homeEnv = getPending5.catch(() => undefined)
+  const getPending6 = $.env.get('USERPROFILE')
+  const userprofileEnv = getPending6.catch(() => undefined)
   const [home, profile] = await Promise.all([homeEnv, userprofileEnv])
   return [home, profile].filter((one): one is string => typeof one === 'string' && one !== '')
 }
@@ -12854,12 +13385,12 @@ async function altimateFacts($: EngineInterface): Promise<Facts['altimate']> {
 export async function collectFacts($: EngineInterface, ask: Ask, extra: { doctor: DoctorFacts; settings: PluginOptions }): Promise<Facts> {
   const pluginRead = pluginVersion($).catch(() => 'unknown')
   const altimateRead = altimateFacts($).catch(() => null)
-  const claudeCodeRead = $.session
-    .version()
+  const sessionVersionPending = $.session.version()
+  const claudeCodeRead = sessionVersionPending
     .then(one => asVersion(one.version) ?? one.version.match(/^\d+(?:\.\d+){0,3}(?:-[\w.]+)?/)?.[0] ?? 'unknown')
     .catch(() => 'unknown')
-  const osRead = $.session
-    .info()
+  const sessionInfoPending2 = $.session.info()
+  const osRead = sessionInfoPending2
     .then(info => (FEEDBACK_OS.has(info.platform) ? info.platform : 'unknown'))
     .catch(() => 'unknown')
   const [plugin, altimate, claudeCode, os] = await Promise.all([pluginRead, altimateRead, claudeCodeRead, osRead])
@@ -12893,14 +13424,15 @@ export function buildDraft(facts: Facts, description: string): Draft {
 }
 
 async function openLink($: EngineInterface, url: string): Promise<boolean> {
-  const platform = await $.session
-    .info()
+  const sessionInfoPending3 = $.session.info()
+  const platform = await sessionInfoPending3
     .then(info => info.platform)
     .catch(() => 'unknown')
   const argv = platform === 'macos' ? ['open', url] : platform === 'linux' ? ['xdg-open', url] : null
   if (!argv) return false
   try {
-    return (await $.process.run(argv, { timeoutMs: 10_000 })).exitCode === 0
+    const processRunResult = await $.process.run(argv, { timeoutMs: 10_000 })
+    return processRunResult.exitCode === 0
   } catch {
     return false
   }
@@ -12926,7 +13458,8 @@ async function linkAnswer($: EngineInterface, draft: Draft, lead: string, dry: b
 
 /** Creates the issue with `gh` when it is installed and signed in, else gives the prefilled link. Called only after the person confirmed. */
 export async function feedbackSend($: EngineInterface, draft: Draft): Promise<string> {
-  const altimateFeedbackDryRunEnv = await $.env.get('ALTIMATE_FEEDBACK_DRY_RUN').catch(() => undefined)
+  const getPending7 = $.env.get('ALTIMATE_FEEDBACK_DRY_RUN')
+  const altimateFeedbackDryRunEnv = await getPending7.catch(() => undefined)
   const dry = ['1', 'true'].includes((altimateFeedbackDryRunEnv ?? '').toLowerCase())
   let signedIn = false
   let why = 'gh is not installed'
@@ -13511,10 +14044,16 @@ export function installToolChain(on: On) {
       bashDropped: e => featuresBashDropped($, e),
       editAfter: (e, result, file) => featuresEditAfter($, e, result, file),
       readOrEditAfter: (e, result, file) => featuresReadOrEditAfter($, e, result, file),
-      readBefore: path => $.fs.read(path),
+      readBefore: path => {
+        const fsReadCall = $.fs.read(path)
+        return fsReadCall
+      },
       readsBefore: EDIT_READS_BEFORE,
       limit: (work, ms) => within($, ms, work),
-      log: text => $.ui.log(text, { to: 'debug' }),
+      log: text => {
+        const uiLogCall8 = $.ui.log(text, { to: 'debug' })
+        return uiLogCall8
+      },
     }
     // The chain failing never stops the call: it then runs as it came, and its result goes back as is.
     const pre = await beforeCall(input, steps).catch(() => ({ e: input, deny: null, before: null }))
@@ -13713,11 +14252,17 @@ const errorDetails = atom({ plugin: 'altimate-code', key: 'errorDetails' } as co
 const offerKey = (one: Provider) => [one.state, (one.found?.source ?? one.source)?.label ?? '', (one.found?.account ?? one.account) ?? ''].join('|')
 
 async function loadDismissed($: EngineInterface) {
-  const saved = await Promise.resolve().then(() => $.store.get(DISMISSED_KEY)).catch(() => null)
+  const saved = await Promise.resolve().then(() => {
+    const storeGetCall = $.store.get(DISMISSED_KEY)
+    return storeGetCall
+  }).catch(() => null)
   const valid = saved && typeof saved === 'object' ? Object.entries(saved as Record<string, unknown>).filter(([, one]) => typeof one === 'string') : []
   lastDismissed = Object.fromEntries(valid) as Record<string, string>
   await update($, dismissed, () => lastDismissed)
-  const offer = await Promise.resolve().then(() => $.store.get(BAND_OFFER_KEY)).catch(() => null)
+  const offer = await Promise.resolve().then(() => {
+    const storeGetCall2 = $.store.get(BAND_OFFER_KEY)
+    return storeGetCall2
+  }).catch(() => null)
   lastOffer = typeof offer === 'boolean' ? offer : null
   await update($, bandOffer, () => lastOffer)
 }
@@ -13730,14 +14275,26 @@ async function saveBandOffer($: EngineInterface, isOn: boolean, setting: boolean
   const kept = isOn === setting ? null : isOn
   lastOffer = kept
   await update($, bandOffer, () => kept)
-  await Promise.resolve().then(() => $.store.set(BAND_OFFER_KEY, kept)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
+  await Promise.resolve().then(() => {
+    const storeSetCall = $.store.set(BAND_OFFER_KEY, kept)
+    return storeSetCall
+  }).catch(() => {
+    const uiToastCall = $.ui.toast('Could not save this choice: it holds for this session only.')
+    return uiToastCall
+  })
 }
 
 async function saveDismissed($: EngineInterface, next: Record<string, string>) {
   lastDismissed = next
   await update($, dismissed, () => next)
   // Kept for this session either way; say so when it cannot be kept for the next ones.
-  await Promise.resolve().then(() => $.store.set(DISMISSED_KEY, next)).catch(() => $.ui.toast('Could not save this choice: it holds for this session only.'))
+  await Promise.resolve().then(() => {
+    const storeSetCall2 = $.store.set(DISMISSED_KEY, next)
+    return storeSetCall2
+  }).catch(() => {
+    const uiToastCall2 = $.ui.toast('Could not save this choice: it holds for this session only.')
+    return uiToastCall2
+  })
 }
 
 /** The providers the band offers now: found on this machine, and not dismissed in the place and account they were found in. */
@@ -14328,7 +14885,8 @@ async function startScansOnAttach($: EngineInterface, surface: string | null | u
   if (!workspaceMods) return
   attachScanning = true
   void integrationsRefresh($, 'detect').finally(() => (attachScanning = false))
-  const sessionCwd = await $.session.cwd().catch(() => null)
+  const sessionCwdPending13 = $.session.cwd()
+  const sessionCwd = await sessionCwdPending13.catch(() => null)
   startReviewNotices($, sessionCwd ?? '.')
 }
 
@@ -14346,10 +14904,19 @@ export const register: Register = (on, options) => {
     // One anonymous usage event per session start, in the background.
     sessionStarted($)
     // The lineage half failing to start must not stop this pane's own setup below.
-    await startLineage($).catch(error => $.ui.log(`lineage-pane · could not start: ${String(error)}`))
-    await startTaskImpact($).catch(error => $.ui.log(`lineage-summary · could not start: ${String(error)}`))
+    await startLineage($).catch(error => {
+      const uiLogCall9 = $.ui.log(`lineage-pane · could not start: ${String(error)}`)
+      return uiLogCall9
+    })
+    await startTaskImpact($).catch(error => {
+      const uiLogCall10 = $.ui.log(`lineage-summary · could not start: ${String(error)}`)
+      return uiLogCall10
+    })
     // An earlier session's status parts are not this one's.
-    await clearStatusParts($).catch(error => $.ui.log(`status line · could not clear: ${String(error)}`))
+    await clearStatusParts($).catch(error => {
+      const uiLogCall11 = $.ui.log(`status line · could not clear: ${String(error)}`)
+      return uiLogCall11
+    })
     // Each feature's own start (its commands); one failing is logged and the rest go on.
     await featuresSessionStart($, e)
     // An app that attached before this start has claimed the scans already.
@@ -14879,7 +15446,8 @@ type DesktopState = {
 
 /** Asks first, then disconnects: Cancel leaves the connection as it is. */
 async function confirmDisconnect($: EngineInterface, one: Provider) {
-  const answer = await $.ui.ask(`Disconnect ${one.name}? Claude will no longer use it in this workspace.`, ['Disconnect', 'Cancel']).catch(() => 'Cancel')
+  const uiAskPending2 = $.ui.ask(`Disconnect ${one.name}? Claude will no longer use it in this workspace.`, ['Disconnect', 'Cancel'])
+  const answer = await uiAskPending2.catch(() => 'Cancel')
   if (answer === 'Disconnect') await act($, one.id, 'Disconnecting…', ['disconnect', one.id, '--json'])
 }
 
