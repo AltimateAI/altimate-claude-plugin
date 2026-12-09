@@ -1075,14 +1075,15 @@ test('a model with current compiled SQL in the project is not compiled', async (
   expect(compiles).toEqual([])
 })
 
-const selected = (compiles: string[][]) => compiles.map(argv => argv[argv.indexOf('--select') + 1])
+// The words after --select, up to the next option: one per selected node.
+const selected = (compiles: string[][]) => compiles.map(argv => argv.slice(argv.indexOf('--select') + 1, argv.findIndex((word, at) => at > argv.indexOf('--select') && word.startsWith('--'))))
 const orders = (extra: Record<string, unknown>) => ({ 'model.shop.orders': { unique_id: 'model.shop.orders', name: 'orders', resource_type: 'model', package_name: 'shop', original_file_path: 'models/orders.sql', ...extra } })
 
 test('the compile selects the manifest\'s name for the model, whatever case was typed', async ($, on) => {
   const { clock, compiles } = await start($, on, { uncompiled: true })
   await $.command.run({ command: 'sql-graph', args: 'Orders', ...composer } as any)
   await clock.settle()
-  expect(selected(compiles)).toEqual(['+orders'])
+  expect(selected(compiles)).toEqual([['+path:models/orders.sql,package:shop']])
 })
 
 test('a model only the plugin\'s own compile knows is compiled by the name that compile resolved, not the typed one', async ($, on) => {
@@ -1092,7 +1093,7 @@ test('a model only the plugin\'s own compile knows is compiled by the name that 
   await clock.settle()
   await $.command.run({ command: 'sql-graph', args: 'Ledger', ...composer } as any)
   await clock.settle()
-  expect(selected(compiles)).toEqual(['+fct_orders', '+ledger.v2'])
+  expect(selected(compiles)).toEqual([['+path:models/fct_orders.sql,package:shop'], ['+path:models/ledger.sql,package:shop']])
 })
 
 test('a compile is read back only from the folder of the session target it ran for', async ($, on) => {
@@ -1120,14 +1121,14 @@ test('the compile selects a versioned model with its version', async ($, on) => 
   const { clock, compiles } = await start($, on, { uncompiled: true, nodes: orders({ version: 2, latest_version: 2 }) })
   await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
   await clock.settle()
-  expect(selected(compiles)).toEqual(['+orders.v2'])
+  expect(selected(compiles)).toEqual([['+path:models/orders.sql,package:shop']])
 })
 
 test('the compile qualifies a model of another package with its package', async ($, on) => {
   const { clock, compiles } = await start($, on, { uncompiled: true, nodes: orders({ package_name: 'pkg' }) })
   await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
   await clock.settle()
-  expect(selected(compiles)).toEqual(['+pkg.orders'])
+  expect(selected(compiles)).toEqual([['+pkg.orders']])
 })
 
 test('a second edit with a bracket in a project whose manifest is over 4 MiB asks for the adapter once', async ($, on) => {

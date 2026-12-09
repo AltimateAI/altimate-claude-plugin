@@ -187,6 +187,25 @@ export function listedColumns(yaml: string): { model: string; column: string }[]
 type ColumnScan = {
   out: { model: string; column: string; description: string; v: string | null }[]
   models: { model: string; latest: string | null; versions: Set<string>; rules: { v: string | null; include: 'all' | string[] | null; exclude: string[] }[] }[]
+  /** Built once with the reading, whatever versions are picked from it: the versions each model's own columns carry, and each model's first record. */
+  index: { versionsOf: Map<string, Set<string>>; recOf: Map<string, ColumnScan['models'][number]> }
+}
+
+/** How much reading and indexing of schema files has been done, so a test can show a file is not read again for each column asked of it. */
+export const scanWork = { parses: 0, indexes: 0 }
+
+function indexScan(out: ColumnScan['out'], models: ColumnScan['models']): ColumnScan['index'] {
+  scanWork.indexes++
+  const versionsOf = new Map<string, Set<string>>()
+  for (const one of out) {
+    if (one.v === null) continue
+    const versions = versionsOf.get(one.model)
+    if (versions) versions.add(one.v)
+    else versionsOf.set(one.model, new Set([one.v]))
+  }
+  const recOf = new Map<string, ColumnScan['models'][number]>()
+  for (const rec of models) if (!recOf.has(rec.model)) recOf.set(rec.model, rec)
+  return { versionsOf, recOf }
 }
 
 /** The parse of schema file texts kept for one operation, so a file read for many columns is parsed once. */
@@ -195,6 +214,7 @@ export type ParseCache = Map<string, ColumnScan>
 export function scanColumns(yaml: string, pick?: VersionPick, cache?: ParseCache): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[]; chosen: Map<string, string | null> } {
   let read = cache?.get(yaml)
   if (!read) {
+    scanWork.parses++
     read = readColumns(yaml)
     cache?.set(yaml, read)
   }
@@ -361,18 +381,14 @@ function readColumns(yaml: string): ColumnScan {
       }
     }
   }
-  return { out, models }
+  return { out, models, index: indexScan(out, models) }
 }
 
-function pickColumns({ out, models }: ColumnScan, pick?: VersionPick): ReturnType<typeof scanColumns> {
+function pickColumns({ out, models, index }: ColumnScan, pick?: VersionPick): ReturnType<typeof scanColumns> {
   // A versioned model is described by one version: the one the caller resolved, else the model's declared latest, else its highest.
   // That version's own list of a column replaces the model's (its description may be none); a column it does not list keeps the model's.
   const chosen = new Map<string, string | null>()
-  // Versions and records by model, indexed once so a pick does not scan every model for every column.
-  const versionsOf = new Map<string, string[]>()
-  for (const one of out) if (one.v !== null) versionsOf.set(one.model, [...(versionsOf.get(one.model) ?? []), one.v])
-  const recOf = new Map<string, (typeof models)[number]>()
-  for (const rec of models) if (!recOf.has(rec.model)) recOf.set(rec.model, rec)
+  const { versionsOf, recOf } = index
   for (const rec of models) {
     const seen = new Set([...rec.versions, ...(versionsOf.get(rec.model) ?? [])])
     const wanted = pick && sameName(pick.model, rec.model) && pick.version != null ? String(pick.version) : null

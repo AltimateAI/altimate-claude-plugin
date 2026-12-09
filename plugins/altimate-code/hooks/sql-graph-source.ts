@@ -15,7 +15,7 @@ import { walkFiles } from './walk-files'
 // $.fs.read refuses files over 4 MiB: a larger manifest cannot be read here, and /sql-graph asks altimate-code for that graph instead.
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
-type RawNode = ManifestNode & { version?: string | number | null; latest_version?: string | number | null; alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
+type RawNode = ManifestNode & { fqn?: string[]; version?: string | number | null; latest_version?: string | number | null; alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
 type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byId: Map<string | undefined, RawNode>; byRelation: Map<string, RawNode[]>; brackets: boolean; fold: Fold }
 /**
  * How a warehouse reads a name. Snowflake and Oracle raise an unquoted name to upper case and keep a quoted one exactly as written;
@@ -207,11 +207,59 @@ export type LocalGraph =
   /** The manifest is over 4 MiB: the graph is not built here, and the caller may ask altimate-code. */
   | { tooLarge: true; message: string }
 
-/** What dbt selects the model by: its name, `.v<version>` when versioned and `<package>.` when it is not the project's own; the text as typed when the manifest does not know it. */
+/**
+ * What dbt selects a node by. A node of the project's own is selected by its file inside its package (`path:models/sub/orders.sql,package:shop`),
+ * which names exactly one node: a bare name, `package.name` and the file path alone each also match a same-named model or a same-placed file of
+ * another package. dbt looks a `path:` up in the project's own folder, so a node of an installed package cannot be named that way: it is selected
+ * by its package and its fully qualified name (`package:dep,fqn:dep.staging.orders`). Otherwise the name, `.v<version>` when versioned and
+ * `<package>.` when it is not the project's own; the text as typed when the manifest does not know it.
+ */
 function selectorOf(node: RawNode | null, pkg: string | null, typed: string): string {
   if (!node?.name) return typed
+  const file = node.original_file_path?.replace(/\\/g, '/')
+  const owner = node.package_name || pkg
+  const installed = !!pkg && !!node.package_name && node.package_name !== pkg
+  const fqn = node.fqn?.length && node.fqn[0] === owner ? node.fqn.join('.') : null
+  // Spaces, commas and brackets are selector syntax, and a dot inside a name is a separator: such a node is selected by name.
+  if (installed && owner && fqn && node.fqn!.every(part => !/[\s,()]/.test(part) && !part.includes('.')) && !/[\s,()]/.test(owner)) return `package:${owner},fqn:${fqn}`
+  if (!installed && file && owner && !/[\s,()]/.test(file + owner)) return `path:${file},package:${owner}`
   const versioned = node.version != null && node.version !== '' ? `${node.name}.v${node.version}` : String(node.name)
   return node.package_name && node.package_name !== pkg ? `${node.package_name}.${versioned}` : versioned
+}
+
+/** Past this many nodes the compile keeps the one `+` selector: a list this long makes a command line nobody wants to run or read. */
+const MAX_SELECTED = 200
+
+/**
+ * What the compile selects: the model and every ancestor of it, in any package, each by its own exact selector and as its own `--select` word.
+ * A `+` in front of `path:X,package:P` would give (+path:X) intersected with package:P, which drops the ancestors of other packages; the
+ * manifest says which they are, so each is named. A model the manifest does not know, or a graph past MAX_SELECTED nodes, keeps the one `+` selector.
+ */
+function selectionOf(loaded: Loaded | null, node: RawNode | null, pkg: string | null, typed: string): string[] {
+  const single = [`+${selectorOf(node, pkg, typed)}`]
+  if (!loaded || !node?.name) return single
+  const found = new Map<string, RawNode>()
+  const queue: RawNode[] = [node]
+  for (const one of queue) {
+    for (const id of one.depends_on?.nodes ?? []) {
+      // Sources and anything else the manifest does not list as a model, snapshot or seed (tests, macros) are not compiled.
+      const parent = loaded.byId.get(id)
+      // A model, snapshot or seed this manifest does not hold is an ancestor that cannot be named: the `+` finds it.
+      if (!parent) {
+        if (/^(?:model|snapshot|seed)\./.test(id)) return single
+        continue
+      }
+      if (parent.resource_type === 'source' || found.has(id)) continue
+      if (!parent.name) return single
+      found.set(id, parent)
+      queue.push(parent)
+    }
+  }
+  if (found.size + 1 > MAX_SELECTED) return single
+  // The model itself goes by its `+` form, in its own package: dbt resolves its own-package ancestors from the files as they
+  // are now, so a ref an edit just added is found though the manifest on disk predates it. Every ancestor the manifest
+  // names, in any package, is added exactly.
+  return [...new Set([...single, ...[...found.values()].map(one => selectorOf(one, pkg, typed))])]
 }
 
 /** The model's SQL graph from its compiled SQL; a message that says what is missing otherwise. */
@@ -267,6 +315,7 @@ export async function localGraph($: EngineInterface, model: string, file: string
     let scratch = await compiledScratch($, root).catch(() => null)
     // The model as the scratch manifest resolved it: it names the model when the project's own manifest has no node for it.
     let resolved = own.node
+    let resolvedIn = own.loaded
     if (scratch) {
       const there = await look(`${scratch}/manifest.json`)
       if (there === 'large') {
@@ -275,11 +324,14 @@ export async function localGraph($: EngineInterface, model: string, file: string
       }
       if (there.sql) return build(there)
       if (there.node) sawModel = true
-      resolved = resolved ?? there.node
+      if (!resolved) {
+        resolved = there.node
+        resolvedIn = there.loaded
+      }
     }
     // Nothing to read, or it is older than the model's file: one compile of the model and its ancestors, then look again.
     if (options.compile === false) continue
-    if (!(await runDbtSubcommand($, root, 'compile', selectorOf(resolved, pkg, model)).catch(() => false))) {
+    if (!(await runDbtSubcommand($, root, 'compile', model, selectionOf(resolvedIn, resolved, pkg, model)).catch(() => false))) {
       refused = true
       continue
     }

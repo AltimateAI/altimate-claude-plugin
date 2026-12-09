@@ -121,6 +121,24 @@ test('a narrow pane cuts a long downstream name as it cuts an upstream one, and 
   expect(narrow[0]!.length).toBeLessThanOrEqual(24)
 })
 
+test('every downstream row fits a narrow pane, grandchildren, several dashboards and the folded row included', () => {
+  const nodes: Record<string, unknown> = { 'model.shop.base': model('base', []) }
+  const exposures: Record<string, unknown> = {}
+  for (const kid of ['child_number_one', 'child_number_two', 'child_three', 'child_four', 'child_five']) nodes[`model.shop.${kid}`] = model(kid, ['base'])
+  for (const grand of ['grandchild_alpha', 'grandchild_beta']) nodes[`model.shop.${grand}`] = model(grand, ['child_number_one'])
+  nodes['model.shop.only_grand'] = model('only_grand_child_model_name', ['child_number_two'])
+  for (const one of ['alpha', 'beta', 'gamma'])
+    exposures[`exposure.shop.${one}`] = { resource_type: 'exposure', name: one, label: `Dashboard ${one} with a long label`, depends_on: { nodes: ['model.shop.child_number_one', 'model.shop.child_three'] } }
+  const graph = buildGraph({ nodes, sources: {}, exposures })
+  for (const expanded of [false, true]) {
+    for (const width of [24, 30, 36, 44, 60, 80]) {
+      for (const row of text(downstreamArt(graph, 'model.shop.base', expanded, width))) expect(row.length).toBeLessThanOrEqual(width)
+    }
+  }
+  // Roomy enough, nothing is cut.
+  expect(text(downstreamArt(graph, 'model.shop.base', false, 200))[0]).toContain('◆ Dashboard alpha with a long label')
+})
+
 test('a cut name never splits an emoji, whichever side it is on', () => {
   const name = 'orders_😀😀😀😀😀😀😀😀😀😀😀😀'
   const nodes = { 'model.shop.base': model('base', []), [`model.shop.${name}`]: model(name, ['base']), 'model.shop.top': model('top', [`model.shop.${name}`]) }

@@ -106,15 +106,25 @@ function orderLayers(layers: LayoutBox[][], edges: [string, string][], focusInde
     ...Array.from({ length: focusIndex }, (_, i) => focusIndex - 1 - i),
     ...Array.from({ length: layers.length - focusIndex - 1 }, (_, i) => focusIndex + 1 + i),
   ]
+  // Each box's neighbours on the side facing the focus, read once from the edges: a scan of every edge per box is quadratic in a layer's width.
+  const toward = new Map<string, string[]>()
+  const away = new Map<string, string[]>()
+  const add = (map: Map<string, string[]>, key: string, other: string) => {
+    const list = map.get(key)
+    if (list) list.push(other)
+    else map.set(key, [other])
+  }
+  for (const [from, to] of edges) {
+    add(toward, from, to)
+    add(away, to, from)
+  }
   for (let sweep = 0; sweep < 2; sweep++) {
     for (const index of order) {
       const near = layers[index < focusIndex ? index + 1 : index - 1]!
       const position = new Map(near.map((box, at) => [box.key, at]))
       const bary = new Map<string, number>()
       layers[index]!.forEach((box, at) => {
-        const linked = edges
-          .map(([from, to]) => (index < focusIndex ? (from === box.key ? to : null) : to === box.key ? from : null))
-          .filter((key): key is string => key !== null && position.has(key))
+        const linked = ((index < focusIndex ? toward : away).get(box.key) ?? []).filter(key => position.has(key))
         bary.set(box.key, linked.length > 0 ? linked.reduce((sum, key) => sum + position.get(key)!, 0) / linked.length : at)
       })
       const at = new Map(layers[index]!.map((box, i) => [box.key, i]))

@@ -302,20 +302,33 @@ export const withoutJinja = (sql: string): string => replaceJinja(sql, () => ' '
 /**
  * The Jinja blocks of SQL as [start, end) ranges, found with SQL read alongside: a comment or a quoted name hides
  * what it holds, and a string hides an opener that never closes (`'{{'`), but a block that closes inside a string is Jinja.
- * An opener that the string's own closing quote follows at once (`'{{'`, `'{%'`, `'{#'`) is a literal, so a later
- * literal (`'}}'`) is never taken as its closer.
+ * An opener in a string whose block would only close past the string's own end is a literal when nothing but padding or
+ * plain words sits between it and that quote (`'{{ '`, `'{% start'`), so a later literal (`' }}'`, `'end %}'`) is never taken
+ * as its closer; an expression that uses the quote inside it (`'{{ var('x') }}'`) is still one block.
  */
 export function jinjaSpans(sql: string): [number, number][] {
   const spans: [number, number][] = []
+  // Where the string opened by `quote` ends: the quote that closes it, or the end of the source.
+  const stringEnd = (from: number, quote: string): number => {
+    let j = from
+    while (j < sql.length) {
+      if (sql[j] === quote) {
+        if (sql[j + 1] !== quote) return j
+        j += 2
+      } else j += quote === "'" && sql[j] === '\\' ? 2 : 1
+    }
+    return sql.length
+  }
   const block = (at: number, quote: string | null): number => {
     const two = sql.slice(at, at + 2)
     if (two !== '{#' && two !== '{{' && two !== '{%') return at + 1
-    if (quote !== null && sql[at + 2] === quote) return at + 1
-    if (two === '{#') {
-      const close = sql.indexOf('#}', at + 2)
-      return close < 0 ? at + 2 : close + 2
+    const comment = two === '{#' ? sql.indexOf('#}', at + 2) : -1
+    const end = two === '{#' ? (comment < 0 ? at + 2 : comment + 2) : jinjaEnd(sql, at)
+    if (quote !== null && end > at + 2) {
+      const close = stringEnd(at + 2, quote)
+      if (end > close && /^[\s\w-]*$/.test(sql.slice(at + 2, close))) return at + 1
     }
-    return jinjaEnd(sql, at)
+    return end
   }
   for (let i = 0; i < sql.length; ) {
     const ch = sql[i]!

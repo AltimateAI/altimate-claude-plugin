@@ -144,6 +144,8 @@ let reloadSession: number | null = null
 let ownerKey = ''
 // Each column-reach request takes a number; only the newest one's answer is shown.
 let reachSeq = 0
+// The latest detail load: only it may turn the loading flag on or off, so a slower earlier one cannot undo a later one.
+let loadSeq = 0
 const contextGiven = new Set<string>()
 // Main-conversation turns: the current one's number, the last one in which something Claude did (a
 // read, an edit, a dbt_lineage call) moved the pane, and Claude-driven follows still resolving.
@@ -825,8 +827,9 @@ async function loadDetails($: EngineInterface, preloaded: ColumnLineage | null, 
   const node = focus && graph ? graph.nodes[focus.model] : null
   // Scheduled for a focus that has since moved on: its preloaded columns belong to that one.
   if (!focus || !node || (expected && !sameFocus(focus, expected))) return
+  const load = ++loadSeq
   let running = true
-  $.clock.after(LOADING_SHOWN_AFTER_MS, () => later($, async () => void (running && (await update($, loadingAtom, () => true)))))
+  $.clock.after(LOADING_SHOWN_AFTER_MS, () => later($, async () => void (running && load === loadSeq && (await update($, loadingAtom, () => true)))))
   try {
     if (preloaded) {
       rememberColumns(columnsKey(focus.manifest, focus.mtimeMs, focus.model), namesOf(preloaded))
@@ -853,7 +856,7 @@ async function loadDetails($: EngineInterface, preloaded: ColumnLineage | null, 
     if (isNew || !(await read($, warehouseAtom))) await loadWarehouse($)
   } finally {
     running = false
-    await update($, loadingAtom, () => false)
+    if (load === loadSeq) await update($, loadingAtom, () => false)
   }
 }
 

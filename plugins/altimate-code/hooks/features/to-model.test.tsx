@@ -1049,6 +1049,39 @@ test('a wildcard selects by name, fqn part or package, and is never the model al
   expect(selectsModel('order_totals', 'order_totals', at, true)).toBe(true)
 })
 
+test('dbt wildcard classes (`[st]`, `[a-z]`, `[!x]`) select by name, fqn part, package, file and path, and are never the model alone', () => {
+  const at = { file: '/repo/models/staging/order_totals.sql', fqn: ['shop', 'staging', 'order_totals'], owner: '/repo' }
+  const yes = ['order_t[o]tals', 'order_[a-z]otals', 'order_total[!x]*', 'o[a-z]der_totals', 'shop.stag[a-z]ng.order_totals', 'fqn:shop.s[th]aging.*', 'package:sh[o]p', 'package:[a-z]hop', 'file:order_t[o]tals.sql', 'file:order*.sql', 'file:order_totals.sq?', 'order_t[o]tals.sql', 'path:models/staging/*', 'path:models/staging/order*.sql', 'path:models/stag[i]ng', 'path:models/stag*', 'path:models/*/order_totals.sql', 'path:mod[e]ls/staging/order_totals.sql']
+  for (const word of yes) expect(selectsModel(word, 'order_totals', at), word).toBe(true)
+  const no = ['order_t[a]tals', 'order_[!t]otals', 'shop.stag[x]ng.order_totals', 'package:[!s]hop', 'package:shop[x]', 'file:other*.sql', 'file:order_t[a]tals.sql', 'path:models/marts/*', 'path:models/staging/other*.sql', 'path:models/mart[s]']
+  for (const word of no) expect(selectsModel(word, 'order_totals', at), word).toBe(false)
+  for (const word of ['order_t[o]tals*', 'file:order*.sql', 'path:models/staging/*', 'path:models/staging/order_t[o]tals.sql', 'package:sh[o]p', 'o[a-z]der_totals']) expect(selectsModel(word, 'order_totals', at, true), `${word} alone`).toBe(false)
+  // A bracket with no closing `]` is a literal character; a plain file and an unclassed name are unchanged.
+  expect(selectsModel('order_totals[', 'order_totals', at)).toBe(false)
+  expect(selectsModel('file:order_totals.sql', 'order_totals', at, true)).toBe(true)
+  expect(selectsModel('path:models/staging/order_totals.sql', 'order_totals', at, true)).toBe(true)
+})
+
+for (const select of ['package:external+', '+package:external', '2+package:external', 'package:ext*+', '@package:external']) {
+  test(`a build selecting another package with a graph operator (${select}) does not credit the same-named local model`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s '${select}'` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
+
+for (const select of ['package:shop+', '+package:sh[o]p', 'path:models/mart[s]/*', 'file:order_t[o]tals.sql', 'order_t[o]tals']) {
+  test(`a bracket-class or own-package selector (${select}) selects the model and completes it`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s '${select}'` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(true)
+  })
+}
+
 test('a selector that is a Windows path is a path, not a method:value selector', () => {
   const at = { file: '/C:/proj/models/marts/order_totals.sql', fqn: ['shop', 'marts', 'order_totals'], owner: '/C:/proj' }
   expect(selectsModel('C:\\proj\\models\\marts\\order_totals.sql', 'order_totals', at)).toBe(true)

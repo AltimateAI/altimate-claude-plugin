@@ -1968,18 +1968,65 @@ test('after /target prod the automatic validation show runs without the injected
   expect(asked[0]!.slice(asked[0]!.indexOf('--target'), asked[0]!.indexOf('--target') + 2)).toEqual(['--target', 'prod'])
 })
 
+// The words after --select, up to the next option.
+const selectedWords = (argv: string[]) => argv.slice(argv.indexOf('--select') + 1, argv.findIndex((word, at) => at > argv.indexOf('--select') && word.startsWith('--')))
+
 test('the /sql-graph compile selects the model and its ancestors, at the session target', async ($, on) => {
-  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  const identified = { ...MANIFEST, nodes: Object.fromEntries(Object.entries(MANIFEST.nodes).map(([id, node]) => [id, { ...node, unique_id: id, package_name: 'shop' }])) }
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] }, files: { 'target/manifest.json': JSON.stringify(identified) } })
   await $.command.run({ command: 'sql-graph', args: 'orders' })
   await clock.settle()
   await $.command.run({ command: 'target', args: 'prod' })
   await $.command.run({ command: 'sql-graph', args: 'orders' })
   await clock.settle()
   const compiles = runs.filter(argv => argv[1] === 'compile')
+  // The model comes first in its + form; each ancestor is its own exact word: the model it reads and the seed that one reads. The tests of the model and its dependents are not selected.
+  const nodes = ['+path:models/orders.sql,package:shop', 'path:models/staging/stg_orders.sql,package:shop', 'path:seeds/raw_orders.csv,package:shop']
   expect(compiles).toEqual([
-    [DBT, 'compile', '--select', '+orders', '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/default`, '--log-format', 'text'],
-    [DBT, 'compile', '--select', '+orders', '--target', 'prod', '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/t-${sha256Hex('prod')}`, '--log-format', 'text'],
+    [DBT, 'compile', '--select', ...nodes, '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/default`, '--log-format', 'text'],
+    [DBT, 'compile', '--select', ...nodes, '--target', 'prod', '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/t-${sha256Hex('prod')}`, '--log-format', 'text'],
   ])
+})
+
+test('the /sql-graph compile names the model by its + form in its own package, each ancestor exactly, so a same-named model of another package and a model in a subfolder are each selected exactly', async ($, on) => {
+  const own = Object.fromEntries(Object.entries(MANIFEST.nodes).map(([id, node]) => [id, { ...node, unique_id: id, package_name: 'shop' }]))
+  const shared = { ...MANIFEST, nodes: { ...own, 'model.dep.orders': { unique_id: 'model.dep.orders', name: 'orders', resource_type: 'model', package_name: 'dep', original_file_path: 'models/orders.sql', config: {}, columns: {}, depends_on: { nodes: [] } } } }
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev'] }, files: { 'target/manifest.json': JSON.stringify(shared) } })
+  await $.command.run({ command: 'sql-graph', args: 'orders' })
+  await clock.settle()
+  await $.command.run({ command: 'sql-graph', args: 'stg_orders' })
+  await clock.settle()
+  const selected = runs.filter(argv => argv[1] === 'compile').map(selectedWords)
+  expect(selected).toEqual([
+    ['+path:models/orders.sql,package:shop', 'path:models/staging/stg_orders.sql,package:shop', 'path:seeds/raw_orders.csv,package:shop'],
+    ['+path:models/staging/stg_orders.sql,package:shop', 'path:seeds/raw_orders.csv,package:shop'],
+  ])
+})
+
+test('the /sql-graph compile selects the ancestors that are in other packages by package and name, never the file: dbt looks a path up in the project, not in the package', async ($, on) => {
+  const own = Object.fromEntries(Object.entries(MANIFEST.nodes).map(([id, node]) => [id, { ...node, unique_id: id, package_name: 'shop', fqn: ['shop', ...String((node as { original_file_path: string }).original_file_path).replace(/^\w+\//, '').replace(/\.\w+$/, '').split('/')] }]))
+  const dep = (name: string, nodes: string[], extra = {}) => ({ name, unique_id: `model.dep.${name}`, resource_type: 'model', package_name: 'dep', original_file_path: `models/${name}.sql`, fqn: ['dep', name], config: {}, columns: {}, depends_on: { nodes }, ...extra })
+  const stg = { ...own['model.shop.stg_orders']!, depends_on: { nodes: ['seed.shop.raw_orders', 'model.dep.orders', 'source.dep.raw.events', 'macro.dep.helper'] } }
+  const shared = {
+    ...MANIFEST,
+    sources: { 'source.dep.raw.events': { unique_id: 'source.dep.raw.events', name: 'events', resource_type: 'source', package_name: 'dep', original_file_path: 'models/sources.yml' } },
+    nodes: { ...own, 'model.shop.stg_orders': stg, 'model.dep.orders': dep('orders', ['model.dep.base']), 'model.dep.base': dep('base', []) },
+  }
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev'] }, files: { 'target/manifest.json': JSON.stringify(shared) } })
+  await $.command.run({ command: 'sql-graph', args: 'orders' })
+  await clock.settle()
+  expect(runs.filter(argv => argv[1] === 'compile').map(selectedWords)).toEqual([
+    ['+path:models/orders.sql,package:shop', 'path:models/staging/stg_orders.sql,package:shop', 'path:seeds/raw_orders.csv,package:shop', 'package:dep,fqn:dep.orders', 'package:dep,fqn:dep.base'],
+  ])
+})
+
+test('the /sql-graph compile of a model with more than 200 ancestors keeps the one + selector', async ($, on) => {
+  const count = 250
+  const chain = Object.fromEntries(Array.from({ length: count }, (_, at) => [`model.shop.m${at}`, { unique_id: `model.shop.m${at}`, name: `m${at}`, resource_type: 'model', package_name: 'shop', original_file_path: `models/m${at}.sql`, config: {}, columns: {}, depends_on: { nodes: at + 1 < count ? [`model.shop.m${at + 1}`] : [] } }]))
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev'] }, files: { 'target/manifest.json': JSON.stringify({ ...MANIFEST, nodes: chain }) } })
+  await $.command.run({ command: 'sql-graph', args: 'm0' })
+  await clock.settle()
+  expect(runs.filter(argv => argv[1] === 'compile').map(selectedWords)).toEqual([['+path:models/m0.sql,package:shop']])
 })
 
 test('the /sql-graph compile of each target runs in its own folder, whatever the target\'s name', async ($, on) => {
@@ -2121,6 +2168,25 @@ test('Re-run of Claude\'s dbt show with a target named show puts the added flags
   const replayed = runs.slice(before).find(argv => argv[1] === '--target' && argv[2] === 'show')
   expect(replayed?.slice(1, 9)).toEqual(['--target', 'show', 'show', '--defer', '--state', '/work/prod-state', '--select', 'orders'])
   await second.unmount()
+})
+
+test('Re-run of Claude\'s dbt show puts the target after the subcommand when a profile or profiles folder is named show', async ($, on) => {
+  const { runs, clock, setBash } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  for (const option of ['--profile', '--profiles-dir']) {
+    // Run before a target was chosen, so the stored command holds none of the flags the re-run adds.
+    await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} ${option} show show --select orders` })
+    await clock.settle()
+    await $.command.run({ command: 'target', args: 'prod' })
+    const before = runs.length
+    const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+    await ui.press({ key: 'results-rerun' })
+    await clock.settle()
+    const replayed = runs.slice(before).find(argv => argv[1] === option)
+    expect(replayed?.slice(1, 5)).toEqual([option, 'show', 'show', '--target'])
+    await ui.unmount()
+  }
 })
 
 test('Re-run of Claude\'s dbt show with its own --defer-state does not turn defer on', async ($, on) => {

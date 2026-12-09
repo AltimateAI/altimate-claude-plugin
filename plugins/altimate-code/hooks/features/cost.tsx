@@ -109,6 +109,13 @@ const ANSWER_KEEP_MS = 60_000
 /** The folder the session is in is asked for this long: a lookup that stalls must not use up the budget of the gates after this one (health's wait is 4 s of the 5 s a phase has). */
 const CWD_WAIT_MS = 80
 
+let budgetClock: () => number = Date.now
+
+/** Sets the clock the folder budget is spent on, the process clock when none is given: a test that is not about the budget holds it still, so a loaded machine cannot spend it. */
+export function setBudgetClock(now: () => number = Date.now) {
+  budgetClock = now
+}
+
 /** One pass's reading of the session folder: every lookup of the pass spends one budget, and the first that goes unanswered ends the pass's knowledge of it. */
 export type Look = { spent: number; lost: boolean }
 export const newLook = (): Look => ({ spent: 0, lost: false })
@@ -117,7 +124,7 @@ export const newLook = (): Look => ({ spent: 0, lost: false })
  * The session's folder. A folder that times out is no project and no change of project: it answers `fallback`, the folder
  * last known, so nothing the gate holds for that project is touched, and the pass is marked lost: its caller refuses what needs the folder.
  */
-export async function sessionDir($: EngineInterface, look: Look, fallback: string | null, now: () => number = Date.now): Promise<string | null> {
+export async function sessionDir($: EngineInterface, look: Look, fallback: string | null, now: () => number = budgetClock): Promise<string | null> {
   if (look.lost) return fallback
   const left = CWD_WAIT_MS - look.spent
   // Read from the process clock, not the engine's: no await is added between the gate's steps that must stay one.
@@ -196,10 +203,17 @@ export function register(on: On, context: FeatureContext) {
       }
       if (answer.kind === 'unsupported') {
         // Kept as the gate keeps it, so the next /scan-cost on this warehouse is answered without starting the adapter.
+        // The answer is of the directory the estimate started in. If the session moved on meanwhile, it is told to the user
+        // as it was asked, and nothing of it is kept for the project the session is in now.
         const name = warehouseName(answer.adapter)
         const here = newLook()
         const dir = await sessionDir($, here, seenDir)
-        if (!here.lost && (seenDir === null || dir === seenDir) && (await rememberUnsupported($, name, startedAt))) seenDir = dir
+        if (!here.lost) {
+          if (dir !== started.dir) {
+            await leaveProject($)
+            seenDir = dir
+          } else if ((seenDir === null || dir === seenDir) && (await rememberUnsupported($, name, startedAt))) seenDir = dir
+        }
         return { text: onlyBigQuery(name) }
       }
       return { text: `No estimate: ${answer.reason}` }

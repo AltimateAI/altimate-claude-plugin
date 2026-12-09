@@ -11,7 +11,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 import { later, runTool } from '../altimate-cli'
 import { appOnly, projectDirOf } from '../dbt-mods-core'
 import { isApp } from '../desktop-kit'
-import { parseDbtCommand } from '../dbt-command'
+import { isDbtSubcommand, parseDbtCommand } from '../dbt-command'
 import { setStatusPart } from '../status-line'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { DeferState } from '../../types'
@@ -418,14 +418,29 @@ async function announceOn($: EngineInterface, state: DeferState) {
 }
 
 /**
+ * The index of the `show` subcommand in a dbt argv without its executable, or -1 when the subcommand is another. The argv is read as
+ * a dbt command line so every dbt option that takes a value (`--profile show`, `--profiles-dir show`, `--target show`) keeps its value
+ * from being taken for the subcommand.
+ */
+function showAt(args: string[]): number {
+  let line = 'dbt'
+  const ends: number[] = []
+  for (const word of args) {
+    line += ` ${quote(word)}`
+    ends.push(line.length)
+  }
+  const one = parseDbtCommand(line)[0]
+  return one && one.subcommand === 'show' && isDbtSubcommand(one.subcommand) ? ends.indexOf(one.subcommandEnd) : -1
+}
+
+/**
  * The argv of the plugin's own `dbt show` with the flags Claude's dbt commands get from /defer and /target, and
  * what was added as a line ("defer to prod · target dev") and as the flags themselves. The argv as given when the project is not the one
  * the settings were read for, the state could not be read, or defer and target are off (covered by fallback:
  * without a state folder it runs without defer).
  */
 export async function deferShowArgs($: EngineInterface, root: string, args: string[]): Promise<{ args: string[]; note: string | null; added: string[] }> {
-  // The subcommand is the first `show` that is not the value of an option before it (`--target show show`).
-  const at = args.findIndex((word, i) => word === 'show' && !(i > 0 && VALUED.has(args[i - 1]!)))
+  const at = showAt(args)
   if (at < 0) return { args, note: null, added: [] }
   const state = await ensure($, false).catch(() => null)
   if (!state?.projectDir || state.projectDir.replace(/[\\/]+$/, '') !== root.replace(/[\\/]+$/, '')) return { args, note: null, added: [] }

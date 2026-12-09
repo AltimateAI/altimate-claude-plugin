@@ -924,13 +924,44 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false,
   if (direct.length === 0) return [[{ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true }, { text: ' nothing reads this model', dim: true }]]
   // Drawn in the order the links were found, the order d walks them.
   const shown = expanded ? direct : direct.slice(0, direct.length > 4 ? 3 : 4)
-  // Names that would make a row wider than the pane are cut with an ellipsis, as upstream's are.
+  // Names that would make a row wider than the pane are cut with an ellipsis, as upstream's are. One cell budget covers
+  // the whole row: the prefix and arrow, the child's column, the second arrow and every tail with its separators.
   const fixed = focus.name.length + 6
   const widest = (cap: number) => Math.max(...shown.map(node => Math.min(cap, label(node).length)))
+  // What reads a child: dashboards first, then its models, then other nodes. Names are cut to `cap`; counts are not.
+  const tailOf = (child: GraphNode, cap: number): Segment[][] => {
+    const next = kids(child.id)
+    const exposures = next.filter(node => node.type === 'exposure')
+    const models = next.filter(node => FOLLOWABLE.has(node.type))
+    const parts: Segment[][] = exposures.slice(0, 2).map(node => [{ text: cut(label(node), cap), node: node.id, color: 'suggestion' }])
+    if (exposures.length > 2) parts.push([{ text: `+${exposures.length - 2} dashboards`, color: 'suggestion' }])
+    if (models.length === 1) parts.push([{ text: cut(models[0]!.name, cap), node: models[0]!.id }])
+    else if (models.length > 1) parts.push([{ text: `${models.length} more models`, dim: true }])
+    // Semantic models, metrics and saved queries read the child too.
+    const others = next.length - exposures.length - models.length
+    if (others > 0) parts.push([{ text: `${others} other node${others === 1 ? '' : 's'}`, dim: true }])
+    return parts
+  }
+  const tailWidth = (parts: Segment[][]) => parts.reduce((sum, part) => sum + part.reduce((n, one) => n + one.text.length, 0), 0) + 2 * Math.max(0, parts.length - 1)
+  // The tail that fits `room` cells: names cut as short as needed, then trailing parts dropped; null when none fits.
+  const fitTail = (child: GraphNode, room: number): Segment[][] | null => {
+    const natural = tailOf(child, Infinity)
+    if (room === Infinity || tailWidth(natural) <= room) return natural
+    for (let cap = Math.max(...natural.flat().map(one => one.text.length)); cap >= 1; cap--) {
+      const parts = tailOf(child, cap)
+      if (tailWidth(parts) <= room) return parts
+    }
+    const shortest = tailOf(child, 1)
+    for (let keep = shortest.length - 1; keep >= 1; keep--) if (tailWidth(shortest.slice(0, keep)) <= room) return shortest.slice(0, keep)
+    return null
+  }
+  const hasTails = shown.some(child => kids(child.id).length > 0)
+  const wantedTail = Math.max(0, ...shown.map(child => tailWidth(tailOf(child, Infinity))))
+  const reserve = hasTails ? 4 + Math.min(wantedTail, 12) : 0
   let cap = widest(Infinity)
-  while (width > 0 && cap > 12 && fixed + widest(cap) > width) cap--
+  while (width > 0 && cap > 1 && fixed + widest(cap) + reserve > width) cap--
   const column = widest(cap)
-  const tailCap = width > 0 ? Math.max(12, width - fixed - column - 4) : Infinity
+  const room = width > 0 ? width - fixed - column - 4 : Infinity
   const indent = ' '.repeat(focus.name.length + 2)
   const rows: Segment[][] = shown.map((child, i) => {
     const row: Segment[] =
@@ -939,22 +970,15 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false,
       { text: ' ─▶ ', dim: true },
       { text: cut(label(child), cap), node: child.id, color: child.type === 'exposure' ? 'suggestion' : undefined },
     )
-    const next = kids(child.id)
-    if (next.length > 0) {
-      row.push({ text: pad(cut(label(child), cap), column) }, { text: ' ─▶ ', dim: true })
-      const exposures = next.filter(node => node.type === 'exposure')
-      const models = next.filter(node => FOLLOWABLE.has(node.type))
-      const parts: Segment[][] = exposures.slice(0, 2).map(node => [{ text: cut(label(node), tailCap), node: node.id, color: 'suggestion' }])
-      if (exposures.length > 2) parts.push([{ text: `+${exposures.length - 2} dashboards`, color: 'suggestion' }])
-      if (models.length === 1) parts.push([{ text: cut(models[0]!.name, tailCap), node: models[0]!.id }])
-      else if (models.length > 1) parts.push([{ text: `${models.length} more models`, dim: true }])
-      // Semantic models, metrics and saved queries read the child too.
-      const others = next.length - exposures.length - models.length
-      if (others > 0) parts.push([{ text: `${others} other node${others === 1 ? '' : 's'}`, dim: true }])
-      parts.forEach((part, at) => {
-        if (at > 0) row.push({ text: ', ', dim: true })
-        row.push(...part)
-      })
+    if (kids(child.id).length > 0) {
+      const parts = fitTail(child, room)
+      if (parts) {
+        row.push({ text: pad(cut(label(child), cap), column) }, { text: ' ─▶ ', dim: true })
+        parts.forEach((part, at) => {
+          if (at > 0) row.push({ text: ', ', dim: true })
+          row.push(...part)
+        })
+      }
     }
     return row
   })
@@ -965,7 +989,7 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false,
     rows.push([
       { text: indent },
       { text: ' ─▶ ', dim: true },
-      { text: [models ? `${models} more model${models === 1 ? '' : 's'}` : '', others ? `${others} more` : ''].filter(Boolean).join(', '), dim: true },
+      { text: cut([models ? `${models} more model${models === 1 ? '' : 's'}` : '', others ? `${others} more` : ''].filter(Boolean).join(', '), width > 0 ? Math.max(1, width - fixed) : Infinity), dim: true },
     ])
   }
   return rows

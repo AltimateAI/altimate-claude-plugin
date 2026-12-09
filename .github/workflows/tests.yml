@@ -40,5 +40,7 @@ jobs:
       # Pinned so every run tests with the same runner; bump on purpose.
       - name: Install Claude Code
         run: npm install -g @anthropic-ai/claude-code@2.1.340
+      - name: Validate the plugin strictly
+        run: claude plugin validate --strict plugins/altimate-code
       - name: Run the mod tests
         run: claude plugin test plugins/altimate-code

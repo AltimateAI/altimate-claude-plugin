@@ -815,22 +815,39 @@ async function selectorTarget($: EngineInterface, view: ToModelState): Promise<S
   return { file, fqn: [pkg, ...folders], owner: owner ? canonical(owner) : null }
 }
 
-const WILDCARD = /[*?]/
-
-/** One part of a selector against a name: equal, or a dbt wildcard (`*` for any run, `?` for one character) that matches it. */
-function matchesPart(pattern: string, text: string): boolean {
-  let at = 0
-  let from = 0
-  let star = -1
-  let resume = 0
-  while (from < text.length) {
-    if (at < pattern.length && (pattern[at] === '?' || pattern[at] === text[from])) (at++, from++)
-    else if (pattern[at] === '*') (star = at++, (resume = from))
-    else if (star >= 0) (at = star + 1, (from = ++resume))
-    else return false
+/** A dbt wildcard pattern (fnmatch: `*` for any run, `?` for one character, `[abc]`, `[a-z]` and `[!abc]` for a class) as a regular expression, or null when it holds no wildcard. */
+function wildcard(pattern: string): RegExp | null {
+  let source = ''
+  let wild = false
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!
+    if (ch === '*') {
+      wild = true
+      if (!source.endsWith('[\\s\\S]*')) source += '[\\s\\S]*'
+    } else if (ch === '?') {
+      wild = true
+      source += '[\\s\\S]'
+    } else if (ch === '[') {
+      // A class closes at the first `]` after its first member (`[]]` holds a `]`); without one the `[` is literal.
+      const negated = pattern[i + 1] === '!'
+      const start = i + 1 + (negated ? 1 : 0)
+      const end = pattern.indexOf(']', start + (pattern[start] === ']' ? 1 : 0))
+      if (end < 0) source += '\\['
+      else {
+        wild = true
+        source += `[${negated ? '^' : ''}${pattern.slice(start, end).replace(/[\\\]^]/g, '\\$&')}]`
+        i = end
+      }
+    } else source += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   }
-  while (pattern[at] === '*') at++
-  return at === pattern.length
+  return wild ? new RegExp(`^${source}$`) : null
+}
+
+const isWildcard = (pattern: string) => wildcard(pattern) !== null
+
+/** One part of a selector against a name: equal, or a dbt wildcard that matches it. */
+function matchesPart(pattern: string, text: string): boolean {
+  return pattern === text || (wildcard(pattern)?.test(text) ?? false)
 }
 
 const sameParts = (a: string[], b: string[]) => a.length === b.length && a.every((part, i) => matchesPart(part, b[i]!))
@@ -855,16 +872,28 @@ export function selectsModel(word: string, name: string, at: SelectorTarget, onl
     const wanted = canonical(body.replace(/^(?:\.[\\/])+/, '')).replace(/\/+$/, '')
     // The project root holds every model of the project: it contains this one, but is not this model alone.
     if (!wanted) return !only
+    const pattern = wildcard(wanted.replace(/^\//, ''))
+    // A wildcard path (`models/staging/*`) selects whatever it matches: the model's file, or a folder it is in. That is not this model alone.
+    if (pattern) {
+      if (only) return false
+      const inside = at.owner && at.file.startsWith(`${at.owner}/`) ? at.file.slice(at.owner.length + 1) : at.file.replace(/^\//, '')
+      const folders = inside.split('/').map((_, i, all) => all.slice(0, i + 1).join('/'))
+      return folders.some(one => pattern.test(one))
+    }
     if (at.file.endsWith(wanted)) return true
     // A folder selects every resource beneath it (in this model's own project): that is not this model alone.
     if (only) return false
     const inside = at.owner && at.file.startsWith(`${at.owner}/`) ? at.file.slice(at.owner.length + 1) : null
     return inside !== null && inside.startsWith(`${wanted.replace(/^\//, "")}/`)
   }
-  if (kind === 'file') return body.replace(/^.*[\\/]/, '') === `${name}.sql`
+  if (kind === 'file') {
+    const wanted = body.replace(/^.*[\\/]/, '')
+    // A wildcard file name (`order*.sql`) may select other models with this one: it is not this model alone.
+    return only ? wanted === `${name}.sql` : matchesPart(wanted, `${name}.sql`)
+  }
   const parts = withoutVersion(body.replace(/\.sql$/, '').split('.'), name)
   // A wildcard (`order*`) may select other models with this one: it is not this model alone.
-  if (only && parts.some(part => WILDCARD.test(part))) return false
+  if (only && parts.some(isWildcard)) return false
   if (parts.length === 1) return matchesPart(parts[0]!, name)
   // The package and the name alone (`shop.order_totals`) is read as this model too: dbt's output must still name it for a proof.
   return !!at.fqn && (sameParts(parts, at.fqn) || sameParts(parts, at.fqn.slice(1)) || (parts.length === 2 && matchesPart(parts[0]!, at.fqn[0]!) && matchesPart(parts[1]!, name)))
@@ -879,9 +908,11 @@ function withoutVersion(parts: string[], name: string): string[] {
   return at > 0 ? parts.slice(0, at) : parts
 }
 
-/** Whether a selector is a model in another package, with a graph operator on it (`external.order_totals+`): what it reaches may include this model, but dbt's lines for the same name are not this model's. */
+/** Whether a selector is a model, or a whole package (`package:external+`), in another package, with a graph operator on it (`external.order_totals+`): what it reaches may include this model, but dbt's lines for the same name are not this model's. */
 function otherPackage(word: string, at: SelectorTarget): boolean {
   const body = word.replace(/^(?:\d*\+|@)|\+\d*$/g, '').replace(/^(?:fqn|model):/, '')
+  const pkg = /^package:(.*)$/.exec(body)
+  if (pkg) return !!at.fqn && !matchesPart(pkg[1]!, at.fqn[0]!)
   if (!at.fqn || /^[A-Za-z_]+:|[\\/]/.test(body)) return false
   const parts = withoutVersion(body.replace(/\.sql$/, '').split('.'), at.fqn.at(-1)!)
   return parts.length > 1 && !matchesPart(parts[0]!, at.fqn[0]!)

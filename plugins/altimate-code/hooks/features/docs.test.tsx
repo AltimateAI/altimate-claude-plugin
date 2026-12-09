@@ -5,8 +5,9 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
-import { ROUND_MS, type ParseCache, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, modelPaths, plainText, scanColumns, sentGroups } from './docs'
+import { ROUND_MS, type ParseCache, scanWork, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, modelPaths, plainText, scanColumns, sentGroups } from './docs'
 import { nothingToReport } from '../inert-features'
+import { scalesLinearly } from '../scaling.testkit'
 import { playsClear } from '../clear-state.testkit'
 import { statusRowShows } from '../status-row.testkit'
 
@@ -964,20 +965,31 @@ test("a version's own description of an excluded column still applies", () => {
   expect(columnDescriptions(INHERITED + '        columns:\n          - include: all\n            exclude: [b]\n          - name: b\n            description: Own.\n').get('orders.b')).toBe('Own.')
 })
 
-test('a schema file is parsed once for every column and version asked of it in one operation', () => {
+test('a schema file is parsed and indexed once for every column and version asked of it in one operation', () => {
   const files = ['a', 'b', 'c'].map(m => `models:\n  - name: ${m}\n    versions:\n      - v: 1\n        columns:\n          - name: x\n            description: One.\n      - v: 2\n        columns:\n          - name: x\n            description: Two.\n`)
   const cache: ParseCache = new Map()
   const scanAll = () => {
     for (let column = 0; column < 5; column++) for (const [i, text] of files.entries()) for (const version of [1, 2]) scanColumns(text, { model: 'abc'[i]!, version }, cache)
   }
+  const before = { ...scanWork }
   scanAll()
-  // One parse per file text: a later parse would put a new reading in its place.
+  scanAll()
+  // Thirty picks the first time and thirty again: three parses and three indexes in all, one for each file text.
+  expect({ parses: scanWork.parses - before.parses, indexes: scanWork.indexes - before.indexes }).toEqual({ parses: 3, indexes: 3 })
   expect([...cache.keys()]).toEqual(files)
-  const parsed = [...cache.values()]
-  scanAll()
-  expect([...cache.values()].every((reading, i) => reading === parsed[i])).toBe(true)
   expect(scanColumns(files[0]!, { model: 'a', version: 1 }, cache).described[0]!.description).toBe('One.')
   expect(scanColumns(files[0]!, { model: 'a', version: 2 }, cache).described[0]!.description).toBe('Two.')
+  // Without a cache every call reads the text again.
+  scanColumns(files[0]!, { model: 'a', version: 1 })
+  expect(scanWork.parses - before.parses).toBe(4)
+})
+
+test('reading a wide versioned model takes time in proportion to its columns', async () => {
+  const wide = (columns: number) => {
+    const rows = Array.from({ length: columns }, (_, i) => `          - name: c${i}\n            description: Column ${i}.\n`).join('')
+    return `models:\n  - name: wide\n    latest_version: 2\n    versions:\n      - v: 1\n        columns:\n${rows}      - v: 2\n        columns:\n${rows}`
+  }
+  await scalesLinearly(columns => scanColumns(wide(columns), { model: 'wide', version: 2 }), 2000)
 })
 
 for (const [label, between, expected] of [
@@ -2335,6 +2347,28 @@ test('the schema files are listed and read once for every downstream column of o
   expect(out.text).toContain(`wide.${columns[0]}`)
   expect(out.text).toContain(`wide.${columns[19]}`)
   expect(out.text).toContain('already have a different description')
+})
+
+test('one /propagate request lists the schema folders and reads each schema file once, for its own column and for its upstream parent', async ($, on) => {
+  const own = `${ROOT}/models/orders.yml`
+  const parent = `${ROOT}/models/staging/new.yml`
+  const files: Record<string, string> = {
+    [own]: 'models:\n  - name: orders\n    columns:\n      - name: status\n',
+    [parent]: 'models:\n  - name: stg_orders\n    columns:\n      - name: status\n        description: Where the order stands.\n',
+  }
+  // Neither model's recorded schema file exists any more, so each is searched for in the folders.
+  for (const gone of ['orders', 'staging/stg_orders']) Object.defineProperty(files, `${ROOT}/models/${gone}_old.yml`, { enumerable: true, get: () => { throw new Error('ENOENT') } })
+  const listing = { [`${ROOT}/models`]: [{ name: 'orders.yml', kind: 'file' }, { name: 'staging', kind: 'dir' }], [`${ROOT}/models/staging`]: [{ name: 'new.yml', kind: 'file' }] }
+  const manifest: Record<string, Record<string, unknown>> = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '' })
+  manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], patch_path: 'shop://models/staging/stg_orders_old.yml', columns: { status: { name: 'status', description: '' } } }
+  manifest['model.shop.orders'] = { ...manifest['model.shop.orders'], patch_path: 'shop://models/orders_old.yml' }
+  const { reads, lists } = await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE(), manifest, compiledSql: 'select status from "db"."main"."stg_orders"', files, listing })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('stg_orders.status, which says "Where the order stands."')
+  expect(lists.filter(path => path === `${ROOT}/models`)).toHaveLength(1)
+  expect(lists.filter(path => path === `${ROOT}/models/staging`)).toHaveLength(1)
+  expect(reads.filter(path => path === own)).toHaveLength(1)
+  expect(reads.filter(path => path === parent)).toHaveLength(1)
 })
 
 for (const gone of ['deleted', 'moved']) {

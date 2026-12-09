@@ -1445,6 +1445,26 @@ test('environment values are masked after a cd into a folder whose quoted name h
   }
 })
 
+test('Explain leaves out an environment value after a launcher option whose value is quoted, double-quoted or escaped', () => {
+  const value = 'sentinel-launcher-secret-9f3a'
+  clearRedactions()
+  const rows = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
+  for (const line of [
+    `env -C '/work/with spaces' MY_SECRET=${value} dbt build`,
+    `env -C "/work/with spaces" MY_SECRET=${value} dbt build`,
+    `env -C /work/with\\ spaces MY_SECRET=${value} dbt build`,
+    `sudo -u "a b" env X=1 MY_SECRET=${value} dbt run`,
+    `sudo -u 'a b' -g "c d" env MY_SECRET=${value} dbt run`,
+    `env -u 'odd name' -S "x y" MY_SECRET=${value} dbt run`,
+    `time -o '/tmp/a b' MY_SECRET=${value} dbt run`,
+  ]) {
+    const prompt = explainPrompt(line, rows)
+    expect(prompt).not.toContain(value)
+    expect(prompt).toContain('MY_SECRET=***')
+  }
+  expect(maskedEnvironment(`env -C '/work/with spaces' MY_SECRET=${value} dbt build`)).toBe("env -C '/work/with spaces' MY_SECRET=*** dbt build")
+})
+
 test('a run longer than the rows the CLI sends does not read as a clean pass when warnings could be among the rest', () => {
   const rows: Row[] = Array.from({ length: MAX_ROWS }, (_, i) => [`model.shop.ok${i}`, 'success', null])
   const full = view('inv-cut', rows) as any

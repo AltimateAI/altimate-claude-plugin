@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { EngineInterface } from 'claude-code'
 
 import { scalesLinearly } from '../scaling.testkit'
-import { formatBytes, inlineSql, newLook, sessionDir } from './cost'
+import { formatBytes, inlineSql, newLook, sessionDir, setBudgetClock } from './cost'
 
 const ROOT = '/repo'
 const GIB = 1024 ** 3
@@ -42,6 +42,8 @@ type Options = {
 /** The session beneath the plugin, a CLI whose dbt_cost_estimate is scripted, and a Bash tool that records what ran. */
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
+  // The folder budget is spent on elapsed time: held still here, so how loaded the machine is decides nothing. The budget's own test gives sessionDir a clock.
+  setBudgetClock(() => 0)
   const estimates: string[] = []
   /** Estimates asked for, before any hold: one that has started and not yet answered is in here. */
   const started: string[] = []
@@ -485,6 +487,36 @@ test('/scan-cost asks again after a /cd, since the unsupported finding belongs t
   for (let i = 0; i < 70; i++) await clock.advance(100)
   expect((await run).text).toBe('customers would scan 2.0 GiB, within the 10.0 GiB limit.')
   expect(estimates).toEqual(['orders', 'customers'])
+})
+
+/** An unsupported answer for A is still being held when the session moves to a BigQuery project B; it is released there. */
+async function unsupportedAnswerAfterCd($: any, on: any) {
+  let release!: () => void
+  const options: Options = { answers: { customers: NO_DRY_RUN, orders: OVER }, holds: { customers: new Promise<void>(resolve => (release = resolve)) } }
+  const { clock, estimates } = await start($, on, options)
+  const scan = $.command.run({ command: 'scan-cost', args: 'customers' } as any) as Promise<any>
+  await clock.settle()
+  options.cwd = '/elsewhere/bigquery-project'
+  release()
+  await clock.settle()
+  expect((await scan).text).toBe('Scan cost estimates work with BigQuery only; this project uses duckdb.')
+  return { clock, estimates }
+}
+
+test('an unsupported answer that completes after a /cd is not kept for the new project: /scan-cost there is estimated against its own budget', async ($, on) => {
+  const { clock, estimates } = await unsupportedAnswerAfterCd($, on)
+  const run = $.command.run({ command: 'scan-cost', args: 'orders' } as any) as Promise<any>
+  for (let i = 0; i < 70; i++) await clock.advance(100)
+  expect((await run).text).toContain('orders would scan 20.0 GiB')
+  expect(estimates).toEqual(['customers', 'orders'])
+})
+
+test('an unsupported answer that completes after a /cd is not kept for the new project: a gated build there is estimated and held', async ($, on) => {
+  const { clock, estimates } = await unsupportedAnswerAfterCd($, on)
+  const result: any = await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  expect(result.deny).toContain('20.0 GiB')
+  expect(estimates).toEqual(['customers', 'orders'])
 })
 
 test('/scan-cost asks again once the unsupported finding is ten minutes old', async ($, on) => {

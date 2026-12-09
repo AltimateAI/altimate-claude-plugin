@@ -510,18 +510,23 @@ const LAUNCHER_VALUED: Record<string, RegExp> = {
   nohup: /^$/,
 }
 
+// One shell word: quoted parts (single, double, `\x`) and bare characters, so an option value with spaces stays whole.
+const SHELL_WORD = String.raw`(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&])+`
+const WORD_THEN_SPACE = new RegExp(`^(${SHELL_WORD})\\s+`)
+const OPTION_THEN_SPACE = new RegExp(`^(-(?:${SHELL_WORD})?)\\s+`)
+
 /** The launcher words at the start of `rest` (`sudo -u root env -i`) with their options and the values of those; null when it starts with none. */
 function launcherRun(rest: string): string | null {
   let at = 0
   for (;;) {
-    const word = /^(\S+)\s+/.exec(rest.slice(at))
+    const word = WORD_THEN_SPACE.exec(rest.slice(at))
     if (!word || !LAUNCHER_VALUED[word[1]!]) break
     const valued = LAUNCHER_VALUED[word[1]!]!
     at += word[0].length
-    for (let option = /^(-\S*)\s+/.exec(rest.slice(at)); option; option = /^(-\S*)\s+/.exec(rest.slice(at))) {
+    for (let option = OPTION_THEN_SPACE.exec(rest.slice(at)); option; option = OPTION_THEN_SPACE.exec(rest.slice(at))) {
       at += option[0].length
       if (option[1] === '--') break
-      if (valued.test(option[1]!)) at += /^\S+\s+/.exec(rest.slice(at))?.[0].length ?? 0
+      if (valued.test(option[1]!)) at += WORD_THEN_SPACE.exec(rest.slice(at))?.[0].length ?? 0
     }
   }
   return at > 0 ? rest.slice(0, at) : null

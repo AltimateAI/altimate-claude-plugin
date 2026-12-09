@@ -449,6 +449,23 @@ test('separate literals that hold a matching opener and closer are not one Jinja
   expect(jinjaSpans("select '{{ var('x') }}' as v")).toHaveLength(1)
 })
 
+test('separate literals whose delimiters carry padding or words are not one Jinja block', () => {
+  for (const [open, close] of [["'{{ '", "' }}'"], ["'{% start'", "'end %}'"], ["'{{- '", "' -}}'"], ["'{# note'", "'more #}'"], ['"{{ "', '" }}"']]) {
+    const sql = `select ${open} as opening, ${close} as closing`
+    expect(jinjaSpans(sql), sql).toEqual([])
+    expect(withoutJinja(sql)).toBe(sql)
+    expect(analyse(sql).items?.map(item => item.name)).toEqual(['opening', 'closing'])
+  }
+  // A real block after them is still found.
+  const real = "select '{{ ' as a, ' }}' as b, {{ ref('x') }} as c"
+  expect(jinjaSpans(real)).toEqual([[real.indexOf('{{ ref'), real.length - ' as c'.length]])
+  // Real Jinja inside a string stays Jinja, whether it closes in the string or uses the string's quote.
+  expect(jinjaSpans("select '{{ var(\"x\") }}' as v")).toHaveLength(1)
+  expect(jinjaSpans("select '{{ var('x') }}' as v")).toHaveLength(1)
+  expect(jinjaSpans("select '{{ this }} t' as v")).toEqual([[8, 18]])
+  expect(jinjaSpans("select '{% if a == 'b' %}c{% endif %}' as v")).toHaveLength(2)
+})
+
 test('a } or %} inside a dict literal of a Jinja tag does not end the block early', () => {
   for (const tag of ["{{ {'a': {'b': 1}} }}", "{{ {'a': 1}.get('a') }}", "{% set d = {'a': {'b': 1}} %}", '{{ {} }}', "{{ {'a': {'b': {}}}['a'] }}", "{{ {'a': 5 % 2} }}"]) {
     expect(jinjaEnd(tag, 0)).toBe(tag.length)

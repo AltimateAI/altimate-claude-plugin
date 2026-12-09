@@ -1917,8 +1917,8 @@ export function dbtBusyNow($: EngineInterface) {
   return read($, dbtRunning)
 }
 
-/** Runs `dbt parse` or `dbt compile` where the doctor runs dbt, and says how it ended or why it did not start; true when the manifest was written. */
-export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string): Promise<boolean> {
+/** Runs `dbt parse` or `dbt compile` where the doctor runs dbt (a model's compile selects `select`, one word each, `+model` when none is given), and says how it ended or why it did not start; true when the manifest was written. */
+export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string, select?: string[]): Promise<boolean> {
   let busy: string | null = null
   await update($, dbtRunning, current => {
     busy = current
@@ -1930,7 +1930,7 @@ export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'p
     return false
   }
   try {
-    return await runDbtSubcommandNow($, root, sub, model)
+    return await runDbtSubcommandNow($, root, sub, model, select)
   } finally {
     await update($, dbtRunning, () => null)
   }
@@ -1957,13 +1957,13 @@ export async function compiledScratch($: EngineInterface, root: string): Promise
   return scratchCompiled.has(folder) ? folder : null
 }
 
-async function runDbtSubcommandNow($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string): Promise<boolean> {
+async function runDbtSubcommandNow($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string, select?: string[]): Promise<boolean> {
   const place = await doctorPlaceOf($, root)
   // A model's graph reads the compiled SQL of its ancestors too: they are compiled with it, at the session's target when /target chose one.
   const target = model ? ((await sessionTarget($, root)) ?? null) : null
   const folder = model ? await graphScratchOf($, place, target) : null
   // A model's compile writes to the plugin's own folder: a selective compile would otherwise replace the project's manifest, and with it the compiled SQL of every model outside the selection.
-  const args = [sub, ...(model ? ['--select', `+${model}`] : []), ...(target ? ['--target', target] : []), ...(model ? ['--target-path', folder!] : []), '--log-format', 'text']
+  const args = [sub, ...(model ? ['--select', ...(select ?? [`+${model}`])] : []), ...(target ? ['--target', target] : []), ...(model ? ['--target-path', folder!] : []), '--log-format', 'text']
   const run = await runDbt($, place, args, 300_000, undefined, !!model).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
   if (run.exitCode !== 0) {
     const reason = dbtTail({ stdout: run.stdout || run.stderr, stderr: '' }, 3, true, ' ').slice(0, 200)

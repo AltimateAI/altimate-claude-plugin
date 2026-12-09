@@ -949,6 +949,29 @@ kitTest('the "Offer found integrations" setting off keeps the band away', { opti
   await band.unmount()
 })
 
+for (const setting of [false, 'false']) {
+  test(`/integrations restore reads the plugin setting ${JSON.stringify(setting)} as offers off`, async () => {
+    // The host can hand a boolean setting over as text, which the test engine would refuse, so the command is run against a small stand-in for $.
+    const hooks: { event: string; handler: any }[] = []
+    const on: any = (event: string, ...rest: any[]) => {
+      hooks.push({ event, handler: rest[rest.length - 1] })
+      return Promise.resolve()
+    }
+    register(on, { workspaceMods: true, integrationsBand: setting } as any)
+    const run = hooks.find(hook => hook.event === 'command.run')!.handler
+    const store = new Map<string, unknown>()
+    const $ = {
+      state: {
+        get: async (key: unknown) => ({ value: store.get(JSON.stringify(key)) }),
+        set: async (key: unknown, value: unknown) => (store.set(JSON.stringify(key), value), { isSet: true }),
+      },
+      ui: { log: () => {} },
+    }
+    const result = await run($, { command: 'integrations', args: 'restore' }, async () => ({}))
+    expect(result.text).toBe('Offers are off, so no offer shows. Turn offers on (the "Offer found integrations" plugin setting, or Settings in the desktop pane), then run /integrations restore.')
+  })
+}
+
 test('a connected provider with no credential source on this machine is not said to be missing from it', async ($, on) => {
   const { start } = await offerSession($, on, [provider('github', 'GitHub', 'connected', { sync: 'synced', account: 'octo' }), provider('jira', 'Jira', 'not_found'), provider('linear', 'Linear', 'not_found')], new Map())
   await start()
