@@ -15,18 +15,41 @@ The CLI mode is what keeps the plugin useful for an organisation that disallows 
 
 ## Install
 
+Browse the mods on [Data Mods](https://altimateai.github.io/datamods-ai/); the user guide is in the [Claude Plugin docs](https://help.altimate.ai/code/claude-plugin/).
+
+Install and update the plugin from this GitHub repository ([AltimateAI/altimate-claude-plugin](https://github.com/AltimateAI/altimate-claude-plugin)). The copy in Anthropic's plugin directory may be an older release without the latest mods. Install the [altimate-code CLI](#prerequisites) first, then add the repository as a marketplace and install the plugin from it:
+
+```bash
+claude plugin marketplace add AltimateAI/altimate-claude-plugin
+claude plugin install altimate-code@altimate-claude-plugin
+```
+
+Or run the same two steps inside a Claude Code session:
+
+```text
+/plugin marketplace add AltimateAI/altimate-claude-plugin
+/plugin install altimate-code@altimate-claude-plugin
+```
+
+Then restart Claude Code. The plugin is installed for your user, so every project gets it. `--scope local` installs it for you in the current project only; `--scope project` adds it to the project's shared `.claude/settings.json`, so teammates who pull the repository get it enabled (each still needs the marketplace and the altimate-code CLI). Run `claude plugin list` to confirm that `altimate-code@altimate-claude-plugin` is listed and enabled. If the list also shows an older copy from Anthropic's directory, uninstall that copy with `claude plugin uninstall altimate-code@anthropic-plugin-directory` (add `--scope local` or `--scope project` if the list shows that scope). Do not use the bare name `altimate-code`: it removes the new copy, `altimate-code@altimate-claude-plugin`, instead.
+
+Recent Claude Code builds also accept a single command that adds the marketplace and installs the plugin:
+
 ```bash
 claude plugin install altimate-code --marketplace AltimateAI/altimate-claude-plugin
 ```
 
 ## Update
 
+New releases are published to this repository's `main` branch. To get the latest version, refresh the marketplace, update the plugin, and update the altimate-code CLI (a release can need a newer CLI):
+
 ```bash
 claude plugin marketplace update altimate-claude-plugin
 claude plugin update altimate-code@altimate-claude-plugin
+npm install -g @altimateai/altimate-code@latest
 ```
 
-Then restart Claude Code.
+Then restart Claude Code. The installed version shows in `claude plugin list`. Each release is described in the [CHANGELOG](./CHANGELOG.md).
 
 ## Prerequisites
 
@@ -53,7 +76,7 @@ If altimate-code is not on PATH or not configured, the plugin surfaces the failu
 1. A **SessionStart hook** adds a description of the available tools and both modes to the session, and copies the linked workspace's skills (see below). It does not start the MCP server.
 2. **MCP mode.** Claude calls `warehouse_list`, `warehouse_add`, `sql_execute` (`tables` returns columns and value profiles; large results spill to a local file), `sql_materialize` (session-local `scratch` DuckDB for cross-database joins), `answer_commit`, and `impact_analysis`, `dbt_lineage`, `altimate_core_column_lineage`, `schema_detect_pii`, `data_diff`, `altimate_core_equivalence`, `sql_translate`.
 3. **CLI mode.** The **skill** has Claude run `altimate tool context` once (connections, schema listing, analyst method), then `altimate tool run <name> --args '<json>'` through Bash and reason over the structured output. `altimate tool list --json` shows every tool and its input schema. A warm process per project starts automatically.
-4. Calls are read-only unless you approve `--allow-write` (CLI mode), except the tools the plugin runs with write, without asking. Four start the dbt adapter, because the dbt project's integration refreshes `target/` (and runs `dbt deps`): the project health check (`dbt_health`), which starts only in an interactive session (or with `healthBlocksPush` on) that is inside a dbt project and has no separate off switch, and the cost check's estimate (`dbt_cost_estimate`), and, only when you run its command, `/profile-ctes` and, for a project whose manifest is over 4 MiB, `/sql-graph` (`dbt_sql_graph`, which also sends the model's compiled SQL to the Altimate backend and needs Altimate credits). The fifth, a comment reply or resolve, changes your team's shared docs and runs only when you press its button. [PRIVACY.md](../../PRIVACY.md#dbt-power-user-features) lists them; `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE` are always blocked. Read-only is enforced by the database on Postgres, SQLite and DuckDB and by SQL classification elsewhere, so use a read-only DB user for the strongest boundary.
+4. Calls are read-only unless you approve `--allow-write` (CLI mode), except the tools the plugin runs with write, without asking. Four start the dbt adapter, because the dbt project's integration refreshes `target/` (and runs `dbt deps`): the project health check (`dbt_health`), which starts only in an interactive session (or with `healthBlocksPush` on) that is inside a dbt project and has no separate off switch, and the cost check's estimate (`dbt_cost_estimate`), and, only when you run its command, `/profile-ctes` and, for a project whose manifest is over 4 MiB, `/sql-graph` (`dbt_sql_graph`, which also sends the model's compiled SQL to the Altimate backend and needs Altimate credits). The fifth, a comment reply or resolve, changes your team's shared docs and runs only when you press its button. [PRIVACY.md](../../PRIVACY.md#dbt-power-user-features) lists them; `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE` are always blocked. Read-only is enforced by the database on Postgres, SQLite and DuckDB and by SQL classification elsewhere, so use a read-only DB user for the strongest boundary. Read-only enforcement does not cover the automatic per-edit `dbt show --limit 1`, `/dbt-show`, or any dbt command you or Claude run with your dbt profile's own credentials.
 5. For long multi-step jobs, or when you invoke **`/altimate-code:altimate <task>`** for work that needs the agent, Claude Code runs `altimate run "<your task>"` locally with the `builder` agent (or `analyst` for a data question when MCP is unavailable), which uses your configured LLM provider.
 6. Warehouse queries and dbt commands run **locally under your credentials**. If the installed CLI predates the `tool` subcommand, the skill falls back to delegation.
 
@@ -143,7 +166,7 @@ Opening a dbt folder runs two programs the repository supplies, with no action f
 - **Model context, before Claude guesses.** When Claude reads a model's `.sql` file, the model's materialization, relation, columns (types, descriptions and tests), model tests, parents, children and depth upstream and downstream, from `target/manifest.json`, go to Claude with the file, once a turn. A manifest over 4 MiB is read for that model through the project's Python. A file newer than the manifest is said to need `dbt parse`.
 - **An environment doctor at session start.** The plugin checks dbt-core, the Python that runs it, whether the profile's adapter is installed, whether the packages in `packages.yml` (or `dependencies.yml`, when it declares `packages:`) have been installed, and whether the manifest is older than the project's files, lists a file that is gone, or misses a file added to a folder that changed since the last parse (from the folders and `target-path` dbt_project.yml names, and the profiles.yml dbt itself reads). Anything wrong shows above the prompt with **Run dbt parse** or **Run dbt deps**, and Claude is told with your first prompt. `/dbt-doctor` opens the checks in a pane and also tests the warehouse connection (`dbt debug`), which session start never does.
 
-Compile and validate runs a query on your warehouse after every model edit (`dbt show --limit 1`). On a warehouse that bills by bytes scanned or wakes a suspended warehouse for it, that costs money. Set the plugin's `dbt_mods` option to false (in `/config`) to turn all of the helpers off.
+Compile and validate runs a query on your warehouse after every model edit (`dbt show --limit 1`). On a warehouse that bills by bytes scanned or wakes a suspended warehouse for it, that costs money. Set the plugin's `dbt_mods` option to false (in `/config`) to turn off the helpers in this section, including `/dbt-show` (this does not disable the separate `dbt_health`, `dbt_cost_estimate`, `/sql-graph` or `/profile-ctes` features).
 
 ### altimate-dbt
 
@@ -183,7 +206,7 @@ The plugin has ten settings, shown when you enable it (`userConfig` in `.claude-
 
 | Setting | Default | What it controls |
 | --- | --- | --- |
-| `dbt_mods` | on | Turns all of the dbt helpers (above) off when false. |
+| `dbt_mods` | on | Turns the [dbt helpers](#dbt-helpers) off when false, including per-edit checks and `/dbt-show`. Does not disable the separate `dbt_health`, `dbt_cost_estimate`, `/sql-graph` or `/profile-ctes` features. |
 | `maxScanBytes` | 10737418240 (10 GiB) | A dbt run, build or show estimated to scan more bytes than this is held until you approve it with `/allow-scan` (0 never holds; at least 0). Scans are estimated on BigQuery only, by its dry run. A query with no estimate runs, with a note saying why; other warehouses (Snowflake and Databricks among them) are never estimated or held. |
 | `healthBlocksPush` | off | When on, `git push` is refused while the project health check finds new issues in the models you changed, and while the check cannot run (altimate-code missing, or without `dbt_health`) or has not finished. Off, the issues are only shown. An inconsistency between same-named columns is the exception: it is held as already there. If the first check of a session lands after you changed a model, that model's existing issues count as new (the baseline then lacks them). The reverse also holds: a model you drop from a schema file before that first check lands has its new issues taken as existing, so a push is not held for them. |
 | `healthConfigPath` | empty | The DataPilot health check config file, relative to the dbt project. Empty uses the default checks. |
