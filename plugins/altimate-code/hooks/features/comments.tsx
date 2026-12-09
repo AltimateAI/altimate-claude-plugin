@@ -11,13 +11,13 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import type { CommentsState, CommentsThread } from '../../types'
 import { later, runTool } from '../altimate-cli'
-import { openTracked } from '../usage'
+import { mustBePlaced, openTracked } from '../usage'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { BandUi, FeatureContext } from './index'
 
 const COMMAND = 'comments'
 const PANE = 'altimate-comments'
-const PANE_TITLE = 'Team comments'
+const PANE_TITLE = 'Comments'
 const TOOL = 'docs_share_comments'
 // A call the CLI starts and waits on, so a stalled backend is cut off well before a poll's period.
 const LIST_TIMEOUT_MS = 45_000
@@ -99,15 +99,20 @@ export function register(on: On, context: FeatureContext) {
   pollSeconds = settings.pollSeconds
   inContext = settings.inContext
 
-  on('command.run', { command: COMMAND }, async $ => {
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
     try {
-      await openCommentsPane($)
-      // Running the command again is how a missing tool is looked for again, after an update.
-      await change($, current => ({ ...current, needs: null, note: null }))
-      later($, () => open($))
-      return { text: 'Team comments opened in the side pane.' }
-    } catch (error) {
-      return { text: `Could not open team comments: ${String(error)}` }
+      try {
+        await openCommentsPane($)
+        // Running the command again is how a missing tool is looked for again, after an update.
+        await change($, current => ({ ...current, needs: null, note: null }))
+        later($, () => open($))
+        return { text: 'Team comments opened in the side pane.' }
+      } catch (error) {
+        return { text: `Could not open team comments: ${String(error)}` }
+      }
+    } finally {
+      await next(e).catch(() => undefined)
     }
   })
 
@@ -131,7 +136,7 @@ export function register(on: On, context: FeatureContext) {
         <Box flexDirection="column">
           <Text bold>Team comments{current.project ? ` · ${current.project}` : ''}</Text>
           <Text dimColor>
-            {current.loading ? 'Loading…' : current.threads.length === 0 ? 'No open threads.' : `${current.threads.length} open thread${current.threads.length === 1 ? '' : 's'}`}
+            {current.loading ? 'Loading…' : current.threads.length === 0 ? 'No open comments' : `${current.threads.length} open thread${current.threads.length === 1 ? '' : 's'}`}
           </Text>
           {current.root === null && <Text dimColor>No dbt project found yet.</Text>}
           {current.error && <Text color="warning">{current.error}</Text>}
@@ -408,7 +413,7 @@ function startPoll($: EngineInterface) {
 
 /** The pane a person opens (/comments, the band's Open), counted as a use of it. */
 function openCommentsPane($: EngineInterface) {
-  return openTracked($, 'comments', () => $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true }))
+  return openTracked($, 'comments', () => $.ui.open({ id: PANE, title: PANE_TITLE, focus: true, closeOnEscape: true })).then(mustBePlaced)
 }
 
 async function open($: EngineInterface) {
@@ -455,7 +460,11 @@ async function fetchThreads($: EngineInterface) {
   try {
     // The cache's age is judged at the moment the list was asked for, not when a slow answer arrives.
     const askedAt = await $.clock.now()
-    const out = await runTool($, TOOL, { action: 'list', project: before.project }, { cliOnly: true, until: askedAt + LIST_TIMEOUT_MS })
+    // A call that never answers ends here too, so the pane never stays on Loading.
+    // Hook modules have no timer globals: the host clock times the watchdog.
+    const silence = $.clock.sleep(LIST_TIMEOUT_MS + 5_000).then(() => null)
+    const answered = await Promise.race([runTool($, TOOL, { action: 'list', project: before.project }, { cliOnly: true, until: askedAt + LIST_TIMEOUT_MS }), silence])
+    const out = answered ?? { ok: false, text: 'no answer in time', metadata: null }
     const listed = out.metadata as Listed
     // An answer from an earlier session, or one asked for before a post changed the docs, is not shown: a fresh list follows.
     if (mine !== generation || wrote !== writes) return
@@ -471,7 +480,7 @@ async function fetchThreads($: EngineInterface) {
         poll = null
       }
       // Keep what was shown: a failed refresh is no reason to hide the threads already fetched.
-      await change($, current => (mine !== generation ? current : { ...current, loading: false, error: oneLine(out.text) || 'Could not load the comments.' }))
+      await change($, current => (mine !== generation ? current : { ...current, loading: false, error: `Could not load comments: ${oneLine(out.text) || 'no answer'}` }))
       return
     }
     // An answer after the poll stopped on a refusal (signed in again since) is the way back to polling.
@@ -521,7 +530,7 @@ async function fetchThreads($: EngineInterface) {
     await change($, current => ({
       ...current,
       loading: false,
-      error: missing ? 'Team comments need the altimate-code CLI: npm i -g @altimateai/altimate-code' : `Could not load the comments: ${oneLine(String(error))}`,
+      error: missing ? 'Team comments need the altimate-code CLI: npm i -g @altimateai/altimate-code' : `Could not load comments: ${oneLine(String(error))}`,
     }))
   }
 }

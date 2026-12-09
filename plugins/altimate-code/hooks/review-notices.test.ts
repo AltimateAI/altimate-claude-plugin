@@ -1,4 +1,11 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock, test as kitTest } from 'claude-code/testing'
+
+// These tests are about the Mods that need a linked Altimate workspace, so the switch that shows them is on.
+type Body = Parameters<typeof kitTest>[1]
+const test = (name: string, ...rest: [Body] | [{ options?: Readonly<Record<string, string | number | boolean | readonly string[]>> }, Body]) => {
+  const [config, body] = rest.length === 2 ? rest : [{ options: {} }, rest[0]]
+  return kitTest(name, { ...config, options: { ...config.options, workspaceMods: true } }, body as any)
+}
 import { MAX_NAME, MAX_REASON, POLL_MS, checkOnce, decisionText, toastFor, type ReviewDecision } from './review-notices'
 
 const decision = (over: Partial<ReviewDecision> = {}): ReviewDecision => ({
@@ -62,10 +69,30 @@ test('a decision reads as what happened to the person\'s own item', () => {
   )
 })
 
+test('a request sent back for changes says what the reviewer asked and how to send it again', () => {
+  expect(decisionText(decision({ status: 'changes_requested', reason: 'Also cover mart models' }))).toBe(
+    '◆ altimate · Changes requested on your skill "deploy" by Olive — Also cover mart models. ' +
+      'Change the skill, then send it again with `altimate-code skill publish deploy` (or from your IDE).',
+  )
+  expect(decisionText(decision({ kind: 'knowledge', status: 'changes_requested', reviewer: undefined }))).toBe(
+    '◆ altimate · Changes requested on your knowledge base "deploy". ' +
+      "Change the knowledge base, then send it again from the workspace's Knowledge tab.",
+  )
+  // A reason that already ends a sentence gets no second full stop.
+  expect(decisionText(decision({ status: 'changes_requested', reason: 'Why?' }))).toContain('— Why? Change the skill')
+})
+
+test('the resend command quotes a name that is not a plain slug, and keeps it whole', () => {
+  const long = `team naming ${'x'.repeat(100)}`
+  const text = decisionText(decision({ status: 'changes_requested', name: long }))
+  expect(text).toContain(`\`altimate-code skill publish "${long}"\``)
+  expect(text).toContain(`"${long.slice(0, MAX_NAME - 1)}…"`)
+})
+
 test('several decisions are one toast: the newest, and how many more', () => {
   const many = Array.from({ length: 5 }, (_, i) => decision({ public_id: `c-${i}`, name: `s${i}` }))
   expect(toastFor(many)).toBe(
-    '◆ altimate · Your skill "s0" was approved by Olive. It now reaches the workspace. · 4 more decisions on your skill and knowledge requests · /altimate-code:rules lists them',
+    '◆ altimate · Your skill "s0" was approved by Olive. It now reaches the workspace. · 4 more decisions on your skill and knowledge requests',
   )
   expect(toastFor(many.slice(0, 2))).toContain(' · 1 more decision on your')
   expect(toastFor([decision()])).toBe(decisionText(decision()))
@@ -83,7 +110,7 @@ test('an interactive session asks for decisions not toasted yet, for its folder,
   ])
   expect(calls[0]).toEqual(['workspace', 'review', 'decisions', '--json', '--unseen', '--claim', '--host', 'claude-ui', '--directory', '/repo'])
   expect(toasts).toEqual([
-    '◆ altimate · Your skill "deploy" was approved by Olive. It now reaches the workspace. · 1 more decision on your skill and knowledge requests · /altimate-code:rules lists them',
+    '◆ altimate · Your skill "deploy" was approved by Olive. It now reaches the workspace. · 1 more decision on your skill and knowledge requests',
   ])
   // Acknowledged once toasted, so they are not handed out again.
   expect(calls[1]).toEqual(['workspace', 'review', 'decisions', '--json', '--host', 'claude-ui', '--directory', '/repo', '--ack', 'skill:c-1:active', 'skill:c-2:rejected'])

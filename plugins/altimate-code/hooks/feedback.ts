@@ -41,6 +41,8 @@ const SETTINGS: ReadonlyArray<readonly [string, string, (value: unknown) => bool
   ['healthBlocksPush', 'project health blocks git push', offUnlessTrue],
   ['commentsInContext', 'team comments in context', onUnlessFalse],
   ['show_edit_impact', 'edit impact notes', offUnlessTrue],
+  ['integrationsBand', 'offers of found integrations', value => value !== false && value !== 'false'],
+  ['workspaceMods', 'Altimate workspace Mods (integrations, team comments)', offUnlessTrue],
 ]
 
 // ─── Redaction ────────────────────────────────────────────────────────────────────────────────────────
@@ -555,7 +557,14 @@ export async function answer($: EngineInterface, args: string): Promise<string> 
 /** Registers the command. */
 export function registerFeedback(on: On, context: { options: PluginOptions }) {
   settings = context.options ?? {}
-  on('command.run', { command: COMMAND }, async ($, e) => ({ text: await answer($, e.args ?? '') }))
+  on('command.run', { command: COMMAND }, async ($, e, next) => {
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
+    try {
+      return { text: await answer($, e.args ?? '') }
+    } finally {
+      await next(e).catch(() => undefined)
+    }
+  })
 }
 
 /** After the session started: the command's place in the slash menu. A new session starts with no draft; an error a feature met while starting stays, as the last one. */

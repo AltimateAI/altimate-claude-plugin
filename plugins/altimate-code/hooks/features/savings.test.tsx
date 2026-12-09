@@ -1,3 +1,4 @@
+import { statusRowTexts } from '../status-row.testkit'
 import { expect, mock, test } from 'claude-code/testing'
 import type { SavingsWarehouseRef } from '../../types'
 
@@ -325,8 +326,9 @@ async function start($: any, on: any, options: Options = {}) {
     written.set(e.path, e.text)
     return { value: undefined }
   })
-  on('ui.status', (_: unknown, e: { text?: string }) => {
-    statuses.push(e.text)
+  // A problem is pinned through ui.status; a plain line is drawn in the status row, read the moment the line is set.
+  on('ui.status', async (_: unknown, e: { text?: string }) => {
+    statuses.push(e.text ?? (await statusRowTexts($)).find(text => text.startsWith('⚡')))
     return { value: undefined }
   })
   on('store.get', async (_: unknown, e: { key: string }) => {
@@ -1641,11 +1643,12 @@ const CONNECTION_FILES = { [`${HOME}/.altimate-code/connections.json`]: CONNECTI
 const NOW = Date.parse('2026-11-17T10:00:00Z')
 const HERE = `project:${ROOT}`
 const KEPT_KEY = `savings-report:${HERE}/dbxmega`
-const lastStatus = (statuses: (string | undefined)[]) => statuses.at(-1)
+/** The plugin's status line as drawn now: the status row for a plain line (a problem is pinned through ui.status instead). */
+const lastStatus = async ($: any) => (await statusRowTexts($)).find(text => text.startsWith('⚡'))
 
 test('before any run the status line names the platforms and /savings, and the check does not run', async ($, on) => {
   const { atStart, runs, snowflakeRuns, statuses } = await start($, on, { list: BOTH })
-  expect(lastStatus(statuses)).toBe('⚡ Altimate · Databricks + Snowflake · /savings')
+  expect((await lastStatus($))).toBe('⚡ Altimate · Databricks + Snowflake · /savings')
   expect(atStart).toEqual({ versionRuns: 1, listRuns: 1, runs: 0 })
   expect(runs).toEqual([])
   expect(snowflakeRuns).toEqual([])
@@ -1707,7 +1710,7 @@ test('after a run the status line shows the monthly range, and the answer is kep
   const { clock, statuses, store } = await start($, on, { list: DATABRICKS_ONLY })
   await savings($)
   await clock.settle()
-  expect(lastStatus(statuses)).toBe('⚡ Altimate · $80.64–$101/mo to save · /savings')
+  expect((await lastStatus($))).toBe('⚡ Altimate · $80.64–$101/mo to save · /savings')
   const kept = store.get(KEPT_KEY) as any
   expect(kept.savedAt).toBe(NOW)
   expect(kept.view.total.resources).toBe(1)
@@ -1719,7 +1722,7 @@ test('a later session shows the kept answer without running anything, and says h
   const { clock, runs, statuses } = await start($, on, { now: NOW + 3 * 86_400_000, store: { [KEPT_KEY]: keptAnswer() } })
   await clock.settle()
   expect(runs).toEqual([])
-  expect(lastStatus(statuses)).toBe('⚡ Altimate · $80.64–$101/mo to save (3d ago) · /savings')
+  expect((await lastStatus($))).toBe('⚡ Altimate · $80.64–$101/mo to save (3d ago) · /savings')
   const ui = await mountFull($)
   expect(await ui.find({ type: 'Text', text: /^\$80\.64–\$101 a month$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Kept from 2026-11-17: nothing is checked again until you run \/savings\.$/ })).toBeDefined()
@@ -1729,7 +1732,7 @@ test('a later session shows the kept answer without running anything, and says h
 test('after seven days the kept answer is gone and the status line offers /savings again', async ($, on) => {
   const later = await start($, on, { now: NOW + 7 * 86_400_000, list: DATABRICKS_ONLY, store: { [KEPT_KEY]: keptAnswer() } })
   expect(later.store.has(KEPT_KEY)).toBe(false)
-  expect(lastStatus(later.statuses)).toBe('⚡ Altimate · Databricks · /savings')
+  expect((await lastStatus($))).toBe('⚡ Altimate · Databricks · /savings')
   expect(later.runs).toEqual([])
 })
 
@@ -1757,14 +1760,14 @@ test('a rerun after a connection is repointed replaces the answer for its earlie
   const files = { [path]: at('a.example.com') }
   const { clock, statuses, store } = await start($, on, { env: { HOME }, files, store: { [earlier]: keptAnswer('databricks:a.example.com') } })
   await clock.settle()
-  const alone = lastStatus(statuses)
+  const alone = (await lastStatus($))
   expect(alone).toContain('/mo to save')
   files[path] = at('b.example.com')
   await savings($, 'dbxmega')
   await clock.settle()
   expect(store.has(earlier)).toBe(false)
   expect(store.has('savings-report:databricks:b.example.com/dbxmega')).toBe(true)
-  expect(lastStatus(statuses)).toBe(alone)
+  expect((await lastStatus($))).toBe(alone)
 })
 
 test('a repointed connection whose fresh answer the store refused keeps its earlier stored answer', async ($, on) => {
@@ -1784,7 +1787,7 @@ test('a repointed connection whose fresh answer the store refused keeps its earl
 test('the same workspace reached from any project shows its answer', async ($, on) => {
   const files = { [`${HOME}/.altimate-code/connections.json`]: JSON.stringify({ dbxmega: { type: 'databricks', server_hostname: 'A.example.com', http_path: '/sql/1.0/warehouses/w' } }) }
   const here = await start($, on, { env: { HOME }, files, store: { 'savings-report:databricks:a.example.com/dbxmega': keptAnswer('databricks:a.example.com') } })
-  expect(lastStatus(here.statuses)).toContain('/mo to save')
+  expect((await lastStatus($))).toContain('/mo to save')
 })
 
 test('a fix drafted under another project\'s connection of the same name is not read', async ($, on) => {
@@ -1803,7 +1806,7 @@ test('/clear keeps the answer: it belongs to the warehouse, not the conversation
   await $.session.end({ reason: 'clear' } as any)
   await clock.settle()
   expect(runs.length).toBe(1)
-  expect(lastStatus(statuses)).toContain('$80.64–$101/mo to save')
+  expect((await lastStatus($))).toContain('$80.64–$101/mo to save')
   const ui = await mountFull($)
   expect(await ui.find({ type: 'Text', text: /^\$80\.64–\$101 a month$/ })).toBeDefined()
   await ui.unmount()
@@ -1839,7 +1842,7 @@ test('a clean result on the status line says nothing was found', async ($, on) =
   const { clock, statuses } = await start($, on, { answer })
   await savings($)
   await clock.settle()
-  expect(lastStatus(statuses)).toBe('⚡ Altimate · no savings found · /savings')
+  expect((await lastStatus($))).toBe('⚡ Altimate · no savings found · /savings')
 })
 
 // --- The line under a tool row.
@@ -2354,7 +2357,7 @@ test('with both platforms /savings runs each tool once and draws a section for e
   expect(JSON.parse(snowflakeRuns[0]!.argv[5]!)).toEqual({ confirm: true })
   expect(snowflakeRuns[0]!.env).toEqual({ ALTIMATE_TELEMETRY_DISABLED: 'true', ALTIMATE_ASSESSMENT_MODE: 'true' })
   expect(toasts.at(-1)).toBe('Databricks savings check: $80.64–$101 a month on 1 resource. Snowflake savings check: $54.00–$90.00 a month on 1 resource.')
-  expect(lastStatus(statuses)).toBe('⚡ Altimate · $135–$191/mo to save · /savings')
+  expect((await lastStatus($))).toBe('⚡ Altimate · $135–$191/mo to save · /savings')
   expect([...store.keys()].filter(key => key.startsWith('savings-report:')).sort()).toEqual([KEPT_KEY, `savings-report:${HERE}/sfmega`])
   const ui = await mountFull($)
   expect(await ui.find({ type: 'Text', text: /^Databricks savings check$/ })).toBeDefined()
@@ -2403,7 +2406,7 @@ test('a finding with no dollar estimate is reported as a finding, never as nothi
   await savings($)
   await clock.settle()
   expect(toasts.at(-1)).toBe('Snowflake savings check: 1 finding, no dollar estimate.')
-  expect(lastStatus(statuses)).toBe('⚡ Altimate · 1 finding, no dollar estimate · /savings')
+  expect((await lastStatus($))).toBe('⚡ Altimate · 1 finding, no dollar estimate · /savings')
   const ui = await mountFull($)
   expect(await ui.find({ type: 'Text', text: /^1 finding, no dollar estimate$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /No savings found/ })).toBeUndefined()
@@ -2452,7 +2455,7 @@ test('the status line gives the age of the oldest answer it adds up', async ($, 
   const fresh = { ...keptAnswer(), savedAt: NOW }
   const old = { savedAt: NOW - 6 * 86_400_000, view: { ...keptAnswer().view, connection: 'older' } }
   const { statuses } = await start($, on, { store: { [KEPT_KEY]: fresh, [`savings-report:${HERE}/older`]: old } })
-  expect(lastStatus(statuses)).toContain('(6d ago)')
+  expect((await lastStatus($))).toContain('(6d ago)')
 })
 
 test('a full store is said out loud: the answer and a drafted fix would otherwise vanish', async ($, on) => {
@@ -2534,10 +2537,10 @@ test('after /clear, the status line stops saying a check is running once the ear
   await clock.settle()
   await $.session.end({ reason: 'clear' } as any)
   await clock.settle()
-  expect(statuses.at(-1)).toContain('checking savings…')
+  expect(await lastStatus($)).toContain('checking savings…')
   release()
   await clock.settle()
-  expect(statuses.at(-1) ?? '').not.toContain('checking savings…')
+  expect((await lastStatus($)) ?? '').not.toContain('checking savings…')
 })
 
 test('a finding past its seven days no longer reaches the band', async ($, on) => {
@@ -2826,7 +2829,7 @@ test('a Snowflake answer with its checks skipped claims nothing wider than what 
   const { clock, statuses } = await start($, on, { list: 'Name | Type | Database\nsfmega | snowflake | A', snowflake: answer })
   await savings($)
   await clock.settle()
-  expect(lastStatus(statuses)).toBe('⚡ Altimate · nothing found by the checks that ran · /savings')
+  expect((await lastStatus($))).toBe('⚡ Altimate · nothing found by the checks that ran · /savings')
   const ui = await mountFull($)
   expect(await ui.find({ type: 'Text', text: /^No savings found by the checks that ran\.$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Not checked: High Idle Time, .*\(Insufficient privileges\); 3 warehouses that billed credits \(/ })).toBeDefined()
@@ -2851,7 +2854,7 @@ test('the Snowflake tool\'s live answer is drawn as it is: its total, evidence, 
   await savings($)
   await clock.settle()
   expect(toasts.at(-1)).toBe('Snowflake savings check: $342–$489 a month on 7 resources.')
-  expect(lastStatus(statuses)).toBe('⚡ Altimate · $342–$489/mo to save · /savings')
+  expect((await lastStatus($))).toBe('⚡ Altimate · $342–$489/mo to save · /savings')
   const ui = await mountFull($)
   expect(await ui.find({ type: 'Text', text: /^69 warehouses · the 7 days to 2026-11-18 · connection snowflake$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^on 7 resources, at your account's \$3\.00 a credit and the last 7 days' rate/ })).toBeDefined()
@@ -2945,7 +2948,7 @@ test('an answer that passes seven days during a session stops being shown', asyn
   await clock.settle()
   await clock.advance(7 * 86_400_000)
   await $.turn.start({ text: 'later', turnId: 't9' } as any)
-  expect(lastStatus(statuses)).toBe('⚡ Altimate · Databricks + Snowflake · /savings')
+  expect((await lastStatus($))).toBe('⚡ Altimate · Databricks + Snowflake · /savings')
   const note = await $.ui.mount(row(rowProps(SQL_TOOL, { warehouse: 'classic', query: 'select 1' })))
   expect(await note.find({ type: 'Text', text: /→ \/savings/ })).toBeUndefined()
   await note.unmount()
@@ -2960,7 +2963,7 @@ test('while Claude is working a finished run raises no notice; it comes when the
   await savings($)
   await clock.settle()
   expect(toasts).toEqual([])
-  expect(lastStatus(statuses)).toContain('$80.64–$101/mo to save')
+  expect((await lastStatus($))).toContain('$80.64–$101/mo to save')
   await $.turn.complete({ answer: 'done', durationMs: 5, isAborted: false, reason: 'answer', turnId: 't1' } as any)
   expect(toasts).toEqual(['Databricks savings check: $80.64–$101 a month on 1 resource.'])
 })
@@ -3243,7 +3246,7 @@ test('when no check could run, the pane, the notice and the status line say noth
   await savings($)
   await clock.settle()
   expect(toasts.at(-1)).toBe('Databricks savings check: none of the 4 checks could run, so nothing was checked.')
-  expect(String(statuses.at(-1) ?? '')).toContain('nothing was checked')
+  expect(String((await lastStatus($)) ?? '')).toContain('nothing was checked')
   for (const full of [false, true]) {
     const ui = full ? await mountFull($) : await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Text', text: /^None of the 4 checks could run, so nothing was checked\.$/ })).toBeDefined()
@@ -5162,12 +5165,12 @@ test('two connections that read one workspace count its findings once when none 
   await clock.settle()
   const headline = `${(answer.metadata.report.findings as any[]).length} findings, no dollar estimate`
   expect(await slimCounts($)).toContain(headline)
-  expect(lastStatus(statuses)).toContain(headline)
+  expect((await lastStatus($))).toContain(headline)
   answer.metadata.warehouse = 'classic'
   await savings($, 'classic')
   await clock.settle()
   expect(await slimCounts($)).toContain(headline)
-  expect(lastStatus(statuses)).toContain(headline)
+  expect((await lastStatus($))).toContain(headline)
 })
 
 test('a what-if choice opens only the connection it was pressed in when two connections list the same warehouse', async ($, on) => {

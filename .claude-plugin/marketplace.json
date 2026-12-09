@@ -6,13 +6,13 @@
     "url": "https://altimate.ai"
   },
   "metadata": {
-    "description": "Altimate's Claude Code plugin — data tools through the altimate-code MCP server, or the model-free CLI where MCP is disallowed, plus delegation of long dbt jobs to the CLI agent.",
+    "description": "Altimate's Claude Code plugin: data mods for dbt and warehouse work, plus altimate-code's model-free data tools through its MCP server, or the CLI where MCP is disallowed, and delegation of long dbt jobs to the CLI agent.",
     "version": "1.9.0"
   },
   "plugins": [
     {
       "name": "altimate-code",
-      "description": "Gives Claude Code altimate-code's model-free data tools (column-level lineage, impact analysis, PII detection, data-diff, FinOps, query equivalence, dialect translation, warehouse queries) through its MCP server, or through `altimate tool run` when MCP servers are not allowed, with delegation to the altimate-code agent for long dbt jobs and access to a linked Altimate workspace's knowledge.",
+      "description": "Data mods for dbt and warehouse work in Claude Code: column-level lineage, impact analysis, compile-and-validate on every model edit, query results, SQL graphs and CTE profiling, as panes and checks beside the chat. Also gives Claude altimate-code's model-free data tools (PII detection, data-diff, FinOps, query equivalence, dialect translation, warehouse queries) through its MCP server, or through `altimate tool run` when MCP servers are not allowed, with delegation to the altimate-code agent for long dbt jobs and access to a linked Altimate workspace's knowledge.",
       "source": "./plugins/altimate-code",
       "strict": false
     }
