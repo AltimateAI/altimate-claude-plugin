@@ -139,7 +139,7 @@ test('a size fix is compared by size; any other fix by its finding clearing', ()
   expect(fixChanged(idle, view('SMALL', 7))).toBe(true)
   // Not listed, or its check did not run: this run cannot tell.
   expect(fixChanged(fix({ resourceId: 'gone' }), view('X_SMALL', 7))).toBeNull()
-  const skipped = { ...view('SMALL', 7), skipped: ['Over-Sized Warehouse (refused)'] } as SavingsView
+  const skipped = { ...view('SMALL', 7), skipped: ['High Idle Time, Underutilized Cluster and the short-period signal of Downsize Warehouse (refused)'] } as SavingsView
   expect(fixChanged(fix({ checkId: 'high_idle_time', config: null }), skipped)).toBeNull()
 })
 
@@ -174,9 +174,12 @@ test('a fix that changes no size never earns a saving: its finding clearing may 
 })
 
 test('when the check behind a fix did not run, its finding being absent claims nothing', () => {
-  const skipped = (over: Partial<FixRecord>) => fixProgress(fix(over), { ...view('SMALL', 1), skipped: ['Over-Sized Warehouse (Insufficient privileges)'] } as SavingsView)
-  expect(skipped({ checkId: 'high_idle_time', config: null, changedSeen: '2026-11-10' }).text).toBe('Classic: fix drafted 2026-11-01, but its check did not run in full this time, so nothing is claimed.')
-  expect(skipped({ checkId: 'c', resourceType: 'cluster', resourceId: 'c1', config: null }).text).toContain('its check did not run in full this time')
+  const skipped = (over: Partial<FixRecord>, entry: string) => fixProgress(fix(over), { ...view('SMALL', 1), skipped: [`${entry} (Insufficient privileges)`] } as SavingsView)
+  const periods = 'High Idle Time, Underutilized Cluster and the short-period signal of Downsize Warehouse'
+  expect(skipped({ checkId: 'high_idle_time', config: null, changedSeen: '2026-11-10' }, periods).text).toBe('Classic: fix drafted 2026-11-01, but its check did not run in full this time, so nothing is claimed.')
+  expect(skipped({ checkId: 'ap_idle_cluster', resourceType: 'cluster', resourceId: 'c1', config: null }, 'Idle Cluster Detection').text).toContain('its check did not run in full this time')
+  // A fix kept without a check id is matched by its title.
+  expect(skipped({ checkId: undefined, title: 'Idle Cluster Detection', resourceType: 'cluster', resourceId: 'c1', config: null }, 'Idle Cluster Detection').text).toContain('its check did not run in full this time')
 })
 
 test('a change that did not lower the cost claims nothing', () => {
@@ -207,18 +210,27 @@ test('while the window still reaches back before the draft, an unchanged resourc
   expect(fixProgress(cluster, view('SMALL', 7, [{ checkId: 'c', resourceId: 'c1', resourceType: 'cluster', workspaceId: null }])).text).toBe('shared: fix drafted 2026-11-14 · measuring (3 of 7 days): still flagged, no change seen yet')
 })
 
-test('a skipped Snowflake query leaves every check it feeds unmeasured, though its entry names none of their findings', () => {
+test('a skipped Snowflake query leaves every check it feeds unmeasured, by check id', () => {
   const periods = 'High Idle Time, Underutilized Cluster and the short-period signal of Downsize Warehouse (Insufficient privileges)'
   const snowflake = (skipped: string) => ({ ...view('SMALL', 1), platform: 'snowflake', skipped: [skipped] }) as unknown as SavingsView
-  const idle = fix({ platform: 'snowflake', checkId: 'high_idle_time', title: 'High Warehouse Idle Time', config: null, changedSeen: '2026-11-10' })
+  const idle = fix({ platform: 'snowflake', checkId: 'high_idle_time', title: 'High Idle Time', config: null, changedSeen: '2026-11-10' })
   expect(fixChanged(idle, snowflake(periods))).toBeNull()
   expect(fixProgress(idle, snowflake(periods)).text).toBe('Classic: fix drafted 2026-11-01, but its check did not run in full this time, so nothing is claimed.')
-  const cluster = fix({ platform: 'snowflake', checkId: 'underutilized_cluster', title: 'Underutilized Multi-Cluster Warehouse', config: null })
+  const cluster = fix({ platform: 'snowflake', checkId: 'underutilized_cluster', title: 'Underutilized Cluster', config: null })
   expect(fixChanged(cluster, snowflake(periods))).toBeNull()
-  const restarts = fix({ platform: 'snowflake', checkId: 'frequent_restart_overcharge', title: 'Frequent Warehouse Restarts', config: null })
+  const restarts = fix({ platform: 'snowflake', checkId: 'frequent_restart_overcharge', title: 'Frequent Restart Overcharge', config: null })
   expect(fixChanged(restarts, snowflake('Frequent Restart Overcharge (Insufficient privileges)'))).toBeNull()
   // A query that feeds other checks only: the idle check read everything, so its finding being gone counts.
   expect(fixChanged(idle, snowflake('Frequent Restart Overcharge (Insufficient privileges)'))).toBe(true)
+})
+
+test('a warehouse this run did not list claims nothing, though no finding names it', () => {
+  const unlisted = { ...view('SMALL', 1), platform: 'snowflake', skipped: ['1 warehouse that billed credits (SHOW WAREHOUSES did not list it)'] } as unknown as SavingsView
+  const idle = fix({ platform: 'snowflake', checkId: 'high_idle_time', title: 'High Idle Time', resourceId: 'GONE_WH', resourceName: 'GONE_WH', config: null })
+  const line = fixProgress(idle, unlisted)
+  expect(line.state).toBe('unmeasured')
+  expect(line.text).toBe('GONE_WH: fix drafted 2026-11-01, and this run did not list it, so no amount is claimed.')
+  expect(fixChanged(idle, unlisted)).toBeNull()
 })
 
 test('a read cut short, like a skipped check, says nothing about a finding being gone', () => {

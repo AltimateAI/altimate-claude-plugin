@@ -37,6 +37,9 @@ export type FixRecord = {
 
 export const FIX_PREFIX = 'savings-fix:'
 
+/** The resource types a run lists in its inventory, whether flagged or not. */
+const WAREHOUSE_TYPES = new Set(['sql_warehouse', 'warehouse'])
+
 // The checks whose fix shows up as a new warehouse size or type. Any other fix (auto-suspend, a lower
 // cluster maximum) changes a setting the answers do not carry.
 const SIZING_CHECKS = new Set(['wh_classic_pro_to_serverless', 'wh_oversized', 'downsize_warehouse'])
@@ -97,10 +100,10 @@ const isFlagged = (fix: FixRecord, view: SavingsView, sameCheck: boolean) =>
 
 /**
  * Whether the check behind the fix did not read everything this time: its finding being absent then says nothing.
- * A skipped entry counts when it leaves the fix's check (by id) unread, or when it names the fix's title.
+ * A skipped entry counts when it leaves the fix's check unread, by id; a fix kept without an id matches by title.
  */
 const checkPartial = (fix: FixRecord, view: SavingsView) =>
-  view.limited.length > 0 || (fix.checkId ? checkSkipped(view, fix.checkId) : false) || view.skipped.some(one => one.includes(fix.title))
+  view.limited.length > 0 || (fix.checkId ? checkSkipped(view, fix.checkId) : view.skipped.some(one => one.includes(fix.title)))
 
 /**
  * Whether this run shows the fix landed: a new size or type, or, for any other fix on a listed warehouse,
@@ -150,9 +153,11 @@ export function fixProgress(fix: FixRecord, view: SavingsView): SavingsFixLine {
   const notRun = line('unmeasured', `${drafted}, but its check did not run in full this time, so nothing is claimed.`)
   const waiting = (still: string) => line('measuring', `${drafted} · measuring (${sinceDraft} of ${days} days): ${still}, no change seen yet`)
 
-  // A cluster or job is in a run's answer only while it is flagged, so its cost afterwards is not known.
+  // A cluster or job is in a run's answer only while it is flagged, so its cost afterwards is not known. Every
+  // warehouse a run read is listed, so an unlisted one was not read (one that billed but could not be listed,
+  // or one since dropped): its finding being absent says nothing.
   if (!row) {
-    if (was !== null) return line('unmeasured', `${drafted}, and this run did not list it, so no amount is claimed.`)
+    if (was !== null || WAREHOUSE_TYPES.has(fix.resourceType)) return line('unmeasured', `${drafted}, and this run did not list it, so no amount is claimed.`)
     if (flagged) return sinceDraft < days ? waiting('still flagged') : line('unchanged', `${drafted}, and it is still flagged, so no saving is claimed.`)
     if (checkPartial(fix, view)) return notRun
     return line('unmeasured', `${drafted}, and it is no longer flagged. This check does not read its cost afterwards, so no amount is claimed.`)
