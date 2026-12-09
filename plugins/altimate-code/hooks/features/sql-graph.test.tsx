@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { sha256Hex } from '../dbt-mods-core'
 
 import { PROFILE_TYPE } from '../dbt-mods'
 import { nothingToReport } from '../inert-features'
@@ -1051,7 +1052,7 @@ test('a model only the plugin\'s own compile knows is compiled by the name that 
 
 test('a compile is read back only from the folder of the session target it ran for', async ($, on) => {
   const { clock, compiles, reads } = await start($, on, { uncompiled: true, targets: ['dev', 'prod'] })
-  const folder = (target: string) => `${SCRATCH.replace(/default$/, '')}t-${target}`
+  const folder = (target: string) => `${SCRATCH.replace(/default$/, '')}t-${sha256Hex(target)}`
   const graph = async (target: string, model: string) => {
     await $.command.run({ command: 'target', args: target, ...composer } as any)
     reads.length = 0

@@ -1967,30 +1967,31 @@ test('the /sql-graph compile selects the model and its ancestors, at the session
   const compiles = runs.filter(argv => argv[1] === 'compile')
   expect(compiles).toEqual([
     [DBT, 'compile', '--select', '+orders', '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/default`, '--log-format', 'text'],
-    [DBT, 'compile', '--select', '+orders', '--target', 'prod', '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/t-prod`, '--log-format', 'text'],
+    [DBT, 'compile', '--select', '+orders', '--target', 'prod', '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/t-${sha256Hex('prod')}`, '--log-format', 'text'],
   ])
 })
 
 test('the /sql-graph compile of each target runs in its own folder, whatever the target\'s name', async ($, on) => {
-  // `.` and `_-7b`, and `qa.eu-1` and `qa_eu-1`, are pairs a lossy name could fold together.
-  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod', 'qa.eu-1', 'qa_eu-1', '.', '_-7b'] } })
-  const folder = (target: string) => `${ROOT}/target/.altimate-plugin/sql-graph/${target}`
-  for (const [target, model] of [['prod', 'orders'], ['dev', 'fct_orders'], ['qa.eu-1', 'orders'], ['qa_eu-1', 'orders'], ['.', 'orders'], ['_-7b', 'orders']] as const) {
+  // Pairs a readable folder name would fold together: `.` and `_-7b`, `qa.eu-1` and `qa_eu-1`, and `dev` and `DEV` on a
+  // case-insensitive disk; plus a name too long for a file-name, and a target literally named `default`.
+  const long = `${'a'.repeat(126)}-`
+  const targets = ['prod', 'dev', 'DEV', 'qa.eu-1', 'qa_eu-1', '.', '_-7b', long, 'default']
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets } })
+  const folder = (tag: string) => `${ROOT}/target/.altimate-plugin/sql-graph/${tag}`
+  for (const target of targets) {
     await $.command.run({ command: 'target', args: target })
-    await $.command.run({ command: 'sql-graph', args: model })
+    await $.command.run({ command: 'sql-graph', args: 'orders' })
     await clock.settle()
   }
   const compiles = runs.filter(argv => argv[1] === 'compile')
   const pathOf = (argv: string[]) => argv[argv.indexOf('--target-path') + 1]!
-  expect(compiles.map(argv => argv[argv.indexOf('--target') + 1])).toEqual(['prod', 'dev', 'qa.eu-1', 'qa_eu-1', '.', '_-7b'])
-  expect(pathOf(compiles[0]!)).toBe(folder('t-prod'))
-  expect(pathOf(compiles[1]!)).toBe(folder('t-dev'))
-  // Any other name is its exact bytes in hex: safe for a folder, and never another target's folder.
-  expect(pathOf(compiles[2]!)).toBe(folder('x-71612e65752d31'))
-  expect(pathOf(compiles[3]!)).toBe(folder('x-71615f65752d31'))
-  expect(pathOf(compiles[4]!)).toBe(folder('x-2e'))
-  expect(pathOf(compiles[5]!)).toBe(folder('x-5f2d3762'))
-  expect(new Set(compiles.map(pathOf)).size).toBe(6)
+  expect(compiles.map(argv => argv[argv.indexOf('--target') + 1])).toEqual(targets)
+  // Each folder is the target's SHA-256: lower-case, fixed length, and its own.
+  expect(compiles.map(pathOf)).toEqual(targets.map(target => folder(`t-${sha256Hex(target)}`)))
+  expect(new Set(compiles.map(argv => pathOf(argv).toLowerCase())).size).toBe(targets.length)
+  for (const argv of compiles) expect(pathOf(argv).split('/').pop()!.length).toBeLessThan(100)
+  // No target at all is the `default` folder, which no target's hash can be.
+  expect(folder('default')).not.toBe(folder(`t-${sha256Hex('default')}`))
 })
 
 test('the /sql-graph compile writes only to the plugin\'s own folder: the project\'s manifest and its compiled SQL stay as they were', async ($, on) => {

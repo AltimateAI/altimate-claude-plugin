@@ -71,6 +71,7 @@ import {
   debugInfo,
   showArgument,
   showBody,
+  sha256Hex,
 } from './dbt-mods-core'
 
 const RESULTS_PANE = 'altimate-results'
@@ -1933,10 +1934,9 @@ const scratchCompiled = new Set<string>()
 
 /** The plugin's own folder for the model compiles at `target`: one per target, whatever characters its name has. */
 async function graphScratchOf($: EngineInterface, root: string, target: string | null): Promise<string> {
-  // A plain name (letters, digits, underscore) is kept as `t-<name>`; any other is `x-<hex of its UTF-8 bytes>`. The two forms
-  // never overlap and hex is one-to-one, so two targets never share a folder.
-  const hex = (text: string) => [...new TextEncoder().encode(text)].map(byte => byte.toString(16).padStart(2, '0')).join('')
-  const tag = target === null || target === '' ? 'default' : /^[A-Za-z0-9_]+$/.test(target) ? `t-${target}` : `x-${hex(target)}`
+  // Every target is named by the SHA-256 of its name: lower-case hex of a fixed length, so two targets never share a folder,
+  // not on a case-insensitive disk (dev and DEV) and not past the file-name length limit (a very long target name).
+  const tag = target === null || target === '' ? 'default' : `t-${sha256Hex(target)}`
   return `${await scratchOf($, root)}/sql-graph/${tag}`
 }
 
