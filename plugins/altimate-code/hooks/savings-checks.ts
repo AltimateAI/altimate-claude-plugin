@@ -32,6 +32,27 @@ export function skippedChecks(view: Pick<SavingsView, 'skipped'>): number {
 
 const skippedNames = (view: Pick<SavingsView, 'skipped'>) => view.skipped.map(one => one.replace(/ \(.*$/s, ''))
 
+/**
+ * The checks each skipped entry leaves unread, by the name altimate-code gives the entry. A Snowflake entry is
+ * named for a query, which can feed several checks, so its name need not contain any finding's title.
+ */
+const CHECKS_OF_SKIPPED: Record<string, string[]> = {
+  'Idle Cluster Detection': ['ap_idle_cluster'],
+  [JOB_CHECK]: ['jobs_on_all_purpose_compute'],
+  [PART_OF_JOB_CHECK]: ['submit_run_on_all_purpose_compute'],
+  'High Idle Time, Underutilized Cluster and the short-period signal of Downsize Warehouse': [
+    'high_idle_time',
+    'underutilized_cluster',
+    'downsize_warehouse',
+  ],
+  'Frequent Restart Overcharge': ['frequent_restart_overcharge'],
+  'The short-query signal of Downsize Warehouse': ['downsize_warehouse'],
+}
+
+/** Whether a skipped entry left the check with this id unread. */
+export const checkSkipped = (view: Pick<SavingsView, 'skipped'>, checkId: string) =>
+  skippedNames(view).some(name => CHECKS_OF_SKIPPED[name]?.includes(checkId))
+
 /** The job check read its jobs but not the submitted runs: it ran, but not in full. */
 export function jobCheckRanInPart(view: Pick<SavingsView, 'skipped'>): boolean {
   const names = skippedNames(view)

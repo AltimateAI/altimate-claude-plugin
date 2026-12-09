@@ -207,6 +207,20 @@ test('while the window still reaches back before the draft, an unchanged resourc
   expect(fixProgress(cluster, view('SMALL', 7, [{ checkId: 'c', resourceId: 'c1', resourceType: 'cluster', workspaceId: null }])).text).toBe('shared: fix drafted 2026-11-14 · measuring (3 of 7 days): still flagged, no change seen yet')
 })
 
+test('a skipped Snowflake query leaves every check it feeds unmeasured, though its entry names none of their findings', () => {
+  const periods = 'High Idle Time, Underutilized Cluster and the short-period signal of Downsize Warehouse (Insufficient privileges)'
+  const snowflake = (skipped: string) => ({ ...view('SMALL', 1), platform: 'snowflake', skipped: [skipped] }) as unknown as SavingsView
+  const idle = fix({ platform: 'snowflake', checkId: 'high_idle_time', title: 'High Warehouse Idle Time', config: null, changedSeen: '2026-11-10' })
+  expect(fixChanged(idle, snowflake(periods))).toBeNull()
+  expect(fixProgress(idle, snowflake(periods)).text).toBe('Classic: fix drafted 2026-11-01, but its check did not run in full this time, so nothing is claimed.')
+  const cluster = fix({ platform: 'snowflake', checkId: 'underutilized_cluster', title: 'Underutilized Multi-Cluster Warehouse', config: null })
+  expect(fixChanged(cluster, snowflake(periods))).toBeNull()
+  const restarts = fix({ platform: 'snowflake', checkId: 'frequent_restart_overcharge', title: 'Frequent Warehouse Restarts', config: null })
+  expect(fixChanged(restarts, snowflake('Frequent Restart Overcharge (Insufficient privileges)'))).toBeNull()
+  // A query that feeds other checks only: the idle check read everything, so its finding being gone counts.
+  expect(fixChanged(idle, snowflake('Frequent Restart Overcharge (Insufficient privileges)'))).toBe(true)
+})
+
 test('a read cut short, like a skipped check, says nothing about a finding being gone', () => {
   const cut = { ...view('SMALL', 1), limited: ['active periods'] } as SavingsView
   expect(fixChanged(fix({ checkId: 'high_idle_time', config: null }), cut)).toBeNull()

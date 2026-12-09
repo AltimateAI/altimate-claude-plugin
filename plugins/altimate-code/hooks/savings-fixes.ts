@@ -7,6 +7,7 @@
 // clearing, which usage falling can do too.
 import type { SavingsFinding, SavingsFixLine, SavingsPlatform, SavingsView, WarehouseConfig } from '../types'
 import { changedSettings, comparable, configLabel, configOf, loadConfig, SETTINGS, type Setting } from './savings-config'
+import { checkSkipped } from './savings-checks'
 import { cents, DAY_MS, OBSERVED_NOTE, oneLine, PLATFORM_NAME, windowDays } from './savings-format'
 
 /** What is kept when a fix is drafted. */
@@ -94,8 +95,12 @@ const isFlagged = (fix: FixRecord, view: SavingsView, sameCheck: boolean) =>
       (!sameCheck || !fix.checkId || one.checkId === fix.checkId),
   )
 
-/** Whether the check behind the fix did not read everything this time: its finding being absent then says nothing. */
-const checkPartial = (fix: FixRecord, view: SavingsView) => view.limited.length > 0 || view.skipped.some(one => one.includes(fix.title))
+/**
+ * Whether the check behind the fix did not read everything this time: its finding being absent then says nothing.
+ * A skipped entry counts when it names the fix's check by id, or, for a fix kept without one, by its title.
+ */
+const checkPartial = (fix: FixRecord, view: SavingsView) =>
+  view.limited.length > 0 || (fix.checkId ? checkSkipped(view, fix.checkId) : false) || view.skipped.some(one => one.includes(fix.title))
 
 /**
  * Whether this run shows the fix landed: a new size or type, or, for any other fix on a listed warehouse,
