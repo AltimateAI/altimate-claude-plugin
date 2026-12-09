@@ -28,7 +28,7 @@ Inside a Claude Code session, the same steps are `/plugin marketplace add Altima
 
 **3. Start a new Claude Code session** in your dbt project.
 
-If `claude plugin list` shows an older copy from Anthropic's directory as well, uninstall that copy with `claude plugin uninstall <plugin-id>`, using the ID the list shows.
+If `claude plugin list` shows an older copy from Anthropic's directory as well, uninstall that copy with `claude plugin uninstall <plugin-id>`, using the ID and scope the list shows (add `--scope project` or `--scope local` for a copy installed at that scope).
 
 ## Try it
 
