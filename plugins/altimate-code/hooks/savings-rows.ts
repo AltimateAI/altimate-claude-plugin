@@ -3,7 +3,7 @@
 // /savings answers. None of it queries a warehouse.
 import type { SavingsConnection, SavingsFinding, SavingsKept, SavingsPlatform, SavingsWarehouseRef } from '../types'
 import { parseDbtCommand, type DbtInvocation } from './dbt-command'
-import { amount, oneLine } from './savings-format'
+import { amount, isWarehouse, oneLine } from './savings-format'
 import { programStart, SHELLS, shellScript, simpleCommands } from './shell'
 
 const platformOfType = (type: unknown): SavingsPlatform | null => {
@@ -158,7 +158,7 @@ export function findingOn(ref: SavingsWarehouseRef, kept: Record<string, Savings
   const same = (one: SavingsFinding) =>
     ref.platform === 'databricks'
       ? one.resourceType === 'sql_warehouse' && one.resourceId === ref.warehouse
-      : (one.resourceType === 'warehouse' || one.resourceType === 'sql_warehouse') && [one.resourceId, one.matchName].some(name => name.toLowerCase() === ref.warehouse.toLowerCase())
+      : isWarehouse(one.resourceType) && [one.resourceId, one.matchName].some(name => name.toLowerCase() === ref.warehouse.toLowerCase())
   let best: SavingsFinding | null = null
   const workspaces = new Set<string>()
   for (const { view } of Object.values(kept)) {

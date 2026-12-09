@@ -6,6 +6,9 @@ import { oneLine } from './savings-text'
 export { oneLine }
 
 export const PLATFORM_NAME: Record<SavingsPlatform, string> = { databricks: 'Databricks', snowflake: 'Snowflake' }
+
+/** Whether a resource type is a warehouse: Databricks calls it `sql_warehouse`, Snowflake `warehouse`. */
+export const isWarehouse = (type: string) => type === 'sql_warehouse' || type === 'warehouse'
 export const PLATFORMS: readonly SavingsPlatform[] = ['databricks', 'snowflake']
 export const DAY_MS = 86_400_000
 

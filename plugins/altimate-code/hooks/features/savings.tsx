@@ -19,7 +19,7 @@ import { openReport } from '../open-report'
 import { changedSettings, comparable, configLabel, configOf, covers, fillUnknown, learns, loadConfig } from '../savings-config'
 import { checksNotRun, HOSTED_CHECK_COUNT, jobCheckRanInPart, LOCAL_CHECK_COUNT, nothingRan, skippedChecks } from '../savings-checks'
 import { FIX_PREFIX, fixChanged, fixConfig, fixKey, fixProgress, isFixRecord, namesOneResource, readsAllKnown, sameWorkspace, type FixRecord } from '../savings-fixes'
-import { amount, cleanText, cleanTree, combinedTotal, compared, count, DAY_MS, distinctFindingCount, dollars, findingKey, findingsTotal, known, limitedText, OBSERVED_NOTE, oneLine, PLATFORM_NAME, PLATFORMS, range, resourceKey, size, windowDays } from '../savings-format'
+import { amount, cleanText, cleanTree, combinedTotal, compared, count, DAY_MS, distinctFindingCount, dollars, findingKey, findingsTotal, isWarehouse, known, limitedText, OBSERVED_NOTE, oneLine, PLATFORM_NAME, PLATFORMS, range, resourceKey, size, windowDays } from '../savings-format'
 import { savingsReportHtml } from '../savings-report'
 import {
   type ConnectionFacts,
@@ -600,7 +600,6 @@ type ToolMetadata = {
   }
 }
 
-const isWarehouse = (type: string) => type === 'sql_warehouse' || type === 'warehouse'
 
 /** What the resource cost a day over the window: a warehouse's billed cost, else what its finding measured. */
 function dailyCostOf(finding: ToolFinding, windowCost: number | null | undefined, days: number): number | null {

@@ -8,7 +8,7 @@
 import type { SavingsFinding, SavingsFixLine, SavingsPlatform, SavingsView, WarehouseConfig } from '../types'
 import { changedSettings, comparable, configLabel, configOf, loadConfig, SETTINGS, type Setting } from './savings-config'
 import { checkSkipped } from './savings-checks'
-import { cents, DAY_MS, OBSERVED_NOTE, oneLine, PLATFORM_NAME, windowDays } from './savings-format'
+import { cents, DAY_MS, isWarehouse, OBSERVED_NOTE, oneLine, PLATFORM_NAME, windowDays } from './savings-format'
 
 /** What is kept when a fix is drafted. */
 export type FixRecord = {
@@ -37,8 +37,6 @@ export type FixRecord = {
 
 export const FIX_PREFIX = 'savings-fix:'
 
-/** The resource types a run lists in its inventory, whether flagged or not. */
-const WAREHOUSE_TYPES = new Set(['sql_warehouse', 'warehouse'])
 
 // The checks whose fix shows up as a new warehouse size or type. Any other fix (auto-suspend, a lower
 // cluster maximum) changes a setting the answers do not carry.
@@ -157,7 +155,7 @@ export function fixProgress(fix: FixRecord, view: SavingsView): SavingsFixLine {
   // warehouse a run read is listed, so an unlisted one was not read (one that billed but could not be listed,
   // or one since dropped): its finding being absent says nothing.
   if (!row) {
-    if (was !== null || WAREHOUSE_TYPES.has(fix.resourceType)) return line('unmeasured', `${drafted}, and this run did not list it, so no amount is claimed.`)
+    if (was !== null || isWarehouse(fix.resourceType)) return line('unmeasured', `${drafted}, and this run did not list it, so no amount is claimed.`)
     if (flagged) return sinceDraft < days ? waiting('still flagged') : line('unchanged', `${drafted}, and it is still flagged, so no saving is claimed.`)
     if (checkPartial(fix, view)) return notRun
     return line('unmeasured', `${drafted}, and it is no longer flagged. This check does not read its cost afterwards, so no amount is claimed.`)
