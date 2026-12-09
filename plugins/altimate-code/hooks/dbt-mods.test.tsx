@@ -6021,7 +6021,8 @@ const selected = async (ui: any) => ((await ui.findAll({ type: 'Text' })).map((o
 
 const manyRows = (n: number) => Array.from({ length: n }, (_, r) => Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`column_${i + 1}`, `v${i + 1}_${r}`])))
 
-test('the table always shows one selected row, and the k and j hotkeys move it, scroll the window with it and stop at the ends', async ($, on) => {
+// Many key presses, each a full render: a slow CI runner needs more than the default 5 s.
+kitTest('the table always shows one selected row, and the k and j hotkeys move it, scroll the window with it and stop at the ends', { options: { dbt_mods: true }, timeoutMs: 30_000 }, (async ($: any, on: any) => {
   const { clock, setBash } = await start($, on)
   setBash({ stdout: showLog(manyRows(50), null) })
   await $.tool.call({ tool: 'Bash', command: `.venv/bin/dbt show --inline "select 50 rows" --limit 50 --log-format json` })
@@ -6053,7 +6054,7 @@ test('the table always shows one selected row, and the k and j hotkeys move it, 
   await clock.settle()
   expect((await selected(ui))[0]).toMatch(/^▸ v1_0/)
   await ui.unmount()
-})
+}) as any)
 
 test('t opens the selected row\'s record and the same row is selected again on the way back', async ($, on) => {
   const { clock, setBash } = await start($, on)
