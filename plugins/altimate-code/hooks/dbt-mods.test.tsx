@@ -1,45 +1,7 @@
 import { expect, mock, test as kitTest } from 'claude-code/testing'
 
-import {
-  columnDrift,
-  undocumentedByEdit,
-  columnWidths,
-  dbtCommand,
-  dbtCommands,
-  dbtVerdict,
-  hashedEnv,
-  sha256Hex,
-  debugInfo,
-  doctorNote,
-  failuresFrom,
-  failureTouches,
-  failuresFromText,
-  logErrors,
-  profilesError,
-  clearRedactions,
-  redactionForms,
-  redactValues,
-  scrubDbt,
-  setRedactions,
-  withoutDropped,
-  withoutValueFragment,
-  modelContext,
-  modelContextNote,
-  nodeForFile,
-  projectPaths,
-  replayArgv,
-  budgetHistory,
-  dropOldest,
-  fitSaved,
-  savedRows,
-  saysFailed,
-  targetPath,
-  showArgument,
-  showPreview,
-  textTable,
-  versionInfo,
-} from './dbt-mods-core'
-import { CHECK_HOLD_MS, MANIFEST_SLICE, PROFILE_REDACT, PROFILE_TYPE, RUN_FAILURES } from './dbt-mods'
+import { columnDrift, undocumentedByEdit, columnWidths, dbtCommand, dbtCommands, dbtVerdict, hashedEnv, sha256Hex, debugInfo, doctorNote, failuresFrom, failureTouches, failuresFromText, logErrors, profilesError, clearRedactions, redactionForms, redactValues, scrubDbt, setRedactions, withoutDropped, withoutValueFragment, modelContext, modelContextNote, nodeForFile, projectPaths, replayArgv, budgetHistory, dropOldest, fitSaved, savedRows, saysFailed, targetPath, showArgument, showPreview, textTable, versionInfo } from './dbt-mods-core'
+import { CHECK_HOLD_MS, MANIFEST_SLICE, PROFILE_REDACT, PROFILE_TYPE, RUN_FAILURES } from './dbt-mods-pure'
 
 // The dbt helpers on; the lineage half reads no manifest in these tests that it would draw.
 // The kit's `$` and `on`, loosely typed: the tests drive engine events with only the fields the helpers read.

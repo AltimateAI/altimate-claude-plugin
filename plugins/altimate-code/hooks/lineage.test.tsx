@@ -4,11 +4,11 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 // off here and tested in dbt-mods.test.tsx.
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
-import { commandDir } from './bash-edits'
+import { commandDir } from './integrations'
 import { scalesLinearly } from './scaling.testkit'
 import { isApp } from './desktop-kit'
 import { buildGraph, subgraph } from './lineage-graph'
-import { colNote, desktopNote } from './lineage'
+import { colNote, desktopNote } from './lineage-pure'
 import { MANIFEST } from './lineage-graph.test'
 import { nothingToReport } from './inert-features'
 

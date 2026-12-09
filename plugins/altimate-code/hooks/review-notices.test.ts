@@ -6,7 +6,7 @@ const test = (name: string, ...rest: [Body] | [{ options?: Readonly<Record<strin
   const [config, body] = rest.length === 2 ? rest : [{ options: {} }, rest[0]]
   return kitTest(name, { ...config, options: { ...config.options, workspaceMods: true } }, body as any)
 }
-import { MAX_NAME, MAX_REASON, POLL_MS, checkOnce, decisionText, toastFor, type ReviewDecision } from './review-notices'
+import { MAX_NAME, MAX_REASON, POLL_MS, checkOnce, decisionText, toastFor, type ReviewDecision } from './integrations'
 
 const decision = (over: Partial<ReviewDecision> = {}): ReviewDecision => ({
   kind: 'skill',

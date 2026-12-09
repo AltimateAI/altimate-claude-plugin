@@ -4,8 +4,8 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 // and tested in dbt-mods.test.tsx.
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
-import { PHASE_TIMEOUT_MS } from '../tool-chain'
-import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, modelPaths, plainText, scanColumns, sentGroups } from './docs'
+import { PHASE_TIMEOUT_MS } from '../integrations'
+import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, docsModelPaths as modelPaths, plainText, scanColumns, sentGroups } from './docs-pure'
 import { nothingToReport } from '../inert-features'
 import { playsClear } from '../clear-state.testkit'
 import { statusRowShows } from '../status-row.testkit'
