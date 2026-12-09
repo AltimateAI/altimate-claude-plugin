@@ -31,7 +31,7 @@ Or run the same two steps inside a Claude Code session:
 /plugin install altimate-code@altimate-claude-plugin
 ```
 
-Then restart Claude Code. The plugin is installed for your user, so every project gets it. `--scope local` installs it for you in the current project only; `--scope project` adds it to the project's shared `.claude/settings.json`, so teammates who pull the repository get it enabled (each still needs the marketplace and the altimate-code CLI). Run `claude plugin list` to confirm that `altimate-code@altimate-claude-plugin` is listed and enabled. If the list also shows an older copy from Anthropic's directory, uninstall that copy with `claude plugin uninstall <plugin-id>`, using the ID and scope the list shows (add `--scope project` or `--scope local` for a copy installed at that scope).
+Then restart Claude Code. The plugin is installed for your user, so every project gets it. `--scope local` installs it for you in the current project only; `--scope project` adds it to the project's shared `.claude/settings.json`, so teammates who pull the repository get it enabled (each still needs the marketplace and the altimate-code CLI). Run `claude plugin list` to confirm that `altimate-code@altimate-claude-plugin` is listed and enabled. If the list also shows an older copy from Anthropic's directory, uninstall that copy with `claude plugin uninstall altimate-code@anthropic-plugin-directory` (add `--scope local` or `--scope project` if the list shows that scope). Do not use the bare name `altimate-code`: it removes the new copy, `altimate-code@altimate-claude-plugin`, instead.
 
 Recent Claude Code builds also accept a single command that adds the marketplace and installs the plugin:
 

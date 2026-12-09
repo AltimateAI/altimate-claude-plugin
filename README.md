@@ -28,7 +28,7 @@ Inside a Claude Code session, the same steps are `/plugin marketplace add Altima
 
 **3. Start a new Claude Code session** in your dbt project.
 
-If `claude plugin list` shows an older copy from Anthropic's directory as well, uninstall that copy with `claude plugin uninstall <plugin-id>`, using the ID and scope the list shows (add `--scope project` or `--scope local` for a copy installed at that scope).
+If `claude plugin list` shows an older copy from Anthropic's directory as well, uninstall that copy with `claude plugin uninstall altimate-code@anthropic-plugin-directory` (add `--scope local` or `--scope project` if the list shows that scope). Do not use the bare name `altimate-code`: it removes the new copy, `altimate-code@altimate-claude-plugin`, instead.
 
 ## Try it
 
@@ -39,7 +39,9 @@ If `claude plugin list` shows an older copy from Anthropic's directory as well, 
 
 Or ask Claude in plain language, for example: *"Trace the revenue column in fct_orders back to its sources and show which downstream models depend on it."*
 
-Source queries are read-only by default: database-enforced on Postgres, SQLite and DuckDB, classification-only elsewhere, so use a read-only database user. A few dbt helpers start the project's dbt adapter, which can write; see [How it works](./plugins/altimate-code/README.md#how-it-works) and [Data handling](./plugins/altimate-code/README.md#data-handling).
+By default, each model edit Claude makes runs `dbt show --limit 1` on your warehouse; set `dbt_mods` to false in `/config` to turn the dbt helpers off.
+
+Altimate Code's source queries are read-only by default: database-enforced on Postgres, SQLite and DuckDB, classification-only elsewhere, so use a read-only database user. This enforcement does not apply to `dbt compile` or `/dbt-show`, which run with your dbt profile's own credentials. `dbt_health`, `dbt_cost_estimate`, `/sql-graph` and `/profile-ctes` start the project's dbt adapter, which can write; see [How it works](./plugins/altimate-code/README.md#how-it-works) and [Data handling](./plugins/altimate-code/README.md#data-handling).
 
 ## Update
 
