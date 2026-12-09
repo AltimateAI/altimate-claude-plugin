@@ -3622,7 +3622,8 @@ test('two presses of the same walk key before the pane moves leave the walk live
   await ui.press({ key: 'lineage-down' })
   const settled = clock.settle()
   // Both walks have reached the held lookup before it is released.
-  for (let i = 0; i < 500 && entered < 2; i++) await new Promise(resolve => setTimeout(resolve, 2))
+  const pause = (ms: number) => new Promise<void>(resolve => (globalThis as unknown as { setTimeout: (done: () => void, ms: number) => unknown }).setTimeout(resolve, ms))
+  for (let i = 0; i < 500 && entered < 2; i++) await pause(2)
   expect(entered).toBeGreaterThanOrEqual(2)
   release()
   await settled

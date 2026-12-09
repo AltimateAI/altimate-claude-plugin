@@ -1671,7 +1671,7 @@ async function ensureRedactions($: EngineInterface, root: string, from?: Profile
 }
 
 /** The adapter type the project's profile names, from the profiles.yml dbt itself would read; a problem when it cannot be read, null when there is no such profile. */
-async function profileType($: EngineInterface, root: string): Promise<string | null | ProfileProblem> {
+export async function profileType($: EngineInterface, root: string): Promise<string | null | ProfileProblem> {
   const path = await profilesPath($, root)
   if (!path) return null
   // Whatever stops the parser (no interpreter, no PyYAML, a file it cannot read) is "could not tell", never a guess.

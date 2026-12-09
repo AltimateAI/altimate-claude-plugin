@@ -5,7 +5,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { SqlGraphView } from '../types'
 import { normalize, projectRoot, projectsBelow } from './bash-edits'
-import { runDbtSubcommand } from './dbt-mods'
+import { profileType, runDbtSubcommand } from './dbt-mods'
 import { manifestFile, projectName } from './package-runner'
 import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
 import { bracketNames, type Fold, nameKey } from './sql-graph-view'
@@ -127,7 +127,10 @@ async function manifestOf($: EngineInterface, root: string): Promise<string> {
 /** Whether the manifest the project at `root` writes comes from an adapter that quotes names in brackets; false when there is no manifest to say. */
 export async function manifestBrackets($: EngineInterface, root: string): Promise<boolean> {
   const loaded = await load($, await manifestOf($, root)).catch(() => null)
-  return loaded !== null && loaded !== 'large' && loaded.brackets
+  if (loaded !== 'large') return loaded !== null && loaded.brackets
+  // A manifest too large to read here: the adapter comes from the profile dbt would use.
+  const type = await profileType($, root).catch(() => null)
+  return bracketNames(typeof type === 'string' ? type : null)
 }
 
 /** Whether the manifest of the project a model file is in comes from an adapter that quotes names in brackets. */

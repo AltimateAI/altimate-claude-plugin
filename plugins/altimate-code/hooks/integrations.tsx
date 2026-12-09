@@ -726,6 +726,8 @@ export const register: Register = (on, options) => {
 
   on('session.attach', async ($, e, next) => {
     await startScansOnAttach($, e.surface, workspaceMods)
+    // The desktop app starts its session non-interactively and attaches: it is told here, once, as the terminal is at its start.
+    if (!workspaceMods && workspaceModsUnset(options)) await workspaceModsNotice($).catch(() => null)
     return next(e)
   })
 

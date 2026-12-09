@@ -186,6 +186,19 @@ kitTest('a user with stored integrations state and the switch unset is told once
   expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(1)
 })
 
+kitTest('the desktop app, which starts its session non-interactively and attaches, is told once too', { options: { dbt_mods: false } }, async ($: any, on: any) => {
+  const clock = mock.clock(on)
+  const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
+  on('session.attach', (_: unknown, e: { clientId: string }) => ({ clientId: e.clientId }))
+  await $.session.start({ cwd: '/repo', surface: null, isInteractive: false })
+  await clock.settle()
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' })
+  await clock.settle()
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop:second' })
+  await clock.settle()
+  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(1)
+})
+
 kitTest('the notice is not shown when the switch is set, either way', { options: { dbt_mods: false, workspaceMods: false } }, async ($: any, on: any) => {
   const clock = mock.clock(on)
   const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
