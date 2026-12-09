@@ -99,7 +99,7 @@ You can choose `--yolo` for one run by asking for it in that request. Claude exp
 
 > **Warning:** with `--yolo`, altimate-code approves every permission prompt itself for that run. It can then edit and delete files, run shell commands and write to your warehouse without asking you. Only your explicit deny rules still apply, and `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE` stay blocked. Use it only in a project and with warehouse credentials where you accept those changes, and review what it did before you deploy anything.
 
-The data tools (MCP tools and `tool run`) are read-only unless you approve a write for one call (`--allow-write`).
+When Claude calls the data tools itself (MCP tools and `tool run`), they are read-only unless you approve a write for that call (`--allow-write`). The plugin's own dbt helpers (cost check, project health, CTE timing and the large-manifest SQL graph) run with `--allow-write` themselves, as described under [Cost, health, comments and more](#cost-health-comments-and-more).
 
 ## Use an Altimate workspace
 
