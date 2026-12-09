@@ -28,3 +28,16 @@ jobs:
             bash "$t"
             echo "::endgroup::"
           done
+
+  mod-tests:
+    # The plugin's own tests (plugins/altimate-code/hooks/**/*.test.ts[x]) run in Claude Code's mod test runner.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+      - name: Run the mod tests
+        run: claude plugin test plugins/altimate-code

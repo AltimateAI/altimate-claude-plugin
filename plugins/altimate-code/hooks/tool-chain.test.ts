@@ -236,7 +236,7 @@ test('plain facts go to the status row; only a problem is pinned, which the engi
   const healthy = { integrations: '⚡ Altimate · 2 connected · 1 found', defer: 'target: dev', cost: 'scan ≈ 12 GB' }
   expect(isStatusProblem(healthy)).toBe(false)
   expect(plainStatusLine(healthy)).toBe('⚡ Altimate · 2 connected · 1 found · target: dev · scan ≈ 12 GB')
-  for (const sick of [{ integrations: '⚡ Altimate · 1 needs attention' }, { altimateCode: 'old' }, { health: '2 health issues' }, { cost: `${COST_HELD} ≈ 12 GB` }]) {
+  for (const sick of [{ integrations: '⚡ Altimate · 1 needs attention' }, { altimateCode: 'old' }, { health: '2 health issues' }, { cost: `${COST_HELD} ≈ 12 GB` }] as Record<string, string>[]) {
     expect(isStatusProblem(sick)).toBe(true)
     expect(plainStatusLine(sick)).toBeUndefined()
   }

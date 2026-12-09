@@ -578,7 +578,7 @@ test('terminal: the selection follows the focus ring; enter shows the CTE\'s own
   const keyOf = async (name: string) => ((await ui.findAll({ type: 'Button' })) as any[]).map(one => String(one.key)).find(key => key.includes(`-${name}-`))!
   expect(await ui.find({ type: 'Text', text: /^customers.sql · 3 CTEs$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^▸ payments / })).toBeDefined()
-  await $.ui.focus({ requestId: 'altimate-cte-profile', key: await keyOf('orders') })
+  await $.ui.focus({ requestId: 'altimate-cte-profile', key: await keyOf('orders') } as any)
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /^▸ orders / })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'orders · line 2 · medium' })).toBeDefined()

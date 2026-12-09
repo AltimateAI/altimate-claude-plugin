@@ -834,7 +834,7 @@ test('a build that failed in two models shows the error of this one', async ($, 
   await ui.unmount()
 })
 
-const textsOf = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((one: { text?: string }) => one.text ?? '')
+const textsOf = async (ui: any): Promise<string[]> => (await ui.findAll({ type: 'Text' })).map((one: { text?: string }) => one.text ?? '')
 
 test('state by state: mapped and writing, then written and not compiled with Compile, then created, then failed', async ($, on) => {
   const state = { out: { stdout: FAILED, isError: true } as { stdout: string; isError?: boolean } }
@@ -941,7 +941,7 @@ for (const columns of [60, 100]) {
     const { clock } = await start($, on, { mappings, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
     await run($, 'order_totals q.sql')
     await clock.settle()
-    const pane = { ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'terminal' }
+    const pane = { ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'terminal' as const }
     const check = async (label: string) => {
       const ui = await $.ui.mount(pane)
       for (const text of await textsOf(ui)) expect(text.length, `${label}: ${text}`).toBeLessThanOrEqual(columns)

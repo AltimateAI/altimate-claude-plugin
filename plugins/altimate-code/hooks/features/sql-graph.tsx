@@ -9,7 +9,7 @@ import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
 import type { SqlGraphState, SqlGraphView } from '../../types'
-import { later, within } from '../altimate-cli'
+import { later, runTool, within } from '../altimate-cli'
 import { normalize, projectRoot } from '../bash-edits'
 import { localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
@@ -28,6 +28,9 @@ const COMMAND = 'sql-graph'
 // How long /sql-graph waits for the graph before it replies without it; the pane shows it when it lands.
 const COMMAND_WAIT_MS = 2_000
 const PANE_SIZE = { columns: 100, rows: 30 }
+// The most a graph read through altimate-code may take: the tool starts the dbt adapter.
+const TOOL_BUDGET_MS = 150_000
+const FROM_TOOL = 'This graph comes from altimate-code: the manifest is over 4 MiB, more than can be read here.'
 
 const stateAtom = atom({ plugin: 'altimate-code', key: 'sqlGraph' } as const, null, { shape: 'sql-graph-1' })
 
@@ -184,7 +187,28 @@ async function showing($: EngineInterface, request: number, change: Partial<NonN
   await merge($, prev => (prev.shown?.request === request ? { ...prev, shown: { ...prev.shown, ...change } } : prev))
 }
 
-/** Builds the model's graph from its compiled SQL, on this machine, and puts it, or why there is none, in the pane. */
+/** Asks altimate-code for the model's graph, for a manifest too large to read here. It gives no line numbers, so none are shown; a refusal is shown as the tool gave it. */
+async function loadFromTool($: EngineInterface, request: number, model: string): Promise<'shown' | 'failed'> {
+  const until = (await $.clock.now()) + TOOL_BUDGET_MS
+  // The tool starts the dbt adapter, so it needs write permission: it goes through the CLI.
+  const result = await runTool($, 'dbt_sql_graph', { model }, { write: true, until })
+  const meta = result.metadata as { success?: boolean; error?: string; nodes?: SqlGraphView['nodes']; edges?: SqlGraphView['edges'] } | null
+  if (!result.ok || !meta?.success || !Array.isArray(meta.nodes) || !Array.isArray(meta.edges)) {
+    // The tool's own reason comes before the CLI's generic output.
+    const reason = typeof meta?.error === 'string' ? meta.error : ''
+    await showing($, request, { loading: false, message: plain(reason || result.text || `No SQL graph for ${model}.`) })
+    return 'failed'
+  }
+  // A node the render reads must be well formed: others are dropped, not thrown on.
+  const nodes = meta.nodes.filter(
+    n => n && typeof n === 'object' && typeof n.id === 'string' && typeof n.name === 'string' && typeof n.type === 'string',
+  ).map(n => ({ ...n, sql: typeof n.sql === 'string' ? n.sql : '', columns: Array.isArray(n.columns) ? n.columns : [] }))
+  const edges = meta.edges.filter(e => Array.isArray(e) && e.length === 2 && e.every(x => typeof x === 'string'))
+  await showing($, request, { loading: false, graph: { nodes, edges }, file: null, spans: {}, note: null, source: 'tool' })
+  return 'shown'
+}
+
+/** Builds the model's graph from its compiled SQL, on this machine, and puts it, or why there is none, in the pane. A manifest over 4 MiB is asked of altimate-code instead. */
 async function load($: EngineInterface, model: string): Promise<'shown' | 'failed' | 'replaced'> {
   const request = ++latestRequest
   await merge($, prev => ({ ...prev, shown: { model, request, graph: null, loading: true, message: null, selected: null } }))
@@ -193,7 +217,9 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
     // The model's own file, when Claude read it: it says which project and which file, and each CTE's lines there, as written.
     const own = await resolveModelFile($, model, null, readsAtStart(model)).catch(() => null)
     const built = await localGraph($, model, own)
-    if (!('graph' in built)) {
+    if ('tooLarge' in built) {
+      outcome = await loadFromTool($, request, model)
+    } else if (!('graph' in built)) {
       await showing($, request, { loading: false, message: plain(built.message) })
     } else {
       const nodes = built.graph.nodes
@@ -202,7 +228,7 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
       const text = own && (await projectRoot($, own, true).catch(() => null)) === normalize(built.root) ? await $.fs.read(own).catch(() => null) : null
       const spans: Record<string, { start: number; end: number; text: string }> = {}
       if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name, undefined, built.brackets); if (span) spans[node.id] = span }
-      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: null })
+      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: null, source: 'local' })
       outcome = 'shown'
     }
   } catch (error) {
@@ -322,7 +348,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const sqlOpen = scroll?.request === shown.request && scroll.open === true
   // The footer's widest form, to reserve the rows it takes at this width: title, table header and the footer (and its blank line above) are always drawn, so are the notes when there are any.
   const footerWidth = cellWidth(`esc close · ↑↓ nodes · p: SQL ▲ n: SQL ▼ · c: copy · a: ask Claude about ${what}`) + 8
-  const fixed = 2 + 1 + Math.max(1, Math.ceil(footerWidth / Math.max(1, columns))) + (graph.incomplete ? 1 : 0) + (shown.note ? 1 : 0)
+  const fixed = 2 + 1 + Math.max(1, Math.ceil(footerWidth / Math.max(1, columns))) + (graph.incomplete ? 1 : 0) + (shown.note ? 1 : 0) + (shown.source === 'tool' ? 1 : 0)
   const budget = paneBudget({ height, fixed, nodes: table.lines.length, columns: chosen?.columns.length ?? 0, reads: !!fullReads, sqlTotal: sqlRows.length, hasChosen: !!chosen, sqlOpen })
   const sources = chosen && budget.detail ? columnSources(chosen, inputs, budget.columnRows, columns - 4) : []
   const mine = chosen && scroll?.request === shown.request && scroll.node === chosen.id ? scroll.from : 0
@@ -378,6 +404,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
         </Box>
       ) : null}
       {graph.incomplete ? <Text key="incomplete" dimColor>{fitMiddle(INCOMPLETE, columns)}</Text> : null}
+      {shown.source === 'tool' ? <Text key="from-tool" dimColor>{fitMiddle(FROM_TOOL, columns)}</Text> : null}
       {shown.note ? <Text key="note" color="success">{fitMiddle(shown.note, columns)}</Text> : null}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
         <Text dimColor>{`esc close · ↑↓ nodes${clipped || (budget.sqlHidden && budget.canOpen) ? ' ·' : ''}`}</Text>
@@ -478,6 +505,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
         ) : <Text dimColor>Select a CTE to see its SQL.</Text>,
       })}
       {graph.incomplete ? <Text key="incomplete" dimColor>{INCOMPLETE}</Text> : null}
+      {shown.source === 'tool' ? <Text key="from-tool" dimColor>{FROM_TOOL}</Text> : null}
     </Box>
   )
 }

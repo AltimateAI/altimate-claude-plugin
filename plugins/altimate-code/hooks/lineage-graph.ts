@@ -623,8 +623,8 @@ export function selectItems(sql: string, brackets = false): Map<string, string> 
     const jinja = rest.startsWith('{{') || rest.startsWith('{%') ? sql.slice(i, jinjaEnd(sql, i)) : null
     const whole = jinja ? [jinja] : /^('(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`)/.exec(rest) ?? (brackets ? bracket.exec(sql) : null)
     if (whole) {
-      tokens.push({ text: whole[0], depth, word: null })
-      i += whole[0].length
+      tokens.push({ text: whole[0]!, depth, word: null })
+      i += whole[0]!.length
       continue
     }
     const word = /^[A-Za-z_]\w*/.exec(rest)

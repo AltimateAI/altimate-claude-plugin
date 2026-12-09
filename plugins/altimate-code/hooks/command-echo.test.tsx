@@ -20,7 +20,7 @@ for (const [index, commands] of GROUPS.entries()) {
     on('command.register', () => ({ value: { command: 'x' } }))
     on('ui.status', () => ({ value: undefined }))
     on('ui.log', () => ({ value: undefined }))
-    on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not this test' } }))
+    on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not this test', isStdoutTruncated: false, isStderrTruncated: false } }))
     on('command.run', (_, e) => {
       reached.push(`${e.command} ${e.args}`)
       return { text: '' }

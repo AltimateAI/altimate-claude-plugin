@@ -22,7 +22,7 @@ const COMPILED = `with paid as (
 select order_id, amount from paid`
 const MODELS: [string, string][] = [['fct_orders', 'models/fct_orders.sql'], ['orders', 'models/orders.sql'], ['v', 'models/v.sql'], ['x', 'models/x.sql'], ['d', 'models/d.sql'], ['n', 'models/n.sql'], ['p', 'models/p.sql'], ['dim_a', 'models/marts/dim_a.sql']]
 
-type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string }
+type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
@@ -66,7 +66,7 @@ async function start($: any, on: any, options: Options = {}) {
   })
   const compiledAt = `${ROOT}/target/compiled/shop/`
   on('fs.stat', (_: unknown, e: { path: string }) => {
-    if (e.path === `${ROOT}/target/manifest.json` && !options.noManifest) return { value: { kind: 'file', size: manifest.length, mtimeMs: 1500 } }
+    if (e.path === `${ROOT}/target/manifest.json` && !options.noManifest) return { value: { kind: 'file', size: options.size ?? manifest.length, mtimeMs: 1500 } }
     if (e.path.startsWith(compiledAt)) return { value: { kind: 'file', size: 100, mtimeMs: 2000 } }
     if (e.path.startsWith(`${ROOT}/models/`)) return { value: { kind: 'file', size: 100, mtimeMs: 1000 } }
     throw new Error('ENOENT')
@@ -107,6 +107,11 @@ async function start($: any, on: any, options: Options = {}) {
     if (command !== 'tool') return { value: { exitCode: 1, stdout: '', stderr: 'not this test' } }
     tools.push([...e.argv])
     if (e.argv.some(one => /^(dbt_sql_graph|dbt_cte_profile)$/.test(one))) cli.push([...e.argv])
+    if (e.argv.includes('dbt_sql_graph')) {
+      if (options.tool === 'refuse') return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: 'Not available: out of credits', metadata: { success: false, error: 'Not available: out of credits' } }), stderr: '' } }
+      if (options.tool === 'fail') return { value: { exitCode: 1, stdout: '', stderr: 'altimate-code is not installed' } }
+      if (options.size !== undefined) return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: 'SQL graph for fct_orders', metadata: { success: true, nodes: GRAPH.nodes, edges: GRAPH.edges } }), stderr: '' } }
+    }
     return { value: { exitCode: 1, stdout: '', stderr: 'no tool is run for a SQL graph' } }
   })
   on('tool.call', () => ({ result: { ok: true } }))
@@ -336,6 +341,52 @@ test('without a name /sql-graph shows the model Claude last read; with none read
   expect((await $.command.run({ command: 'sql-graph', args: '', ...composer } as any)).text).toBe('The SQL graph for fct_orders is open.')
 })
 
+const OVER = 5 * 1024 * 1024
+
+test('a manifest over 4 MiB asks altimate-code for the graph, shows it, and says it comes from there', async ($, on) => {
+  const { clock, cli, reads } = await start($, on, { size: OVER })
+  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(reply.text).toBe('The SQL graph for fct_orders is open.')
+  expect(cli.length).toBe(1)
+  expect(cli[0]).toContain('dbt_sql_graph')
+  expect(reads).not.toContain(`${ROOT}/target/manifest.json`)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(nodeKeys(await ui.findAll({ type: 'Button' }))).toEqual(['node-orders', 'node-paid', 'node-fct_orders'])
+  expect(await ui.find({ type: 'Text', text: /comes from altimate-code/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a manifest over 4 MiB that altimate-code refuses shows the refusal, not a size message', async ($, on) => {
+  const { clock } = await start($, on, { size: OVER, tool: 'refuse' })
+  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(reply.text).toBe('Not available: out of credits')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: 'Not available: out of credits' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /4 MiB/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a manifest over 4 MiB with altimate-code unavailable shows the CLI failure', async ($, on) => {
+  const { clock } = await start($, on, { size: OVER, tool: 'fail' })
+  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(reply.text).not.toMatch(/4 MiB/)
+  expect(reply.text).toMatch(/altimate-code|SQL graph/)
+})
+
+test('a manifest of 4 MiB or less never calls the tool', async ($, on) => {
+  const { clock, cli } = await start($, on, { size: 4 * 1024 * 1024 })
+  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(reply.text).toBe('The SQL graph for fct_orders is open.')
+  expect(cli).toEqual([])
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /comes from altimate-code/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('a project that cannot be found is the pane\'s message and the command\'s reply', async ($, on) => {
   const { clock } = await start($, on, { noProject: true })
   const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
@@ -515,7 +566,7 @@ test('terminal: the selection follows the focus ring, and copy and ask act on th
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await $.ui.focus({ requestId: 'altimate-sql-graph', key: 'node-final' })
+  await $.ui.focus({ requestId: 'altimate-sql-graph', key: 'node-final' } as any)
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /^▸ .*fct_orders\s+final select/ })).toBeDefined()
   await ui.press({ key: 'node-cte:paid' })

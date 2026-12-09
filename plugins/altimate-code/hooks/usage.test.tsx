@@ -1,9 +1,10 @@
 import { expect, mock, test as kitTest } from 'claude-code/testing'
 
 // Only the team-comments tests need the switch that shows the Mods which need a linked Altimate workspace; the others run with the default settings.
-const test = (name: string, ...rest: any[]) => {
-  const [config, body] = rest.length === 2 ? rest : [{}, rest[0]]
-  return kitTest(name, /comment|each panel and command|cannot open|could not place/i.test(name) ? { ...config, options: { ...config.options, workspaceMods: true } } : config, body)
+type Body = Parameters<typeof kitTest>[1]
+const test = (name: string, ...rest: [Body] | [{ options?: Readonly<Record<string, string | number | boolean | readonly string[]>> }, Body]) => {
+  const [config, body] = rest.length === 2 ? rest : [{ options: {} }, rest[0]]
+  return kitTest(name, /comment|each panel and command|cannot open|could not place/i.test(name) ? { ...config, options: { ...config.options, workspaceMods: true } } : config, body as any)
 }
 
 import { nothingToReport } from './inert-features'

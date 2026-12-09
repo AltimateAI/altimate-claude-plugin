@@ -579,14 +579,14 @@ test('desktop: the band names the column and offers Review, with Dismiss as the 
 
 test('/propagate posts no transcript line on an app and keeps its line on the terminal', async ($, on) => {
   const app = await start($, on, { surfaces: ['desktop'] })
-  const quiet: any = await $.command.run({ command: 'propagate' })
+  const quiet: any = await $.command.run({ command: 'propagate', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
   expect(quiet.text).toBeUndefined()
   await app.clock.settle()
 })
 
 test('/propagate keeps its transcript line on the terminal', async ($, on) => {
   await start($, on)
-  const loud: any = await $.command.run({ command: 'propagate' })
+  const loud: any = await $.command.run({ command: 'propagate', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
   expect(loud.text).toContain('Nothing to copy right now')
 })
 
@@ -972,7 +972,7 @@ for (const [label, between, expected] of [
 const BY_NAME = (first: string, second: string, latest = '') =>
   `models:\n  - name: orders\n${latest}    versions:\n      - v: ${first}\n        columns:\n          - name: status\n            description: ${first}\n      - v: ${second}\n        columns:\n          - name: status\n            description: ${second}\n`
 
-for (const [first, second] of [['alpha', 'beta'], ['beta', 'alpha']]) {
+for (const [first, second] of [['alpha', 'beta'], ['beta', 'alpha']] as const) {
   test(`non-numeric versions are ordered as strings, so beta is latest declared ${first} first`, () => {
     expect(columnDescriptions(BY_NAME(first, second)).get('orders.status')).toBe('beta')
     const changed = changedDescriptions(BY_NAME(first, second), BY_NAME(first, second).replace('description: beta', 'description: Edited'))
@@ -1273,7 +1273,7 @@ test('a background trace refused for credits says so in a toast, with no status 
 
 test('/propagate does not say the pane opened when Claude Code could not place it', async ($, on) => {
   const { clock } = await start($, on, { unplaced: true })
-  const reply: any = await $.command.run({ command: 'propagate' })
+  const reply: any = await $.command.run({ command: 'propagate', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
   expect(reply.text).toBe('Could not open Altimate docs: Error: no room for a pane')
   await clock.settle()
 })
@@ -2342,7 +2342,7 @@ test('an upstream column the current schema file lists without a description doe
   const files: Record<string, string> = { [`${ROOT}/models/staging/new.yml`]: 'models:\n  - name: stg_orders\n    columns:\n      - name: status\n' }
   Object.defineProperty(files, `${ROOT}/models/staging/old.yml`, { enumerable: true, get: () => { throw new Error('ENOENT') } })
   const listing = { [`${ROOT}/models`]: [{ name: 'staging', kind: 'dir' }], [`${ROOT}/models/staging`]: [{ name: 'new.yml', kind: 'file' }] }
-  const manifest = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '' })
+  const manifest: Record<string, Record<string, unknown>> = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '' })
   manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], patch_path: 'shop://models/staging/old.yml', columns: { status: { name: 'status', description: 'Old manifest text.' } } }
   await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE(), manifest, compiledSql: 'select status from "db"."main"."stg_orders"', files, listing })
   const out: any = await propagate($, 'orders.status')

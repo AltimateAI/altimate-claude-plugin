@@ -5625,7 +5625,7 @@ test('desktop: the doctor lists its checks as a table, the fix not as arrow text
 // ─── Desktop panes, bands and toasts ─────────────────────────────────────────────────────────────
 
 const label = (found: any) => (found?.props?.label as string | undefined)
-const bundle = async (ui: any, type = 'Text') => (await ui.findAll({ type })).map((one: any) => String(one.text ?? one.props?.label))
+const bundle = async (ui: any, type = 'Text'): Promise<string[]> => (await ui.findAll({ type })).map((one: any) => String(one.text ?? one.props?.label))
 
 test('desktop: Query results has a header with the query, rows and time, Run again and Bookmark as secondary, a table and Recent queries', async ($, on) => {
   const { clock, setBash } = await start($, on)
@@ -5752,7 +5752,7 @@ test('desktop: the doctor header says all checks passed or the problem count; th
   expect(label(await ok.find({ key: 'doctor-recheck' }))).toBe('Check environment again')
   expect(((await ok.find({ key: 'doctor-recheck' })) as any).props.variant).toBe('secondary')
   expect(await ok.find({ key: 'doctor-connection' })).toBeUndefined()
-  expect((await ok.findAll({ type: 'Button' })).map(one => label(one))).toEqual(['Check environment again'])
+  expect((await ok.findAll({ type: 'Button' })).map((one: any) => label(one))).toEqual(['Check environment again'])
   await ok.unmount()
 })
 
@@ -5975,7 +5975,7 @@ const pressHotkey = async (ui: any, hotkey: string, clock: any) => {
   await ui.press({ key: button.key })
   await clock.settle()
 }
-const selected = async (ui: any) => ((await ui.findAll({ type: 'Text' })).map((one: any) => one.text as string).filter(text => /^▸ /.test(text)))
+const selected = async (ui: any) => ((await ui.findAll({ type: 'Text' })).map((one: any) => one.text as string).filter((text: string) => /^▸ /.test(text)))
 
 const manyRows = (n: number) => Array.from({ length: n }, (_, r) => Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`column_${i + 1}`, `v${i + 1}_${r}`])))
 

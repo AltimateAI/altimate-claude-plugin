@@ -1108,13 +1108,13 @@ test('desktop: with no run the pane says what fills it', async ($, on) => {
 
 test('/runs posts no transcript line on an app and keeps its line on the terminal', async ($, on) => {
   await start($, on, () => view('inv-1'), { surfaces: ['desktop'] })
-  const app: any = await $.command.run({ command: 'runs' })
+  const app: any = await $.command.run({ command: 'runs', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
   expect(app.text).toBeUndefined()
 })
 
 test('/runs keeps its transcript line on the terminal', async ($, on) => {
   await start($, on, () => view('inv-1'))
-  const reply: any = await $.command.run({ command: 'runs' })
+  const reply: any = await $.command.run({ command: 'runs', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
   expect(reply.text).toBe('The dbt runs are open.')
 })
 
@@ -1264,7 +1264,7 @@ test('terminal: a run with no failure has no re-run failed key, and the list row
 
 test('warnings beyond the retained rows are still counted as warnings, not as passed', () => {
   const rows: Row[] = Array.from({ length: MAX_ROWS + 10 }, (_, i) => [`model.shop.w${i}`, 'warn', null])
-  const run = toRecord({ ...(view('inv-w', rows, 'build', AFTER) as any), passed: MAX_ROWS + 10 } as any, { commandLine: 'dbt build', retryLine: null }, true)!
+  const run = toRecord({ ...(view('inv-w', rows, 'build', AFTER) as any), passed: MAX_ROWS + 10 } as any, { commandLine: 'dbt build', retryLine: '' }, true)!
   expect(outcomeParts(run).map(part => part.text)).toEqual([`! ${MAX_ROWS + 10} warn`])
 })
 
@@ -1335,7 +1335,7 @@ test('terminal: two runs of one command with the same counts are two rows, each 
 
 test('/runs does not say the pane is open when Claude Code could not place it', async ($, on) => {
   await start($, on, () => view('inv-1'), { unplaced: true })
-  const reply: any = await $.command.run({ command: 'runs' })
+  const reply: any = await $.command.run({ command: 'runs', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
   expect(reply.text).toBe('Could not open the dbt runs: Error: no room for a pane')
 })
 
@@ -1344,7 +1344,7 @@ test('a profile value in a failure message is not kept in the run and not sent b
   const message = `Database Error: password ${value} was rejected`
   setRedactions('/profile-of-another-project', [value])
   try {
-    const run = toRecord(view('inv-secret', [['model.shop.orders', 'error', message]]) as any, { commandLine: 'dbt build', retryLine: null }, true)!
+    const run = toRecord(view('inv-secret', [['model.shop.orders', 'error', message]]) as any, { commandLine: 'dbt build', retryLine: '' }, true)!
     expect(JSON.stringify(run)).not.toContain(value)
     // A run stored before messages were cleaned still holds the value.
     const stored = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message }]
@@ -1362,7 +1362,7 @@ test('a value the CLI cut at its message limit leaves no start of it in the run'
   try {
     // What the CLI sends: the message cut to 2000 characters, through the value.
     const sent = `Database Error: token ${value}`.slice(0, 2000)
-    const run = toRecord(view('inv-cut', [['model.shop.orders', 'error', sent]]) as any, { commandLine: 'dbt build', retryLine: null }, true)!
+    const run = toRecord(view('inv-cut', [['model.shop.orders', 'error', sent]]) as any, { commandLine: 'dbt build', retryLine: '' }, true)!
     expect(run.rows[0]!.message).not.toContain(value.slice(0, 20))
     expect(run.rows[0]!.message).toContain('Database Error')
   } finally {
@@ -1376,7 +1376,7 @@ test('a value cut by the CLI and marked with its ellipsis leaves no start of it 
   try {
     // The CLI's exact output: the first 2000 characters and a trailing mark.
     const sent = `${`Database Error: token ${value}`.slice(0, 2000)}…`
-    const run = toRecord(view('inv-cut-mark', [['model.shop.orders', 'error', sent]]) as any, { commandLine: 'dbt build', retryLine: null }, true)!
+    const run = toRecord(view('inv-cut-mark', [['model.shop.orders', 'error', sent]]) as any, { commandLine: 'dbt build', retryLine: '' }, true)!
     expect(run.rows[0]!.message).not.toContain(value.slice(0, 20))
     expect(run.rows[0]!.message).toContain('Database Error')
     // A run stored before: cut at 300 characters with the mark.
@@ -1406,7 +1406,7 @@ test('a value that starts another held value leaves no tail of the longer one in
   try {
     for (const mark of ['', '…']) {
       const sent = `${`Database Error: token ${longer}`.slice(0, 2000)}${mark}`
-      const run = toRecord(view('inv-overlap', [['model.shop.orders', 'error', sent]]) as any, { commandLine: 'dbt build', retryLine: null }, true)!
+      const run = toRecord(view('inv-overlap', [['model.shop.orders', 'error', sent]]) as any, { commandLine: 'dbt build', retryLine: '' }, true)!
       expect(run.rows[0]!.message).not.toContain('x1y2z3')
       expect(run.rows[0]!.message).toContain('Database Error')
       const legacy = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: `${`Database Error: token ${longer}`.slice(0, 300)}${mark}` }]
@@ -1421,7 +1421,7 @@ test('a secret in an environment assignment before dbt is not sent by Explain af
   const value = 'synthetic-env-value-1234'
   const rows = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
   setRedactions('/profile', [value])
-  const run = toRecord(view('inv-env', [['model.shop.orders', 'error', 'boom']]) as any, { commandLine: `cd '/shop' && VALUE=${value} OTHER="a b ${value}" dbt build`, retryLine: null }, true)!
+  const run = toRecord(view('inv-env', [['model.shop.orders', 'error', 'boom']]) as any, { commandLine: `cd '/shop' && VALUE=${value} OTHER="a b ${value}" dbt build`, retryLine: '' }, true)!
   // A fresh process: nothing is held to cut the value out with.
   clearRedactions()
   const prompt = explainPrompt(run.commandLine, rows)
@@ -1442,16 +1442,16 @@ test('environment values are masked after a cd into a folder whose quoted name h
 test('a run longer than the rows the CLI sends does not read as a clean pass when warnings could be among the rest', () => {
   const rows: Row[] = Array.from({ length: MAX_ROWS }, (_, i) => [`model.shop.ok${i}`, 'success', null])
   const full = view('inv-cut', rows) as any
-  const run = toRecord({ ...full, total: MAX_ROWS + 1, passed: MAX_ROWS + 1 }, { commandLine: 'dbt build', retryLine: null }, true)!
+  const run = toRecord({ ...full, total: MAX_ROWS + 1, passed: MAX_ROWS + 1 }, { commandLine: 'dbt build', retryLine: '' }, true)!
   expect(outcomeParts(run).map(part => part.text).join(' ')).toContain('some may warn')
-  const whole = toRecord(full, { commandLine: 'dbt build', retryLine: null }, true)!
+  const whole = toRecord(full, { commandLine: 'dbt build', retryLine: '' }, true)!
   expect(outcomeParts(whole).map(part => part.text)).toEqual([`✓ ${MAX_ROWS} passed`])
 })
 
 test('a truncated run says some may warn in the header, the list rows and the line Claude gets, on both surfaces', async ($, on) => {
   const rows: Row[] = Array.from({ length: MAX_ROWS }, (_, i) => [`model.shop.ok${i}`, 'success', null])
   const sent = { ...(view('inv-cut', rows) as any), total: MAX_ROWS + 1, passed: MAX_ROWS + 1 }
-  expect(summaryLine(toRecord(sent, { commandLine: 'dbt build', retryLine: null }, true)!)).toContain('some may warn')
+  expect(summaryLine(toRecord(sent, { commandLine: 'dbt build', retryLine: '' }, true)!)).toContain('some may warn')
   await start($, on, () => sent)
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })

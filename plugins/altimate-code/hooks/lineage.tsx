@@ -2118,7 +2118,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       const reachCard = (key: string) => (
         <Box key={key} flexDirection="column" rowGap={0}>
           {reach ? (
-            <>
+            <Box flexDirection="column" rowGap={0}>
               <Text weight="bold">
                 {column} · used by {plural(reach.models.length, 'model')}
                 {reach.uncertain.length + reach.untraced.length > 0 ? ` (+${reach.uncertain.length + reach.untraced.length} may)` : ''} ·{' '}
@@ -2151,7 +2151,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
                   {reach.models.length > 6 ? `, +${reach.models.length - 6}` : ''}
                 </Text>
               ) : null}
-            </>
+            </Box>
           ) : focus.via === 'sql' ? (
             <Box flexDirection="row" flexWrap="wrap" columnGap={1} alignItems="center">
               <Text dimColor>Column reach needs a compiled manifest.</Text>

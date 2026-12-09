@@ -912,7 +912,7 @@ test('/integrations restore says why when the status could not be read, not that
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('store.get', () => ({ value: undefined }))
   on('store.set', () => ({ value: undefined }))
-  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'altimate broke\n' } }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'altimate broke\n', isStdoutTruncated: false, isStderrTruncated: false } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
   const reply: any = await $.command.run({ command: 'integrations', args: 'restore', origin: { kind: 'composer' } } as any)
@@ -1042,9 +1042,9 @@ test('a second app attaching does not scan again, and a session with no attach d
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('session.attach', (_: unknown, e: { clientId: string }) => ({ clientId: e.clientId }))
   on('store.get', () => ({ value: undefined }))
-  on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
+  on('process.run', (_, e) => {
     if (e.argv.includes('detect')) scans++
-    return { value: { exitCode: 0, stdout: JSON.stringify({ workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers: FOUND }), stderr: '' } }
+    return { value: { exitCode: 0, stdout: JSON.stringify({ workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers: FOUND }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   await $.session.start({ cwd: '/', surface: null, isInteractive: false })
   await clock.settle()
@@ -1195,7 +1195,7 @@ test('desktop: expiry shows only under 30 days, as "in N days", and an expired o
     provider('jira', 'Jira', 'connected', { sync: 'synced', expiresAt: far }),
     provider('linear', 'Linear', 'expired', { expiresAt: past }),
   ]
-  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers }), stderr: '' } }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -1300,7 +1300,7 @@ test('desktop: with nothing dismissed there is no Show dismissed offers button',
 })
 
 test('/integrations posts no transcript line on an app', async ($, on) => {
-  on('ui.open', () => ({ value: {} }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.surfaces', () => ({ value: ['desktop'] }))
   const app = await offerSession($, on, FOUND, new Map())
   await app.start()
@@ -1324,7 +1324,7 @@ test('/integrations does not say its pane opened when Claude Code could not plac
 })
 
 test('/integrations on the terminal keeps its transcript line', async ($, on) => {
-  on('ui.open', () => ({ value: {} }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.surfaces', () => ({ value: ['terminal'] }))
   const clock = mock.clock(on)
   on('command.register', () => ({ value: { command: 'integrations' } }))
@@ -1354,7 +1354,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
           workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true },
           providers: [provider('github', 'GitHub', 'connected', { sync: 'synced' }), provider('jira', 'Jira', 'rejected'), provider('linear', 'Linear', 'detected')],
         }),
-        stderr: '',
+        stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
       },
     }))
     await $.session.start({ cwd: '/', surface, isInteractive: true })
@@ -1454,7 +1454,7 @@ test('desktop: a credential expiring in 29 days and 12 hours shows its expiry, o
     provider('github', 'GitHub', 'connected', { sync: 'synced', expiresAt: edge }),
     provider('jira', 'Jira', 'connected', { sync: 'synced', expiresAt: beyond }),
   ]
-  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers }), stderr: '' } }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })

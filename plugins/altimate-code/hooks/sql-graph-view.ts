@@ -422,7 +422,7 @@ const isQuote = (ch: string) => ch === "'" || ch === '"' || ch === '`'
 function scanQuote(chars: readonly string[], open: string, commentLen = 0): string {
   let q = open
   for (let i = 0; i < chars.length - commentLen; i++) {
-    const ch = chars[i]
+    const ch = chars[i]!
     if (q) {
       if (ch === q) q = ''
     } else if (isQuote(ch)) q = ch
@@ -434,7 +434,7 @@ function scanQuote(chars: readonly string[], open: string, commentLen = 0): stri
 function commentSuffix(chars: readonly string[], open: string): number {
   let q = open
   for (let i = 0; i < chars.length; i++) {
-    const ch = chars[i]
+    const ch = chars[i]!
     if (q) {
       if (ch === q) q = ''
     } else if (isQuote(ch)) q = ch
@@ -451,7 +451,7 @@ function maskBlockComments(lines: readonly string[]): string[][] {
     const chars = graphemes(line)
     let lineComment = false
     for (let i = 0; i < chars.length; i++) {
-      const ch = chars[i]
+      const ch = chars[i]!
       if (block) {
         if (ch === '*' && chars[i + 1] === '/') {
           block = false
@@ -488,12 +488,12 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
     let rest = graphemes(line)
     // What `rest` is, as the quote scans read it: the same graphemes, minus the quotes of a block comment.
     let offset = 0
-    const lex = () => masked[index].slice(offset, offset + rest.length)
+    const lex = () => masked[index]!.slice(offset, offset + rest.length)
     let commentLen = commentSuffix(lex(), quote)
     // The spaces at the end of a line are dropped, except inside a string that goes on over the next line.
     if (!scanQuote(lex(), quote, commentLen)) {
       const before = rest.length
-      while (rest.length && /\s/.test(rest[rest.length - 1])) rest.pop()
+      while (rest.length && /\s/.test(rest[rest.length - 1]!)) rest.pop()
       if (commentLen) commentLen -= before - rest.length
     }
     let first = true
@@ -511,7 +511,7 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
       let end = 0
       let used = 0
       while (end < rest.length) {
-        const w = clusterCells(rest[end])
+        const w = clusterCells(rest[end]!)
         if (used + w > width) break
         used += w
         end++
@@ -522,8 +522,8 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
       let cut = -1
       let cutQuote = ''
       for (let i = 0; i <= end && i < rest.length; i++) {
-        const ch = rest[i]
-        const lc = lx[i]
+        const ch = rest[i]!
+        const lc = lx[i]!
         const inComment = rest.length - i <= commentLen
         // The first grapheme past the row only counts when it is a space: the row then ends exactly at its edge.
         if (i === end && ch !== ' ') break
@@ -552,7 +552,7 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
         let token = lead
         // Only a word that fits a row is moved, so a longer one is not read to its end.
         const reach = lead + width + 1
-        if (token < rest.length && isQuote(lx[token])) {
+        if (token < rest.length && isQuote(lx[token]!)) {
           // A quoted string is one word, up to its closing quote.
           const open = lx[token++]
           while (token < rest.length && token < reach) {
@@ -563,7 +563,7 @@ export function wrapSql(source: string, startLine: number, columns: number): { r
           }
         } else {
           while (token < rest.length && token < reach) {
-            const ch = rest[token++]
+            const ch = rest[token++]!
             if (/[ ,(=<>+\-*/|]/.test(ch)) break
           }
         }
@@ -594,7 +594,7 @@ export function collapseBlankLines(sql: string): string {
   let inSelect = false
   lines.forEach((line, i) => {
     const open = quote
-    quote = scanQuote(masked[i], quote, commentSuffix(masked[i], quote))
+    quote = scanQuote(masked[i]!, quote, commentSuffix(masked[i]!, quote))
     const blank = line.trim() === ''
     if (!blank || open) {
       if (!open) {

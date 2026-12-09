@@ -634,7 +634,7 @@ function nameMatches(metadata: any, manifest: LoadedManifest | null, column: str
 type Sorted = { todo: DocsCandidate[]; same: DocsCandidate[]; different: { one: DocsCandidate; text: string }[] }
 
 /** Splits the downstream columns by what they already say: nothing (to copy), the same text, or another text. */
-async function sortByDescription($: EngineInterface, project: { root: string; models: string[]; docs?: string[]; package?: string }, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[]): Promise<Sorted> {
+async function sortByDescription($: EngineInterface, project: Project, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[]): Promise<Sorted> {
   const out: Sorted = { todo: [], same: [], different: [] }
   // The schema file as it is now beats the manifest, which is as old as the last dbt compile.
   const files = new Map<string, string | null>()
@@ -1016,7 +1016,7 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
       const done = await build(mineNow, owns)
       if (heldIn !== conversation) return
       // A refusal for credits is the one failure the person can act on: it is said here, as the round that asked is over.
-      for (const line of done.lines) if (line.includes('has no credits left')) await $.ui.toast(line.replace(/^◆ docs · /, ''), { timeoutMs: 8000 }).catch(() => {})
+      for (const line of done.lines) if (line.includes('has no credits left')) await Promise.resolve($.ui.toast(line.replace(/^◆ docs · /, ''), { timeoutMs: 8000 })).catch(() => {})
       await publish(done.groups, () => heldIn === conversation, owns)
     })
   }

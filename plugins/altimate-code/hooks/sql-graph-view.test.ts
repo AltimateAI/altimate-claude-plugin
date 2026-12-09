@@ -210,7 +210,7 @@ test('wrapSql breaks at a token boundary and hangs continuation lines under the 
   const { rows, wrapped } = wrapSql(['select', line].join('\n'), 3, 60)
   expect(wrapped).toBe(true)
   expect(rows[0]).toEqual({ no: '3', text: 'select' })
-  expect(rows[1].no).toBe('4')
+  expect(rows[1]!.no).toBe('4')
   for (const row of rows.slice(2)) {
     expect(row.no).toBe(' ')
     expect(row.text.startsWith(' '.repeat(10))).toBe(true)
@@ -242,7 +242,7 @@ test('wrapSql keeps quote state across a hard break, keeps literal spaces, and c
   const wide = wrapSql('select 日本語日本語日本語日本語', 1, 14)
   for (const row of wide.rows) expect(Array.from(row.text).reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2e80 ? 2 : 1), 0) + 3).toBeLessThanOrEqual(14)
   expect(wide.rows.length).toBeGreaterThan(1)
-  expect(wide.rows[1].no).toBe(' ')
+  expect(wide.rows[1]!.no).toBe(' ')
 })
 
 test('wrapSql counts a wide emoji as two cells and breaks after an opening parenthesis, not inside the word that follows', () => {
@@ -289,17 +289,17 @@ test('wrapSql keeps the spaces at the end of a line inside a string that goes on
 test('wrapSql ends a trailing comment where its spaces end and moves a word up to a comma left of its indent', () => {
   const lines = wrapSql("select 'abc' -- x  \nselect abcdefghij from table_name", 1, 16).rows.map(row => row.text.trim())
   expect(lines.slice(-3)).toEqual(['abcdefghij', 'from', 'table_name'])
-  expect(wrapSql(`${' '.repeat(12)}abcdefgh,abcdefghijklmnop`, 1, 20).rows[0].text.trim()).toBe('abcdefgh,')
+  expect(wrapSql(`${' '.repeat(12)}abcdefgh,abcdefghijklmnop`, 1, 20).rows[0]!.text.trim()).toBe('abcdefgh,')
 })
 
 test('wrapSql moves a quoted string whole left of its indent, and a backtick name keeps its spaces', () => {
-  expect(wrapSql(`${' '.repeat(12)}'hello world' as x`, 1, 20).rows[0].text.trim()).toBe("'hello world'")
+  expect(wrapSql(`${' '.repeat(12)}'hello world' as x`, 1, 20).rows[0]!.text.trim()).toBe("'hello world'")
   const ticks = wrapSql('select `hello     world` from t', 1, 20).rows.map((row, i) => (i > 1 ? row.text.slice(2) : row.text.trim()))
   expect(ticks.join('')).toContain('hello     worl')
 })
 
 test('wrapSql treats a doubled quote as part of the string when it moves a literal left of its indent', () => {
-  expect(wrapSql(`${' '.repeat(12)}'it''s paid' as status`, 1, 24).rows[0].text.trim()).toBe("'it''s paid'")
+  expect(wrapSql(`${' '.repeat(12)}'it''s paid' as status`, 1, 24).rows[0]!.text.trim()).toBe("'it''s paid'")
 })
 
 test('wrapSql ignores a quote or dashes inside a block comment, on one line or across lines', () => {

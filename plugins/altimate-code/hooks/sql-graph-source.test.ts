@@ -56,7 +56,7 @@ test('a manifest over the 4 MiB the engine can read is said so, and costs no dbt
     '/p/models/orders.sql': { content: 'select 1', mtimeMs: 1000 },
   })
   const result = await localGraph($, 'orders', null)
-  expect(result).toEqual({ message: expect.stringContaining('4 MiB') })
+  expect(result).toEqual({ tooLarge: true, message: expect.stringContaining('4 MiB') })
   expect(compiles.count).toBe(0)
 })
 

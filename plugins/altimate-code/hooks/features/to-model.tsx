@@ -673,7 +673,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
     const file = written
     view = { ...view, file, phase: 'mapping', created: undefined, error: undefined }
     mine = ++epoch
-    await update($, stateAtom, prev => (prev ? { ...prev, file, phase: 'mapping', created: undefined, error: undefined } : prev))
+    await update($, stateAtom, prev => (prev ? { ...prev, file, phase: 'mapping' as const, created: undefined, error: undefined } : prev))
     // A write after the command's last dbt run changed the file that run saw: the run proves nothing about it.
     if (writtenAfterDbt(e.command, view.name, view.modelsDir, start)) return
   }
@@ -999,7 +999,7 @@ export async function editAfter($: EngineInterface, e: FileCall, result: ToolCal
   if (seen !== epoch) return
   // The model changed: what compiled before is not what is there now.
   epoch++
-  await update($, stateAtom, prev => (prev && prev.name === view.name ? { ...prev, file: file.path, phase: 'mapping', created: undefined, error: undefined } : prev))
+  await update($, stateAtom, prev => (prev && prev.name === view.name ? { ...prev, file: file.path, phase: 'mapping' as const, created: undefined, error: undefined } : prev))
 }
 
 export async function readOrEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: { path: string }): Promise<ContextLines> {}

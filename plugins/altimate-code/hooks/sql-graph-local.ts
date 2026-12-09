@@ -69,14 +69,14 @@ const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /** The end of the parenthesis that holds `index` (the SQL's end when it is at the top level). */
 function clauseEndOfParen(depth: Int32Array, index: number): number {
-  for (let i = index; i < depth.length - 1; i++) if (depth[i] < depth[index]!) return i
+  for (let i = index; i < depth.length - 1; i++) if (depth[i]! < depth[index]!) return i
   return depth.length - 1
 }
 
 /** Where the FROM clause that starts at `from`, at nesting `level`, ends: its next clause keyword, or the end of its parenthesis. */
 function clauseEnd(bare: string, depth: Int32Array, from: number, level: number): number {
   let close = bare.length
-  for (let i = from; i < bare.length; i++) if (depth[i] < level) { close = i; break }
+  for (let i = from; i < bare.length; i++) if (depth[i]! < level) { close = i; break }
   const stop = /\b(?:where|group|order|having|limit|offset|fetch|union|intersect|except|window|qualify)\b/gi
   stop.lastIndex = from
   for (let m = stop.exec(bare); m && m.index < close; m = stop.exec(bare)) if (depth[m.index] === level) return m.index

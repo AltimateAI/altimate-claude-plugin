@@ -10,7 +10,7 @@ import { manifestFile, projectName } from './package-runner'
 import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
 import { bracketNames, type Fold, nameKey } from './sql-graph-view'
 
-// $.fs.read refuses files over 4 MiB: a larger manifest cannot be read here, and /sql-graph says so.
+// $.fs.read refuses files over 4 MiB: a larger manifest cannot be read here, and /sql-graph asks altimate-code for that graph instead.
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 type RawNode = ManifestNode & { version?: string | number | null; latest_version?: string | number | null; alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
@@ -208,7 +208,11 @@ function catalogOf($: EngineInterface, loaded: Loaded, root: string, own: string
 }
 
 /** `root` is the project the graph was built from. */
-export type LocalGraph = { graph: SqlGraphView; root: string; brackets: boolean } | { message: string }
+export type LocalGraph =
+  | { graph: SqlGraphView; root: string; brackets: boolean }
+  | { message: string }
+  /** The manifest is over 4 MiB: the graph is not built here, and the caller may ask altimate-code. */
+  | { tooLarge: true; message: string }
 
 /** The model's SQL graph from its compiled SQL; a message that says what is missing otherwise. */
 /** `compile: false` never runs dbt: a model with no current compiled SQL is then said so, not compiled. */
@@ -232,7 +236,7 @@ export async function localGraph($: EngineInterface, model: string, file: string
   }
   let compiled = false
   let sawModel = false
-  let tooLarge: string | null = null
+  let tooLargeRoot: string | null = null
   for (const root of folders) {
     const pkg = await projectName($, root)
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -240,7 +244,7 @@ export async function localGraph($: EngineInterface, model: string, file: string
       const manifest = await manifestOf($, root)
       const read = await load($, manifest)
       if (read === 'large') {
-        tooLarge = root
+        tooLargeRoot = root
         break
       }
       const loaded = read
@@ -257,7 +261,9 @@ export async function localGraph($: EngineInterface, model: string, file: string
       compiled = true
     }
   }
-  if (tooLarge) return { message: `The manifest of ${tooLarge} is over 4 MiB, more than /sql-graph can read: ${model} has no graph here.` }
+  if (tooLargeRoot) {
+    return { tooLarge: true, message: `The manifest of ${tooLargeRoot} is over 4 MiB, more than /sql-graph can read: ${model} has no graph here.` }
+  }
   if (compiled) return { message: `dbt compile ran, but ${model} has no compiled SQL: is it a model of this project?` }
   return {
     message: sawModel

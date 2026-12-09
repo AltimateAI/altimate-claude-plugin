@@ -166,7 +166,7 @@ export type { FeatureId } from '../status-line'
 export { FEATURE_IDS } from '../status-line'
 
 /** The elements a band line draws with: what `$.ui.resolve(e)` gave the band's hook. */
-export type BandUi = { Box: any; Button: any; Text: any; [element: string]: any }
+export type BandUi = { surface?: string | null; Box: any; Button: any; Text: any; [element: string]: any }
 
 /** What a feature's `register` gets. */
 export type FeatureContext = {

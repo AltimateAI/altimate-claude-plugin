@@ -577,7 +577,7 @@ test('a rewrite the chain gave up on, which finishes while the command runs as w
   expect((ran.context ?? []).some((line: string) => line.startsWith('◆ dbt · this command ran as'))).toBe(false)
 })
 
-const composer = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } }
+const composer = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as const
 const NO_DEFER = { enabled: false, mode: 'none', defaultTarget: 'dev', targets: ['dev', 'prod'] }
 
 test('on an app the band says what the command ran with and offers Reset target, with no slash commands', async ($, on) => {
