@@ -38,7 +38,8 @@
     "workspaceMods": {
       "type": "boolean",
       "title": "Altimate workspace Mods",
-      "description": "Shows the Mods that need a linked Altimate workspace: /integrations with its band, pane, status-line part and review-decision toasts, and team comments (/comments). Off hides them completely: no command, band, pane, button, status-line part or toast, and no workspace calls. Optional; default: off."
+      "description": "Shows the Mods that need a linked Altimate workspace: /integrations with its band, pane, status-line part and review-decision toasts, and team comments (/comments). Off hides them completely: no command, band, pane, button, status-line part or toast, and no workspace calls. Optional; default: off.",
+      "default": false
     },
     "integrationsBand": {
       "type": "boolean",

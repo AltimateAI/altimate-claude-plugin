@@ -1689,6 +1689,24 @@ export async function profileType($: EngineInterface, root: string): Promise<str
   }
 }
 
+// The adapter type of a project's profile as last read, with the files' times then: a manifest too large to read here
+// asks for it on every edit that has a bracket, and each ask starts Python.
+const profileTypeSeen = new Map<string, { stamp: string; at: number; value: string | null | ProfileProblem }>()
+const PROFILE_TYPE_TTL_MS = 30_000
+
+/** `profileType`, kept per project for 30 seconds and until its profiles.yml or dbt_project.yml changes. */
+export async function profileTypeCached($: EngineInterface, root: string): Promise<string | null | ProfileProblem> {
+  const path = await profilesPath($, root).catch(() => null)
+  const times = await Promise.all([`${root}/dbt_project.yml`, ...(path ? [path] : [])].map(file => $.fs.stat(file).then(one => String(one.mtimeMs)).catch(() => '-')))
+  const stamp = `${path ?? ''}|${times.join('|')}`
+  const now = await $.clock.now()
+  const seen = profileTypeSeen.get(root)
+  if (seen && seen.stamp === stamp && now - seen.at < PROFILE_TYPE_TTL_MS) return seen.value
+  const value = await profileType($, root)
+  profileTypeSeen.set(root, { stamp, at: now, value })
+  return value
+}
+
 /** The doctor's manifest line: whether the manifest is missing, current, or older than files of the project. */
 async function manifestCheck($: EngineInterface, root: string, site?: { place: string; own: boolean }): Promise<{ check: DoctorCheck; staleFiles: string[] }> {
   const { place, own } = site ?? (await doctorSiteOf($, root))
@@ -1909,17 +1927,31 @@ export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'p
   }
 }
 
+// The projects whose last /sql-graph compile ran in the plugin's own folder, and at which target: that folder holds
+// the compiled SQL of the model and its ancestors only for that target.
+const scratchCompiled = new Map<string, string>()
+
+/** The plugin's own folder holding the last model compile of the project at `root` for the session's current target; null when there was none (or at another target). */
+export async function compiledScratch($: EngineInterface, root: string): Promise<string | null> {
+  // No model compile has run in this session: nothing to look up.
+  if (scratchCompiled.size === 0) return null
+  const place = await doctorPlaceOf($, root)
+  return scratchCompiled.get(place) === ((await sessionTarget($, place)) ?? '') ? scratchOf($, place) : null
+}
+
 async function runDbtSubcommandNow($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string): Promise<boolean> {
   const place = await doctorPlaceOf($, root)
   // A model's graph reads the compiled SQL of its ancestors too: they are compiled with it, at the session's target when /target chose one.
   const target = model ? await sessionTarget($, place) : null
-  const args = [sub, ...(model ? ['--select', `+${model}`] : []), ...(target ? ['--target', target] : []), '--log-format', 'text']
-  const run = await runDbt($, place, args, 300_000).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
+  // A model's compile writes to the plugin's own folder: a selective compile would otherwise replace the project's manifest, and with it the compiled SQL of every model outside the selection.
+  const args = [sub, ...(model ? ['--select', `+${model}`] : []), ...(target ? ['--target', target] : []), ...(model ? ['--target-path', await scratchOf($, place)] : []), '--log-format', 'text']
+  const run = await runDbt($, place, args, 300_000, undefined, !!model).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
   if (run.exitCode !== 0) {
     const reason = dbtTail({ stdout: run.stdout || run.stderr, stderr: '' }, 3, true, ' ').slice(0, 200)
     $.ui.toast(`✖ dbt ${sub} failed · ${reason}`, { timeoutMs: 10000 })
     return false
   }
+  if (model) scratchCompiled.set(place, target ?? '')
   infoToast($, `✓ dbt ${sub} finished${model ? ` · ${model} and its ancestors, target ${target ?? 'profile default'}` : ''}`, 6000)
   return true
 }
@@ -1951,6 +1983,8 @@ export async function startDbtMods($: EngineInterface, isInteractive: boolean) {
   doctorNoteDue = null
   unrunnable.clear()
   ownInvocation.clear()
+  scratchCompiled.clear()
+  profileTypeSeen.clear()
   forgetRedactions()
   await loadHistory($)
   await $.command.register({ name: SHOW_COMMAND, description: 'Run dbt show for a model or a SQL query and open the rows in the Query results pane', argumentHint: '<model> | <select …>' })
@@ -2175,21 +2209,29 @@ const takeStart = (key: string): Start | undefined => {
 }
 
 /** Where an invocation ran: the folder after the `cd`s before it, and its project (--project-dir, else DBT_PROJECT_DIR set for it, else that folder's; the same rule as the run history). */
-async function placeOf($: EngineInterface, base: string, one: DbtCommand): Promise<{ dir: string; root: string } | null> {
+async function placeOf($: EngineInterface, base: string, one: DbtCommand, roots?: Map<string, Promise<string | null>>): Promise<{ dir: string; root: string } | null> {
   const dir = cdTarget(one.cds, base)
   // A `cd ~/x` or `cd $DIR` leaves the folder unknown: nothing is filed under a guessed project.
   if (dir === null) return null
   const { dir: projectDir, unknown } = projectDirOf(one.argv, one.assignments)
   if (unknown) return null
-  const root = await projectRoot($, projectDir ? (projectDir.startsWith('/') ? projectDir : `${dir.replace(/\/+$/, '')}/${projectDir}`) : dir, false)
+  const from = projectDir ? (projectDir.startsWith('/') ? projectDir : `${dir.replace(/\/+$/, '')}/${projectDir}`) : dir
+  // The invocations of one command mostly start in the same folder: it is looked up once for them all.
+  let found = roots?.get(from)
+  if (!found) {
+    found = projectRoot($, from, false)
+    roots?.set(from, found)
+  }
+  const root = await found
   return root ? { dir, root } : null
 }
 
 /** Loads the profile values of every run in a command, each from the profiles.yml its own words name. */
 async function ensureForRuns($: EngineInterface, base: string, runs: DbtCommand[]): Promise<boolean> {
   let all = true
+  const roots = new Map<string, Promise<string | null>>()
   for (const one of runs) {
-    const place = await placeOf($, base, one)
+    const place = await placeOf($, base, one, roots)
     // A project that cannot be told has no profile to load.
     if (!place || !(await ensureRedactions($, place.root, { dir: place.dir, profilesDir: one.profilesDir, profile: one.profile, env: one.assignments }))) all = false
   }
@@ -2273,7 +2315,8 @@ export async function dbtModsBashAfter($: EngineInterface, e: { tool: string; co
   const base = start?.base ?? (((await $.session.cwd().catch(() => null)) ?? ((await $.session.root().catch(() => '.')) as string)))
   const seen = start ? await start.ready.catch(() => null) : null
   const runs = invocations.filter(one => RUN_VERBS.includes(one.verb))
-  const places = await Promise.all(runs.map(one => placeOf($, base, one)))
+  const roots = new Map<string, Promise<string | null>>()
+  const places = await Promise.all(runs.map(one => placeOf($, base, one, roots)))
   const firstRun = places[0] ?? null
   // The profile's values are loaded before the command's output is read.
   if (!start) await ensureForRuns($, base, runs)

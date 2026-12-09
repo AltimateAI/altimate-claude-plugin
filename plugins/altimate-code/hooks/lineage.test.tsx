@@ -3613,7 +3613,10 @@ test('two presses of the same walk key before the pane moves leave the walk live
   let entered = 0
   let release!: () => void
   const gate = new Promise<void>(resolve => (release = resolve))
-  const { clock } = await start($, on, { sqlFiles: WALK_FILES, holdExists: () => (armed ? (entered++, gate) : undefined) })
+  // Resolves when the second walk reaches the held lookup.
+  let bothEntered!: () => void
+  const both = new Promise<void>(resolve => (bothEntered = resolve))
+  const { clock } = await start($, on, { sqlFiles: WALK_FILES, holdExists: () => (armed ? (++entered === 2 && bothEntered(), gate) : undefined) })
   await $.tool.call({ tool: 'Read', file_path: `${ROOT}/models/stg_orders.sql` })
   await clock.settle()
   const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -3622,9 +3625,7 @@ test('two presses of the same walk key before the pane moves leave the walk live
   await ui.press({ key: 'lineage-down' })
   const settled = clock.settle()
   // Both walks have reached the held lookup before it is released.
-  const pause = (ms: number) => new Promise<void>(resolve => (globalThis as unknown as { setTimeout: (done: () => void, ms: number) => unknown }).setTimeout(resolve, ms))
-  for (let i = 0; i < 500 && entered < 2; i++) await pause(2)
-  expect(entered).toBeGreaterThanOrEqual(2)
+  await both
   release()
   await settled
   await clock.settle()

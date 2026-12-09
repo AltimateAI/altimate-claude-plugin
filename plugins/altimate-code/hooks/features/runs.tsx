@@ -149,6 +149,19 @@ function moved(text: string, from: string): string | null {
   return dir
 }
 
+/**
+ * `moved(command.slice(0, end), from)` for many `end`s of one command, without reading the text before each from its start.
+ * Text that holds no mover cannot have moved the folder (the first thing `moved` checks), and that is told once for the whole
+ * command: a prefix differs only where it stops inside a word that would be a mover when whole, so a stop right after one is read the long way.
+ */
+function movedBefore(command: string): (end: number, from: string) => string | null {
+  const free = !MOVES.test(command) && !MOVES.test(command.replace(/[\\'"]/g, ''))
+  return (end, from) => {
+    if (free && !/(?:cd|pushd|popd|builtin|command|eval|source)$/.test(command.slice(Math.max(0, end - 32), end).replace(/[\\'"]/g, ''))) return from
+    return moved(command.slice(0, end), from)
+  }
+}
+
 const quote = (path: string) => (/^[\w./-]+$/.test(path) ? path : `'${path.replace(/'/g, `'\\''`)}'`)
 
 /** A leading `NAME=value` that holds a secret is replayed as `NAME="$NAME"`: the value is never stored. */
@@ -229,10 +242,23 @@ export type Invocation = {
 /** The dbt invocations of `command` that write run_results.json, in order. */
 export function resultsInvocations(command: string, root: string, cwd: string = root): Invocation[] {
   const found: Invocation[] = []
+  const movedTo = movedBefore(command)
+  // Where each statement of the command begins (after a `&&`, `||`, `;`, newline or `|`): the text before an invocation is cut at the last one.
+  const statementStarts = [0, ...[...command.matchAll(/&&|\|\||[;\n|]/g)].map(match => match.index! + match[0].length)]
+  const statementAt = (end: number) => {
+    let low = 0
+    let high = statementStarts.length - 1
+    while (low < high) {
+      const mid = (low + high + 1) >> 1
+      if (statementStarts[mid]! <= end) low = mid
+      else high = mid - 1
+    }
+    return statementStarts[low]!
+  }
   for (const one of parseDbtCommand(command)) {
     const subcommand = one.subcommand
     if (subcommand === null || !WRITES_RESULTS.has(subcommand)) continue
-    const dir = moved(command.slice(0, one.start), cwd)
+    const dir = movedTo(one.start, cwd)
     // A quoted subcommand is not told apart in the source text: the replay line could not be built from it.
     if (command.slice(one.subcommandEnd - subcommand.length, one.subcommandEnd) !== subcommand) continue
     const body = command.slice(one.subcommandEnd - subcommand.length, one.end)
@@ -241,7 +267,7 @@ export function resultsInvocations(command: string, root: string, cwd: string = 
     // Only the text before `dbt` is looked at, so a flag-looking word inside a dbt option's value is not taken for one.
     if (launcherMoves(command.slice(one.start, one.subcommandEnd - subcommand.length))) continue
     // A prefix command (`env`, `time`) after an assignment: the replay would start without it, so it is not replayed.
-    if (/(?:^|\s)[A-Za-z_]\w*=/.test(command.slice(0, one.start).split(/&&|\|\||[;\n|]/).pop()!)) continue
+    if (/(?:^|\s)[A-Za-z_]\w*=/.test(command.slice(statementAt(one.start), one.start))) continue
     // A URL with a password in it holds a credential whatever it is named.
     if (holdsCredentialUrl(command.slice(one.start, one.end))) continue
     const { dir: flagged, unknown } = projectDirOf(one.argv, one.env)

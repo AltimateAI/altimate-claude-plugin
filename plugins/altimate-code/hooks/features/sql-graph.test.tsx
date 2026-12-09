@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { PROFILE_TYPE } from '../dbt-mods'
 import { nothingToReport } from '../inert-features'
 import { cteCount, inputsOf, nodeLabel, orderNodes } from './sql-graph'
 
@@ -22,7 +23,7 @@ const COMPILED = `with paid as (
 select order_id, amount from paid`
 const MODELS: [string, string][] = [['fct_orders', 'models/fct_orders.sql'], ['orders', 'models/orders.sql'], ['v', 'models/v.sql'], ['x', 'models/x.sql'], ['d', 'models/d.sql'], ['n', 'models/n.sql'], ['p', 'models/p.sql'], ['dim_a', 'models/marts/dim_a.sql']]
 
-type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' | 'credits' }
+type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' | 'credits'; uncompiled?: boolean; profile?: boolean }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
@@ -31,6 +32,10 @@ async function start($: any, on: any, options: Options = {}) {
   const cli: string[][] = []
   const reads: string[] = []
   const registered: any[] = []
+  // What a dbt compile wrote, by path (it writes where --target-path says), and the compiles and profile reads that ran.
+  const written: Record<string, { content: string; mtimeMs: number }> = {}
+  const compiles: string[][] = []
+  const profileRuns: string[][] = []
   on('command.register', (_: unknown, e: any) => (registered.push(e), { value: { command: 'sql-graph' } }))
   if (options.surfaces) on('session.surfaces', () => ({ value: options.surfaces! }))
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
@@ -53,6 +58,8 @@ async function start($: any, on: any, options: Options = {}) {
       readNow = undefined
       await $.tool.call({ tool: 'Read', file_path: path })
     }
+    if (e.path in written) return { value: true }
+    if (options.profile && e.path === `${ROOT}/profiles.yml`) return { value: true }
     return { value: (e.path === '/other/dbt_project.yml' || e.path === '/other/models') && !!options.readDuringLookup || !options.noProject && (e.path === `${ROOT}/dbt_project.yml` || (e.path === `${ROOT}/target/manifest.json` && !options.noManifest) || e.path === `${ROOT}/dbt_packages/pkg/dbt_project.yml` || e.path === `${ROOT}/dbt_packages/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/dbt_project.yml` || e.path === `${ROOT}/vendor/pkg/nested/child/dbt_project.yml` || (!!options.modelFiles && e.path === FILE)) }
   })
   const manifest = JSON.stringify({
@@ -66,6 +73,8 @@ async function start($: any, on: any, options: Options = {}) {
   })
   const compiledAt = `${ROOT}/target/compiled/shop/`
   on('fs.stat', (_: unknown, e: { path: string }) => {
+    if (written[e.path]) return { value: { kind: 'file', size: written[e.path]!.content.length, mtimeMs: written[e.path]!.mtimeMs } }
+    if (options.uncompiled && e.path.startsWith(compiledAt)) throw new Error('ENOENT')
     if (e.path === `${ROOT}/target/manifest.json` && !options.noManifest) return { value: { kind: 'file', size: options.size ?? manifest.length, mtimeMs: 1500 } }
     if (e.path.startsWith(compiledAt)) return { value: { kind: 'file', size: 100, mtimeMs: 2000 } }
     if (e.path.startsWith(`${ROOT}/models/`)) return { value: { kind: 'file', size: 100, mtimeMs: 1000 } }
@@ -74,6 +83,7 @@ async function start($: any, on: any, options: Options = {}) {
   let compiledReads = 0
   on('fs.read', async (_: unknown, e: { path: string }) => {
     reads.push(e.path)
+    if (written[e.path]) return { value: written[e.path]!.content }
     if (e.path === `${ROOT}/target/manifest.json`) return { value: manifest }
     if (e.path.startsWith(compiledAt)) {
       // A test holds a model's answer, or the first one, to make it arrive after a newer ask's.
@@ -100,6 +110,17 @@ async function start($: any, on: any, options: Options = {}) {
   on('mcp.connect', () => ({ value: { isConnected: false, reason: 'not_connected', message: 'off' } }))
   on('process.run', async (_: unknown, e: { argv: readonly string[] }) => {
     if (e.argv.some(one => /^https:/.test(one))) return (opened.push([...e.argv]), { value: { exitCode: 0, stdout: '', stderr: '' } })
+    if (e.argv[1] === '-c' && e.argv[2] === PROFILE_TYPE) return (profileRuns.push([...e.argv]), { value: { exitCode: 0, stdout: '{"status":"ok","profile":"shop","target":"dev","type":"sqlserver"}', stderr: '' } })
+    if (e.argv.includes('compile') && options.uncompiled) {
+      compiles.push([...e.argv])
+      // dbt writes its manifest, with the compiled SQL of the selected models, to the folder --target-path names.
+      const at = e.argv.indexOf('--target-path')
+      if (at >= 0) {
+        const nodes = Object.fromEntries(Object.entries(JSON.parse(manifest).nodes as Record<string, any>).map(([id, node]) => [id, node.original_file_path ? { ...node, compiled_code: options.compiled ?? COMPILED } : node]))
+        written[`${e.argv[at + 1]}/manifest.json`] = { content: JSON.stringify({ nodes, sources: {} }), mtimeMs: 3000 }
+      }
+      return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    }
     const inert = nothingToReport(e.argv)
     if (inert) return { value: inert }
     const [, command] = e.argv
@@ -118,7 +139,7 @@ async function start($: any, on: any, options: Options = {}) {
   on('tool.call', () => ({ result: { ok: true } }))
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await clock.settle()
-  return { clock, cli, tools, reads, copied, asked, opened, registered }
+  return { clock, cli, tools, reads, copied, asked, opened, registered, written, compiles, profileRuns }
 }
 
 const GRAPH = {
@@ -975,4 +996,69 @@ test('terminal: the window over a CTE read from the model file names the rows by
   const [, first, , shown] = /lines (\d+)-(\d+) of .* · lines (\d+)–/.exec(head)!
   expect(shown).toBe(first)
   await ui.unmount()
+})
+
+const SCRATCH = `${ROOT}/target/.altimate-plugin`
+
+test('the compile of a model with no compiled SQL runs into the plugin\'s own folder, never the project\'s target, and the graph reads it', async ($, on) => {
+  const { clock, compiles, written, reads } = await start($, on, { uncompiled: true })
+  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(compiles).toHaveLength(1)
+  const argv = compiles[0]!
+  expect(argv[argv.indexOf('--target-path') + 1]).toBe(SCRATCH)
+  expect(Object.keys(written)).toEqual([`${SCRATCH}/manifest.json`])
+  expect(reads).toContain(`${SCRATCH}/manifest.json`)
+  expect(reply.text).not.toMatch(/no compiled SQL/)
+  // The graph is the compiled model's: its table, its CTE.
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /paid/ })).toBeDefined()
+  await ui.unmount()
+  // Asked again, the scratch result is found: no second compile.
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(compiles).toHaveLength(1)
+})
+
+test('a model with current compiled SQL in the project is not compiled', async ($, on) => {
+  const { clock, compiles } = await start($, on)
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(compiles).toEqual([])
+})
+
+const selected = (compiles: string[][]) => compiles.map(argv => argv[argv.indexOf('--select') + 1])
+const orders = (extra: Record<string, unknown>) => ({ 'model.shop.orders': { unique_id: 'model.shop.orders', name: 'orders', resource_type: 'model', package_name: 'shop', original_file_path: 'models/orders.sql', ...extra } })
+
+test('the compile selects the manifest\'s name for the model, whatever case was typed', async ($, on) => {
+  const { clock, compiles } = await start($, on, { uncompiled: true })
+  await $.command.run({ command: 'sql-graph', args: 'Orders', ...composer } as any)
+  await clock.settle()
+  expect(selected(compiles)).toEqual(['+orders'])
+})
+
+test('the compile selects a versioned model with its version', async ($, on) => {
+  const { clock, compiles } = await start($, on, { uncompiled: true, nodes: orders({ version: 2, latest_version: 2 }) })
+  await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  await clock.settle()
+  expect(selected(compiles)).toEqual(['+orders.v2'])
+})
+
+test('the compile qualifies a model of another package with its package', async ($, on) => {
+  const { clock, compiles } = await start($, on, { uncompiled: true, nodes: orders({ package_name: 'pkg' }) })
+  await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
+  await clock.settle()
+  expect(selected(compiles)).toEqual(['+pkg.orders'])
+})
+
+test('a second edit with a bracket in a project whose manifest is over 4 MiB asks for the adapter once', async ($, on) => {
+  const { clock, profileRuns } = await start($, on, { size: OVER, profile: true, sql: 'with a as (select [x] from t) select * from a' })
+  // The project health check at session start reads the profile too: only what the edits ask for counts.
+  const before = profileRuns.length
+  const first: any = await $.tool.call({ tool: 'Edit', file_path: FILE, old_string: '1', new_string: '2' })
+  const second: any = await $.tool.call({ tool: 'Edit', file_path: FILE, old_string: '1', new_string: '2' })
+  await clock.settle()
+  expect(first.context).toContain('1 CTE · /sql-graph')
+  expect(second.context).toContain('1 CTE · /sql-graph')
+  expect(profileRuns.length - before).toBe(1)
 })

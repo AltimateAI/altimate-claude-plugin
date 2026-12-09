@@ -157,7 +157,8 @@ kitTest('the switch is off unless the setting is true, as a boolean or as the st
   expect(workspaceModsShown({ workspaceMods: true })).toBe(true)
 })
 
-const NOTICE = /workspaceMods/
+// What a released version leaves in the store: pane sizes, install id, query history and runs.
+const MAIN_STORE = { 'pane-sizes': { lineage: 40 }, 'install-id': 'abc', 'query-history': ['select 1'], runs: [] }
 const toastsOf = async ($: any, on: any, store: Record<string, unknown>) => {
   const toasts: string[] = []
   on('ui.toast', (_: unknown, e: { message?: string; text?: string }) => (toasts.push(String(e.message ?? e.text ?? '')), { value: undefined }))
@@ -176,60 +177,13 @@ const toastsOf = async ($: any, on: any, store: Record<string, unknown>) => {
   return toasts
 }
 
-kitTest('a user with stored integrations state and the switch unset is told once how to turn the Mods back on', { options: { dbt_mods: false } }, async ($: any, on: any) => {
+kitTest('with the setting unset, a terminal start and a desktop attach show no toast about /integrations or /comments', { options: { dbt_mods: false } }, async ($: any, on: any) => {
   const clock = mock.clock(on)
-  const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await clock.settle()
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await clock.settle()
-  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(1)
-})
-
-kitTest('the desktop app, which starts its session non-interactively and attaches, is told once too', { options: { dbt_mods: false } }, async ($: any, on: any) => {
-  const clock = mock.clock(on)
-  const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
+  const toasts = await toastsOf($, on, MAIN_STORE)
   on('session.attach', (_: unknown, e: { clientId: string }) => ({ clientId: e.clientId }))
-  await $.session.start({ cwd: '/repo', surface: null, isInteractive: false })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await clock.settle()
   await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' })
   await clock.settle()
-  await $.session.attach({ surface: 'desktop', clientId: 'desktop:second' })
-  await clock.settle()
-  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(1)
-})
-
-kitTest('two clients attaching at once are told once between them', { options: { dbt_mods: false } }, async ($: any, on: any) => {
-  const clock = mock.clock(on)
-  const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
-  on('session.attach', (_: unknown, e: { clientId: string }) => ({ clientId: e.clientId }))
-  await $.session.start({ cwd: '/repo', surface: null, isInteractive: false })
-  await clock.settle()
-  await Promise.all([$.session.attach({ surface: 'desktop', clientId: 'desktop:a' }), $.session.attach({ surface: 'desktop', clientId: 'desktop:b' })])
-  await clock.settle()
-  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(1)
-})
-
-kitTest('the notice is not shown when the switch is set, either way', { options: { dbt_mods: false, workspaceMods: false } }, async ($: any, on: any) => {
-  const clock = mock.clock(on)
-  const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await clock.settle()
-  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(0)
-})
-
-kitTest('the notice is not shown when the switch is on', { options: { dbt_mods: false, workspaceMods: true } }, async ($: any, on: any) => {
-  const clock = mock.clock(on)
-  const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await clock.settle()
-  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(0)
-})
-
-kitTest('the notice is not shown to a user with no workspace state', { options: { dbt_mods: false } }, async ($: any, on: any) => {
-  const clock = mock.clock(on)
-  const toasts = await toastsOf($, on, {})
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await clock.settle()
-  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(0)
+  expect(toasts.filter(one => /integrations|comments|workspaceMods/.test(one))).toEqual([])
 })

@@ -1966,9 +1966,21 @@ test('the /sql-graph compile selects the model and its ancestors, at the session
   await clock.settle()
   const compiles = runs.filter(argv => argv[1] === 'compile')
   expect(compiles).toEqual([
-    [DBT, 'compile', '--select', '+orders', '--log-format', 'text'],
-    [DBT, 'compile', '--select', '+orders', '--target', 'prod', '--log-format', 'text'],
+    [DBT, 'compile', '--select', '+orders', '--target-path', `${ROOT}/target/.altimate-plugin`, '--log-format', 'text'],
+    [DBT, 'compile', '--select', '+orders', '--target', 'prod', '--target-path', `${ROOT}/target/.altimate-plugin`, '--log-format', 'text'],
   ])
+})
+
+test('the /sql-graph compile writes only to the plugin\'s own folder: the project\'s manifest and its compiled SQL stay as they were', async ($, on) => {
+  const { clock, runs, envs, files, mtimes } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  const before = files['target/manifest.json']
+  await $.command.run({ command: 'sql-graph', args: 'orders' })
+  await clock.settle()
+  const at = runs.findIndex(argv => argv[1] === 'compile')
+  expect(runs[at]![runs[at]!.indexOf('--target-path') + 1]).toBe(`${ROOT}/target/.altimate-plugin`)
+  expect(envs[at]!.DBT_TARGET_PATH).toBe(`${ROOT}/target/.altimate-plugin`)
+  expect(files['target/manifest.json']).toBe(before)
+  expect(mtimes['target/manifest.json']).toBe(1_000)
 })
 
 test('/dbt-show with defer off and no session target is unchanged', async ($, on) => {

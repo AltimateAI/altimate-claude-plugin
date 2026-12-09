@@ -5,7 +5,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { SqlGraphView } from '../types'
 import { normalize, projectRoot, projectsBelow } from './bash-edits'
-import { profileType, runDbtSubcommand } from './dbt-mods'
+import { compiledScratch, profileTypeCached, runDbtSubcommand } from './dbt-mods'
 import { manifestFile, projectName } from './package-runner'
 import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
 import { bracketNames, type Fold, nameKey } from './sql-graph-view'
@@ -129,7 +129,7 @@ export async function manifestBrackets($: EngineInterface, root: string): Promis
   const loaded = await load($, await manifestOf($, root)).catch(() => null)
   if (loaded !== 'large') return loaded !== null && loaded.brackets
   // A manifest too large to read here: the adapter comes from the profile dbt would use.
-  const type = await profileType($, root).catch(() => null)
+  const type = await profileTypeCached($, root).catch(() => null)
   return bracketNames(typeof type === 'string' ? type : null)
 }
 
@@ -217,6 +217,13 @@ export type LocalGraph =
   /** The manifest is over 4 MiB: the graph is not built here, and the caller may ask altimate-code. */
   | { tooLarge: true; message: string }
 
+/** What dbt selects the model by: its name, `.v<version>` when versioned and `<package>.` when it is not the project's own; the text as typed when the manifest does not know it. */
+function selectorOf(node: RawNode | null, pkg: string | null, typed: string): string {
+  if (!node?.name) return typed
+  const versioned = node.version != null && node.version !== '' ? `${node.name}.v${node.version}` : String(node.name)
+  return node.package_name && node.package_name !== pkg ? `${node.package_name}.${versioned}` : versioned
+}
+
 /** The model's SQL graph from its compiled SQL; a message that says what is missing otherwise. */
 /** `compile: false` never runs dbt: a model with no current compiled SQL is then said so, not compiled. */
 export async function localGraph($: EngineInterface, model: string, file: string | null, options: { compile?: boolean } = {}): Promise<LocalGraph> {
@@ -242,27 +249,51 @@ export async function localGraph($: EngineInterface, model: string, file: string
   let tooLargeRoot: string | null = null
   for (const root of folders) {
     const pkg = await projectName($, root)
-    for (let attempt = 0; attempt < 2; attempt++) {
-      // Looked for again after a compile: a custom target-path has no manifest before it.
-      const manifest = await manifestOf($, root)
+    const inputs = inputsOnce($, root)
+    /** The model in one manifest, with its compiled SQL when that is current. */
+    const look = async (manifest: string) => {
       const read = await load($, manifest)
-      if (read === 'large') {
-        tooLargeRoot = root
-        break
-      }
-      const loaded = read
-      const node = loaded ? modelNode(loaded, model, pkg, file) : null
-      const inputs = inputsOnce($, root)
-      const sql = loaded && node ? await compiledOf($, loaded, root, pkg, node, inputs) : null
-      if (loaded && node && sql) {
-        const graph = await buildGraph(sql, model, node.unique_id, catalogOf($, loaded, root, pkg, inputs), loaded.brackets, loaded.fold)
-        return graph ? { graph, root, brackets: loaded.brackets } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
-      }
-      if (node) sawModel = true
-      // Nothing to read, or it is older than the model's file: one compile of the model and its ancestors, then look again.
-      if (attempt === 1 || options.compile === false || !(await runDbtSubcommand($, root, 'compile', model).catch(() => false))) break
-      compiled = true
+      if (read === 'large') return 'large' as const
+      const node = read ? modelNode(read, model, pkg, file) : null
+      return { loaded: read, node, sql: read && node ? await compiledOf($, read, root, pkg, node, inputs) : null }
     }
+    const build = async (seen: Exclude<Awaited<ReturnType<typeof look>>, 'large'>): Promise<LocalGraph> => {
+      const graph = await buildGraph(seen.sql!, model, seen.node!.unique_id, catalogOf($, seen.loaded!, root, pkg, inputs), seen.loaded!.brackets, seen.loaded!.fold)
+      return graph ? { graph, root, brackets: seen.loaded!.brackets } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
+    }
+    // The project's own compiled SQL first.
+    // Looked for again after a compile: a custom target-path has no manifest before it.
+    const own = await look(await manifestOf($, root))
+    if (own === 'large') {
+      tooLargeRoot = root
+      continue
+    }
+    if (own.sql) return build(own)
+    if (own.node) sawModel = true
+    // Then what this session's last compile of a model wrote in the plugin's own folder: never the project's target folder.
+    let scratch = await compiledScratch($, root).catch(() => null)
+    if (scratch) {
+      const there = await look(`${scratch}/manifest.json`)
+      if (there === 'large') {
+        tooLargeRoot = root
+        continue
+      }
+      if (there.sql) return build(there)
+      if (there.node) sawModel = true
+    }
+    // Nothing to read, or it is older than the model's file: one compile of the model and its ancestors, then look again.
+    if (options.compile === false) continue
+    if (!(await runDbtSubcommand($, root, 'compile', selectorOf(own.node, pkg, model)).catch(() => false))) continue
+    compiled = true
+    scratch = await compiledScratch($, root).catch(() => null)
+    if (!scratch) continue
+    const after = await look(`${scratch}/manifest.json`)
+    if (after === 'large') {
+      tooLargeRoot = root
+      continue
+    }
+    if (after.sql) return build(after)
+    if (after.node) sawModel = true
   }
   if (tooLargeRoot) {
     return { tooLarge: true, message: `The manifest of ${tooLargeRoot} is over 4 MiB, more than /sql-graph can read: ${model} has no graph here.` }
