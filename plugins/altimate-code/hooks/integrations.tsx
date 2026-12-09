@@ -390,7 +390,7 @@ export function featureUsed($: EngineInterface, feature: Feature, outcome: Usage
 // the features' order, then the altimate-code version notice, which is long, so it never hides the others.
 // Each part is set by its owner; setting one draws the whole line again.
 
-/** The features, in the order the plugin calls them (features/index.ts calls each by name in this order). */
+/** The features, in the order the plugin calls them (the "features: the one place that calls them" section calls each by name in this order). */
 export const FEATURE_IDS = ['runs', 'defer', 'toModel', 'comments', 'cost', 'health', 'sqlGraph', 'docs', 'cteProfile'] as const
 export type FeatureId = (typeof FEATURE_IDS)[number]
 export type StatusPartId = 'integrations' | 'altimateCode' | FeatureId
@@ -663,7 +663,7 @@ export async function shortHome($: EngineInterface, path: string): Promise<strin
 
 // Defer and target: --defer --state on dbt commands, and the target in the status line.
 //
-// The plugin calls each function below at its moment, in the order features/index.ts fixes; one with
+// The plugin calls each function below at its moment, in the order the "features: the one place that calls them" section fixes; one with
 // nothing to do stays a no-op. This feature's own hooks (its commands and panes, each under a matcher
 // no other part uses) go in `register`. The events the whole plugin shares (session start and end,
 // turns, Bash and file tool calls, the band) come through the other functions, since a plugin hooks
@@ -2660,7 +2660,7 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
   )
 }
 
-// ─── The tool chain's phases (tool-chain.ts) ──────────────────────────────────────────────────────
+// ─── The tool chain's phases (the "tool chain" section) ──────────────────────────────────────────────────────
 //
 //   callStart        what a call needs from before it runs: the conversation it belongs to, and for a dbt
 //                    command the folder, the time and the run artifact as they are (an observer: it never
@@ -2996,7 +2996,7 @@ export function newTurnDbtMods(e: { agentId?: string }) {
   editedModels.clear()
 }
 
-/** The feature's session start (features/index.ts). */
+/** The feature's session start (called from the "features: the one place that calls them" section). */
 export async function sessionStartDbtMods($: EngineInterface, e: Args<'session.start'>) {
   if (dbtModsEnabled) await startDbtMods($, !!e.isInteractive).catch(error => $.ui.log(`dbt-mods · could not start: ${String(error)}`))
 }
@@ -3631,7 +3631,7 @@ const MAX_MESSAGES_PER_THREAD = 6
 const MAX_FIELD_CHARS = 120
 const MAX_BLOCK_CHARS = 6000
 // The first read of a model waits this long for a load still in flight, so Claude sees the review before it edits.
-// The shared phase (tool-chain.ts) gives up at PHASE_TIMEOUT_MS and drops every feature's context, so this
+// The shared phase (the "tool chain" section) gives up at PHASE_TIMEOUT_MS and drops every feature's context, so this
 // stays well inside it, with room for the folder walk before.
 export const FIRST_READ_WAIT_MS = 3_000
 // Files a docs thread can sit on: models, seeds, snapshots, their YAML and docs blocks.
@@ -5780,7 +5780,7 @@ const NEEDS_NEWER = 'Profile CTEs needs a newer altimate-code (one with the dbt_
 const cteProfileStateAtom = atom({ plugin: 'altimate-code', key: 'cteProfile' } as const, null as CteProfileState | null)
 
 // Per conversation: the result Claude has not been handed yet. (The model files it read, and so what a bare
-// /profile-ctes profiles, are kept by model-file.ts.)
+// /profile-ctes profiles, are kept in the "model file" section.)
 let pendingContext: string | null = null
 // A run is going (claimed synchronously by the command), and the session it belongs to: a /clear or a
 // reload starts a new generation, which ends the old run's loop and keeps its result from Claude.
@@ -8659,7 +8659,7 @@ export async function runsReadOrEditAfter($: EngineInterface, e: FileCall, resul
 
 // SQL graph: /sql-graph lists a model's CTEs, joins and groupings.
 //
-// The plugin calls each function below at its moment, in the order features/index.ts fixes; one with
+// The plugin calls each function below at its moment, in the order the "features: the one place that calls them" section fixes; one with
 // nothing to do stays a no-op. This feature's own hooks (its commands and panes, each under a matcher
 // no other part uses) go in `register`. The events the whole plugin shares (session start and end,
 // turns, Bash and file tool calls, the band) come through the other functions, since a plugin hooks
@@ -10326,7 +10326,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     lineageContextGiven.clear()
     lineageNewConversation()
     await update($, answerAtom, () => [])
-    // The features' own end (features/index.ts): this is the plugin's one session.end hook.
+    // The features' own end (the features section): this is the plugin's one session.end hook.
     await featuresSessionEnd($, e)
     return next(e)
   })
@@ -10339,7 +10339,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       // The end-of-task summary's share of these events (a plugin hooks each event once).
       await taskTurnStart($).catch(error => $.ui.log(`lineage-summary · task start: ${String(error)}`))
     }
-    // The features' turn start (features/index.ts): this is the plugin's one turn.start hook.
+    // The features' turn start (the features section): this is the plugin's one turn.start hook.
     await featuresTurnStart($, e)
     return next(e)
   })
@@ -10348,7 +10348,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
   // answered from memory) it follows the first one named, so the pane shows what the answer is about.
   on('turn.complete', async ($, e, next) => {
     const out = await next(e)
-    // The features' turn end (features/index.ts): this is the plugin's one turn.complete hook.
+    // The features' turn end (the features section): this is the plugin's one turn.complete hook.
     await featuresTurnComplete($, e, out)
     taskTurnComplete($, e as { agentId?: string })
     if ((e as { agentId?: string }).agentId || e.reason !== 'answer' || !out.text) return out
@@ -10458,7 +10458,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     }
     const note = lookup ? await within($, HOLD_TOTAL_MS, lookup) : null
     // Out of time before even the model-level lookup finished: say so, rather than nothing.
-    // The person sees the end-of-task summary (task-impact.tsx), and a note per edit only with show_edit_impact: what an edit reaches
+    // The person sees the end-of-task summary (the "task impact" section), and a note per edit only with show_edit_impact: what an edit reaches
     // goes to the debug log, and the note itself to Claude's context below. A lookup that missed or failed
     // is still said, since the summary can't tell this edit went ahead unchecked.
     if (lookup && !note && !finished && progress.project) $.ui.toast('◆ impact-first · the lineage lookup did not finish in time; the edit went ahead without it', { timeoutMs: 8000 })
@@ -13044,14 +13044,14 @@ export function feedbackSessionEnd() {
 // features: the one place that calls them
 // ---------------------------------------------------------------------------
 
-// The dbt Power User features, each in its own file here, and the one place that calls them, in a
+// The dbt Power User features, each in its own section above, and the one place that calls them, in a
 // fixed order: runs, defer, toModel, comments, cost, health, sqlGraph, docs, cteProfile. The dbt helpers
-// (hooks/dbt-mods.tsx: compile and validate, Explain and Fix, the Query results pane, model context, the
+// (the "dbt mods" section: compile and validate, Explain and Fix, the Query results pane, model context, the
 // doctor) are called last, in the same phases and band; they have no status-line part.
 //
 // A plugin hooks each shared event once (a second hook on an event without a matcher is refused), and
 // the engine refuses `$` handed to anything but a function it can name, so this file calls every
-// feature's functions by name instead of looping over a list. A feature fills in its own file only.
+// feature's functions by name instead of looping over a list. A feature adds to its own section only.
 // A function that throws, at once or as a rejection, is logged and skipped: one feature's failure never stops another or the call.
 // A `register` failure is silent (`$` is not available at load). Team comments, the one feature that needs a linked Altimate
 // workspace, are registered and called only when the `workspaceMods` setting is on (see workspace-mods.ts).
@@ -13313,7 +13313,7 @@ export async function featuresBashAfter($: EngineInterface, e: BashCall, result:
 
 /**
  * How long the edit phase may take: the dbt helpers hold an edit's result for up to their check's wait
- * (dbt-mods.tsx), so the phase's deadline allows that and a little more.
+ * (the "dbt mods" section), so the phase's deadline allows that and a little more.
  */
 export const EDIT_AFTER_TIMEOUT_MS = CHECK_HOLD_MS + 5_000
 
@@ -13368,7 +13368,7 @@ function addLines(lines: string[], added: readonly unknown[] | null | void) {
 // `callStart` is not a phase that decides anything: it lets a feature note what it needs of the call as it
 // was before it ran (the conversation it is in), and it cannot refuse or change the call.
 //
-// Within a phase the features run in the order features/index.ts calls them. A feature that throws is
+// Within a phase the features run in the order the features section calls them. A feature that throws is
 // logged and skipped: its failure never stops or alters the call on its own. After-phases are awaited,
 // so they stay quick and leave slow work to `later`. Context lines they return are appended to the
 // call's result, after any the call already carries. Each phase has a deadline (PHASE_TIMEOUT_MS, longer for editAfter: PHASE_DEADLINES): one
@@ -13422,7 +13422,7 @@ export function withContext(result: ToolCallResult, lines: readonly string[]): T
   return { ...result, context: [...(result.context ?? []), ...lines] } as ToolCallResult
 }
 
-/** What each phase does, for one call; the hook binds them to the features (features/index.ts). */
+/** What each phase does, for one call; the hook binds them to the features (the features section). */
 export type ChainSteps = {
   bashRewrite: (e: BashCall) => Promise<string>
   bashGate: (e: BashCall) => Promise<{ deny: string } | null>
@@ -13852,7 +13852,7 @@ async function integrationsRefresh($: EngineInterface, subcommand: 'status' | 'd
   }
 }
 
-/** The integrations part of the plugin's status line (status-line.ts adds the features' parts). */
+/** The integrations part of the plugin's status line (the "status line parts" section adds the features' parts). */
 async function showStatusLine($: EngineInterface, current: IntegrationsStatus) {
   const connected = current.providers.filter(one => one.state === 'connected').length
   // Found: a credential on this machine not connected yet. What Claude reaches over MCP, and what is not found, never count.
@@ -14432,7 +14432,7 @@ export const register: Register = (on, options) => {
     if (e.props.hasSurvey) return next(e)
     const ui = $.ui.resolve(e)
     const lineage = await taskBand($, ui, e.surface)
-    // The dbt helpers' lines are one of the features' lines (features/index.ts), under the lineage one.
+    // The dbt helpers' lines are one of the features' lines (the features section), under the lineage one.
     // Each feature's line follows the surface it is drawn on (a session can have a terminal and an app at once).
     const extra = await featureBandLines($, { ...ui, surface: e.surface })
     // The lineage pane waiting on a narrow terminal keeps its reason here until it can open.
@@ -14661,7 +14661,7 @@ export const register: Register = (on, options) => {
   registerTaskImpact(on)
 
   // The features after the lineage half; their Bash and file-edit handlers run through one ordered
-  // tool.call hook (tool-chain.ts).
+  // tool.call hook (the "tool chain" section).
   registerFeatures(on, { options })
   installToolChain(on)
 }

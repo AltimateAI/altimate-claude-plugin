@@ -1,4 +1,4 @@
-// The helpers of features/runs that take no engine and register nothing; the rest is in integrations.tsx.
+// The helpers of the runs feature that take no engine and register nothing; the rest is in integrations.tsx.
 import type { ToolCallResult } from 'claude-code'
 import type { RunRecord, RunRow } from '../../types'
 import { type DbtInvocation, parseDbtCommand } from '../dbt-command'

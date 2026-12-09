@@ -1,4 +1,4 @@
-// The helpers of features/health that take no engine and register nothing; the rest is in integrations.tsx.
+// The helpers of the health feature that take no engine and register nothing; the rest is in integrations.tsx.
 import type { HealthInsight, HealthState } from '../../types'
 
 export type HealthRun = { insights: HealthInsight[] } | { problem: string }

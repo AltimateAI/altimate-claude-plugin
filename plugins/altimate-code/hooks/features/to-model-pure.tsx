@@ -1,4 +1,4 @@
-// The helpers of features/to-model that take no engine and register nothing; the rest is in integrations.tsx.
+// The helpers of the to-model feature that take no engine and register nothing; the rest is in integrations.tsx.
 import type { ToModelState } from '../../types'
 import { parseDbtCommand } from '../dbt-command'
 import { launcherMoves, projectDirOf } from '../dbt-mods-core'

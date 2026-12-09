@@ -1,4 +1,4 @@
-// The helpers of features/docs that take no engine and register nothing; the rest is in integrations.tsx.
+// The helpers of the docs feature that take no engine and register nothing; the rest is in integrations.tsx.
 import type { DocsCandidate, DocsCoverageView, DocsGroup, DocsState, SqlGraphView } from '../../types'
 import { targetFolder } from '../dbt-mods-core'
 import { analyse } from '../sql-graph-local'

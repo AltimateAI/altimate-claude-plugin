@@ -1,4 +1,4 @@
-// The helpers of features/defer that take no engine and register nothing; the rest is in integrations.tsx.
+// The helpers of the defer feature that take no engine and register nothing; the rest is in integrations.tsx.
 import type { DeferState } from '../../types'
 import { parseDbtCommand } from '../dbt-command'
 
