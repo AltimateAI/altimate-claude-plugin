@@ -5,6 +5,8 @@ const MAX_RATIO = 8
 const ROUNDS = 3
 // Scheduling jitter on a loaded runner is a few ms to tens of ms, whatever the work: a side this long is not decided by it.
 const NOISE_FLOOR_MS = 30
+// A side this long is still well above timer resolution: its ratio means something, if less than one over the floor.
+const MEASURABLE_MS = 5
 // A size too quick to measure is doubled, up to this many times, before the check gives up and fails.
 const MAX_DOUBLINGS = 8
 // A ratio over the limit is measured again this many times, keeping each side's least: load only ever adds time, and quadratic work stays over the limit.
@@ -33,9 +35,10 @@ export async function scalesLinearly(run: (size: number) => unknown | Promise<un
   let large = await best(size * 4)
   if (large > HANG_GUARD_MS) throw new Error(`took ${Math.round(large)} ms at ${size * 4}, over the ${HANG_GUARD_MS} ms hang guard`)
   // Still under the floor after growing the input 256 times: quadratic work would long since have been measurable, so quick work
-  // passes, provided four times that input is as quick. A small side under the floor next to a large one over it is inconclusive.
-  if (small < NOISE_FLOOR_MS) {
-    if (large >= NOISE_FLOOR_MS) throw new Error(`the small side took ${small.toFixed(1)} ms at ${size}, under the ${NOISE_FLOOR_MS} ms noise floor even after doubling it ${MAX_DOUBLINGS} times, but ${size * 4} took ${large.toFixed(1)} ms: use a larger size`)
+  // passes, provided four times that input is as quick. A small side that is at least measurable is compared by its ratio; one
+  // too quick to time at all, next to a large side over the floor, is inconclusive.
+  if (small < MEASURABLE_MS) {
+    if (large >= NOISE_FLOOR_MS) throw new Error(`the small side took ${small.toFixed(1)} ms at ${size}, too quick to time even after doubling it ${MAX_DOUBLINGS} times, but ${size * 4} took ${large.toFixed(1)} ms: use a larger size`)
     return
   }
   let ratio = large / small
