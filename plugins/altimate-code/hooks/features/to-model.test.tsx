@@ -1126,6 +1126,26 @@ for (const [select, credited] of [['external.order_totals.v2+', false], ['extern
   })
 }
 
+/** The foreign order_totals is not versioned, and the local model reads it. */
+const unversionedManifest = () =>
+  JSON.stringify({
+    nodes: {
+      'model.external.order_totals': { name: 'order_totals', package_name: 'external', resource_type: 'model', fqn: ['external', 'order_totals'], depends_on: { nodes: [] } },
+      'model.shop.order_totals': { name: 'order_totals', package_name: 'shop', resource_type: 'model', fqn: ['shop', 'marts', 'order_totals'], depends_on: { nodes: ['model.external.order_totals'] } },
+    },
+    sources: {},
+  })
+
+for (const select of ['external.order_totals.v*+', 'external.order_totals.v1+']) {
+  test(`a version selector (${select}) on another package's unversioned model selects nothing there, so it completes no local model`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT, [MANIFEST_FILE]: unversionedManifest() }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s '${select}'` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
+
 for (const select of ['package:shop+', '+package:sh[o]p', 'path:models/mart[s]/*', 'file:order_t[o]tals.sql', 'order_t[o]tals']) {
   test(`a bracket-class or own-package selector (${select}) selects the model and completes it`, async ($, on) => {
     const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })
