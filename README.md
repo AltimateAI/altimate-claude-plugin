@@ -47,7 +47,7 @@ Altimate Code's source queries are read-only by default: database-enforced on Po
 
 Read these in the [plugin README](./plugins/altimate-code/README.md):
 
-- [Permission prompts and `--yolo`](./plugins/altimate-code/README.md#permission-prompts-and---yolo): delegated runs ask for no permissions they cannot get; `--yolo` is off by default and is your choice for one run at a time.
+- [Permission prompts and `--yolo`](./plugins/altimate-code/README.md#permission-prompts-and---yolo): delegated runs refuse any step that asks permission, shell reads included; `--yolo` is off by default and is your choice for one run at a time.
 - [What a linked workspace saves](./plugins/altimate-code/README.md#what-a-linked-workspace-saves): what an Altimate workspace keeps, that your team shares it, and how to turn memory off.
 - [Telemetry: what is sent and where](./plugins/altimate-code/README.md#telemetry-what-is-sent-and-where): the anonymous usage events, where they go, and `ALTIMATE_TELEMETRY_DISABLED=true` to turn them off. Altimate's privacy policy: [altimate.ai/privacy](https://www.altimate.ai/privacy).
 
