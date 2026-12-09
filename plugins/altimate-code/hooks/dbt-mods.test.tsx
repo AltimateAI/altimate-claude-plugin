@@ -1941,6 +1941,36 @@ test('/dbt-show with a session target runs dbt show --target <name>', async ($, 
   expect(showRuns(runs)).toEqual([[DBT, 'show', '--target', 'prod', '--select', 'orders', '--indirect-selection', 'empty', '--limit', '50', '--output', 'json', '--log-format', 'json']])
 })
 
+test('after /target prod the automatic validation show runs without the injected --target, while /dbt-show keeps it', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] }, show: { rows: [{ order_id: 1, amount: 2 }] } })
+  await $.command.run({ command: 'target', args: 'prod' })
+  await $.tool.call({ tool: 'Edit', file_path: ORDERS, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  const automatic = showRuns(runs)
+  expect(automatic.length).toBeGreaterThan(0)
+  for (const argv of runs.filter(one => one[1] === 'show')) expect(argv).not.toContain('--target')
+  for (const argv of runs.filter(one => one[1] === 'show')) expect(argv).not.toContain('--defer')
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const asked = showRuns(runs).filter(argv => argv.includes('--limit') && argv[argv.indexOf('--limit') + 1] === '50')
+  expect(asked.length).toBe(1)
+  expect(asked[0]!.slice(asked[0]!.indexOf('--target'), asked[0]!.indexOf('--target') + 2)).toEqual(['--target', 'prod'])
+})
+
+test('the /sql-graph compile selects the model and its ancestors, at the session target', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] } })
+  await $.command.run({ command: 'sql-graph', args: 'orders' })
+  await clock.settle()
+  await $.command.run({ command: 'target', args: 'prod' })
+  await $.command.run({ command: 'sql-graph', args: 'orders' })
+  await clock.settle()
+  const compiles = runs.filter(argv => argv[1] === 'compile')
+  expect(compiles).toEqual([
+    [DBT, 'compile', '--select', '+orders', '--log-format', 'text'],
+    [DBT, 'compile', '--select', '+orders', '--target', 'prod', '--log-format', 'text'],
+  ])
+})
+
 test('/dbt-show with defer off and no session target is unchanged', async ($, on) => {
   const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev'] } })
   const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })

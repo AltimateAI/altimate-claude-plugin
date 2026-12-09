@@ -82,8 +82,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(statuses.join(' ')).not.toMatch(/integrations|synced|GitHub|workspace/i)
     expect(registered).not.toContain('integrations')
     expect(calls.filter(args => ['integrations', 'workspace', 'link'].includes(args[0] ?? ''))).toEqual([])
-    expect(toasts).toEqual([])
-
+  
     const band = await $.ui.mount({ plugin: 'altimate-code', surface, component: 'AbovePrompt', props: { hasSurvey: false } } as any)
     expect(await band.find({ type: 'Text', text: /Altimate workspace/ })).toBeUndefined()
     expect(await band.find({ type: 'Text', text: /integrations?/i })).toBeUndefined()
@@ -125,8 +124,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const { calls, toasts, clock } = await start($, on, surface)
     await clock.settle()
     expect(calls.filter(args => args[0] === 'workspace')).toEqual([])
-    expect(toasts).toEqual([])
-  })
+    })
 
   kitTest(`turning workspaceMods on brings the workspace Mods back on the ${surface}`, { options: { dbt_mods: false, workspaceMods: true } }, async ($: any, on: any) => {
     const { registered, calls, read } = await start($, on, surface)
@@ -143,7 +141,6 @@ for (const surface of ['terminal', 'desktop'] as const) {
 kitTest('an app that attaches to a non-interactive session starts no workspace scan or review call while the switch is off', { options: { dbt_mods: false } }, async ($: any, on: any) => {
   const { calls, toasts } = await start($, on, 'desktop', true)
   expect(calls.filter(args => ['integrations', 'workspace', 'link'].includes(args[0] ?? ''))).toEqual([])
-  expect(toasts).toEqual([])
 })
 
 kitTest('an app that attaches to a non-interactive session scans for integrations when the switch is on', { options: { dbt_mods: false, workspaceMods: true } }, async ($: any, on: any) => {
@@ -158,4 +155,57 @@ kitTest('the switch is off unless the setting is true, as a boolean or as the st
   expect(workspaceModsShown({ workspaceMods: false })).toBe(false)
   expect(workspaceModsShown({ workspaceMods: 'true' })).toBe(true)
   expect(workspaceModsShown({ workspaceMods: true })).toBe(true)
+})
+
+const NOTICE = /workspaceMods/
+const toastsOf = async ($: any, on: any, store: Record<string, unknown>) => {
+  const toasts: string[] = []
+  on('ui.toast', (_: unknown, e: { message?: string; text?: string }) => (toasts.push(String(e.message ?? e.text ?? '')), { value: undefined }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: '/repo' }))
+  on('ui.log', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('fs.exists', () => ({ value: false }))
+  on('fs.read', () => {
+    throw new Error('ENOENT')
+  })
+  on('process.run', (_: unknown, e: { argv: readonly string[] }) => ({ value: nothingToReport(e.argv) ?? { exitCode: 0, stdout: '{}', stderr: '' } }))
+  const kept = new Map(Object.entries(store))
+  on('store.get', (_: unknown, e: { key: string }) => ({ value: kept.get(e.key) }))
+  on('store.set', (_: unknown, e: { key: string; value: unknown }) => (kept.set(e.key, e.value), { value: undefined }))
+  return toasts
+}
+
+kitTest('a user with stored integrations state and the switch unset is told once how to turn the Mods back on', { options: { dbt_mods: false } }, async ($: any, on: any) => {
+  const clock = mock.clock(on)
+  const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(1)
+})
+
+kitTest('the notice is not shown when the switch is set, either way', { options: { dbt_mods: false, workspaceMods: false } }, async ($: any, on: any) => {
+  const clock = mock.clock(on)
+  const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(0)
+})
+
+kitTest('the notice is not shown when the switch is on', { options: { dbt_mods: false, workspaceMods: true } }, async ($: any, on: any) => {
+  const clock = mock.clock(on)
+  const toasts = await toastsOf($, on, { 'integrations-band-dismissed': { github: 'x' } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(0)
+})
+
+kitTest('the notice is not shown to a user with no workspace state', { options: { dbt_mods: false } }, async ($: any, on: any) => {
+  const clock = mock.clock(on)
+  const toasts = await toastsOf($, on, {})
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(toasts.filter(one => NOTICE.test(one))).toHaveLength(0)
 })

@@ -14,7 +14,7 @@ import { desktopTable, type Cell } from './desktop-table'
 import { cellFit, clampOffset, columnsLabel, drawRow, lastOffset, recordLines, ROW_WINDOW, rowWindowTop, scrollsByColumn, SELECT_GUTTER, SELECT_MARK, visibleColumns, wideWidths } from './query-wide'
 import { modelContextToastText } from './model-context-copy'
 import { emptyState, isApp, notice, paneHeader, section } from './desktop-kit'
-import { deferShowArgs } from './features/defer'
+import { deferShowArgs, sessionTarget } from './features/defer'
 import { noteTerminal, paneTerminalColumns, paneRequest, type PaneSpec } from './pane-size'
 import {
   appOnly,
@@ -298,8 +298,8 @@ function cannotRun(run: { exitCode: number; stdout: string; stderr: string }): b
 }
 
 /** Runs the project's dbt in the project, after any dbt this plugin already started there. */
-function runDbt($: EngineInterface, root: string, args: string[], timeoutMs = DBT_TIMEOUT_MS, wanted?: () => boolean, scratch = false, read?: () => Promise<Artifact>) {
-  return runQueued($, root, async () => [await dbtBinary($, root), ...(await deferShowArgs($, root, args)).args], { timeoutMs, wanted, scratch, read }).then(
+function runDbt($: EngineInterface, root: string, args: string[], timeoutMs = DBT_TIMEOUT_MS, wanted?: () => boolean, scratch = false, read?: () => Promise<Artifact>, plain = false) {
+  return runQueued($, root, async () => [await dbtBinary($, root), ...(plain ? args : (await deferShowArgs($, root, args)).args)], { timeoutMs, wanted, scratch, read }).then(
     done => {
       if (done !== SKIPPED) {
         if (cannotRun(done)) unrunnable.add(root)
@@ -722,7 +722,7 @@ async function compileAndValidateOnce($: EngineInterface, root: string, file: st
     return [...(pkg ? [`package:${pkg}`] : []), version !== undefined && version !== null && version !== '' ? `${named}.v${version}` : named].join(',')
   }
   const scratch = await scratchOf($, place)
-  const run1 = (args: string[], read?: () => Promise<Artifact>): Promise<ProcessDone> => runDbt($, place, args, DBT_TIMEOUT_MS, current, true, read).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
+  const run1 = (args: string[], read?: () => Promise<Artifact>): Promise<ProcessDone> => runDbt($, place, args, DBT_TIMEOUT_MS, current, true, read, true).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
   // The manifest the show wrote is read while the plugin's dbt queue is still held, so no other run of it replaces it first.
   const show = (select: string) => run1(['show', '--select', select, '--indirect-selection', 'empty', '--limit', '1', '--output', 'json', '--log-format', 'json'], () => readManifest($, place, rel, scratch, pkg))
   // A newer edit replaced this check before its turn: nothing ran, nothing to report.
@@ -1891,7 +1891,7 @@ export function dbtBusyNow($: EngineInterface) {
 }
 
 /** Runs `dbt parse` or `dbt compile` where the doctor runs dbt, and says how it ended or why it did not start; true when the manifest was written. */
-export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'parse' | 'compile'): Promise<boolean> {
+export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string): Promise<boolean> {
   let busy: string | null = null
   await update($, dbtRunning, current => {
     busy = current
@@ -1903,21 +1903,24 @@ export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'p
     return false
   }
   try {
-    return await runDbtSubcommandNow($, root, sub)
+    return await runDbtSubcommandNow($, root, sub, model)
   } finally {
     await update($, dbtRunning, () => null)
   }
 }
 
-async function runDbtSubcommandNow($: EngineInterface, root: string, sub: 'parse' | 'compile'): Promise<boolean> {
+async function runDbtSubcommandNow($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string): Promise<boolean> {
   const place = await doctorPlaceOf($, root)
-  const run = await runDbt($, place, [sub, '--log-format', 'text'], 300_000).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
+  // A model's graph reads the compiled SQL of its ancestors too: they are compiled with it, at the session's target when /target chose one.
+  const target = model ? await sessionTarget($, place) : null
+  const args = [sub, ...(model ? ['--select', `+${model}`] : []), ...(target ? ['--target', target] : []), '--log-format', 'text']
+  const run = await runDbt($, place, args, 300_000).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
   if (run.exitCode !== 0) {
     const reason = dbtTail({ stdout: run.stdout || run.stderr, stderr: '' }, 3, true, ' ').slice(0, 200)
     $.ui.toast(`✖ dbt ${sub} failed · ${reason}`, { timeoutMs: 10000 })
     return false
   }
-  infoToast($, `✓ dbt ${sub} finished`, 6000)
+  infoToast($, `✓ dbt ${sub} finished${model ? ` · ${model} and its ancestors, target ${target ?? 'profile default'}` : ''}`, 6000)
   return true
 }
 

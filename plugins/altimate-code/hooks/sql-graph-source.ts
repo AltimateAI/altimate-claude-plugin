@@ -256,8 +256,8 @@ export async function localGraph($: EngineInterface, model: string, file: string
         return graph ? { graph, root, brackets: loaded.brackets } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
       }
       if (node) sawModel = true
-      // Nothing to read, or it is older than the model's file: one compile of the project, then look again.
-      if (attempt === 1 || options.compile === false || !(await runDbtSubcommand($, root, 'compile').catch(() => false))) break
+      // Nothing to read, or it is older than the model's file: one compile of the model and its ancestors, then look again.
+      if (attempt === 1 || options.compile === false || !(await runDbtSubcommand($, root, 'compile', model).catch(() => false))) break
       compiled = true
     }
   }

@@ -8,3 +8,9 @@ import type { PluginOptions } from 'claude-code'
 export function workspaceModsShown(options: PluginOptions | Record<string, unknown> | undefined): boolean {
   return options?.workspaceMods === true || options?.workspaceMods === 'true'
 }
+
+/** Whether the `workspaceMods` setting was never given a value, so the default (off) is what hides the workspace Mods. */
+export function workspaceModsUnset(options: PluginOptions | Record<string, unknown> | undefined): boolean {
+  const value = options?.workspaceMods
+  return value === undefined || value === null || value === ''
+}

@@ -441,6 +441,13 @@ export async function deferShowArgs($: EngineInterface, root: string, args: stri
   return { args: [...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], note: parts.join(' · '), added: flags }
 }
 
+/** The target /target chose for this project's session, or null when none was chosen (or the settings are for another project). */
+export async function sessionTarget($: EngineInterface, root: string): Promise<string | null> {
+  const state = await ensure($, false).catch(() => null)
+  if (!state?.projectDir || state.projectDir.replace(/[\\/]+$/, '') !== root.replace(/[\\/]+$/, '')) return null
+  return effective(state).target ?? null
+}
+
 /** The state in plain words, for both surfaces: "Defer: on, reading unbuilt models from prod (state in prod-state/). Target: dev (profile default). /defer off · /target <name>". */
 function describe(state: DeferState | null): string {
   if (!state?.projectDir) return 'No dbt project found in this folder.'

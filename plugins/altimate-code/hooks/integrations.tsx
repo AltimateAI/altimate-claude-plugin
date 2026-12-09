@@ -12,7 +12,7 @@ import { clearStatusParts, plainStatusLine, readStatusParts, setStatusPart } fro
 import { registerTaskImpact, startTaskImpact, taskBand } from './task-impact'
 import { installToolChain } from './tool-chain'
 import { mustBePlaced, sessionStarted } from './usage'
-import { workspaceModsShown } from './workspace-mods'
+import { workspaceModsShown, workspaceModsUnset } from './workspace-mods'
 
 const PANE = 'altimate-integrations'
 const PANE_TITLE = 'Altimate integrations'
@@ -54,6 +54,8 @@ const workspaces = atom({ plugin: 'altimate-code', key: 'workspaces' } as const,
 const typed = atom({ plugin: 'altimate-code', key: 'typed' } as const, {} as Record<string, string>)
 // The person's choice of whether new integrations are offered when a session starts: null follows the plugin setting.
 const BAND_OFFER_KEY = 'integrations-band-offer'
+// Set once the person has been told that /integrations and /comments are off until the `workspaceMods` setting is turned on.
+const MODS_NOTICE_KEY = 'workspace-mods-off-notice'
 const bandOffer = atom({ plugin: 'altimate-code', key: 'bandOffer' } as const, null as boolean | null)
 // The provider whose details are open in the desktop pane, and whether the raw output of a failed read is shown.
 const detailsOf = atom({ plugin: 'altimate-code', key: 'detailsOf' } as const, null as ProviderId | null)
@@ -61,6 +63,17 @@ const errorDetails = atom({ plugin: 'altimate-code', key: 'errorDetails' } as co
 
 /** What a dismissal is held against: the same provider found in the same place with the same account is the same offer. */
 const offerKey = (one: Provider) => [one.state, (one.found?.source ?? one.source)?.label ?? '', (one.found?.account ?? one.account) ?? ''].join('|')
+
+/** Tells, once, a person who used the workspace Mods before they were switched off by default how to turn them back on. */
+async function workspaceModsNotice($: EngineInterface) {
+  const kept = async (key: string) => (await Promise.resolve().then(() => $.store.get(key)).catch(() => null)) ?? null
+  if ((await kept(MODS_NOTICE_KEY)) === true) return
+  const saved = await kept(DISMISSED_KEY)
+  const used = (saved && typeof saved === 'object' && Object.keys(saved).length > 0) || typeof (await kept(BAND_OFFER_KEY)) === 'boolean'
+  if (!used) return
+  await Promise.resolve().then(() => $.store.set(MODS_NOTICE_KEY, true)).catch(() => {})
+  await Promise.resolve($.ui.toast('◆ /integrations and /comments are off now. Turn on the "workspaceMods" plugin setting to get them back.', { timeoutMs: 12000 })).catch(() => {})
+}
 
 async function loadDismissed($: EngineInterface) {
   const saved = await Promise.resolve().then(() => $.store.get(DISMISSED_KEY)).catch(() => null)
@@ -697,6 +710,7 @@ export const register: Register = (on, options) => {
     await update($, scansStarted, prev => prev || !!e.isInteractive)
     // An old or missing altimate-code stays on the status line; the check runs in the background.
     if (e.isInteractive) later($, () => codeNotice($))
+    if (!workspaceMods && workspaceModsUnset(options) && e.isInteractive) await workspaceModsNotice($)
     if (workspaceMods) {
       await loadDismissed($)
       // A press that was running when an earlier session ended can never finish, so it must not block this one.

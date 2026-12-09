@@ -38,13 +38,12 @@
     "workspaceMods": {
       "type": "boolean",
       "title": "Altimate workspace Mods",
-      "description": "Shows the Mods that need a linked Altimate workspace: /integrations with its band, pane, status-line part and review-decision toasts, and team comments (/comments). Off hides them completely: no command, band, pane, button, status-line part or toast, and no workspace calls. Optional; default: off.",
-      "default": false
+      "description": "Shows the Mods that need a linked Altimate workspace: /integrations with its band, pane, status-line part and review-decision toasts, and team comments (/comments). Off hides them completely: no command, band, pane, button, status-line part or toast, and no workspace calls. Optional; default: off."
     },
     "integrationsBand": {
       "type": "boolean",
       "title": "Offer found integrations",
-      "description": "Needs workspaceMods on. Show the band above the prompt when a GitHub, Jira or Linear connection for your Altimate workspace is found on this machine and you have not decided on it yet. Dismiss hides an offer for good; /integrations restore brings it back. Optional; default: on.",
+      "description": "Needs workspaceMods on. Show the band above the prompt when a GitHub, Jira or Linear connection for your Altimate workspace is found on this machine and you have not decided on it yet. Off only hides the band: the scan for credentials on this machine still runs at session start. Dismiss hides an offer for good; /integrations restore brings it back. Optional; default: on.",
       "default": true
     },
     "healthBlocksPush": {

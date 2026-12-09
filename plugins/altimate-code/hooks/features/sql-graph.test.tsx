@@ -220,6 +220,13 @@ test('cteCount counts the CTEs a model defines, not words in comments or strings
   expect(cteCount('with a (id) as (select 1), b(x, y) as (select 2, 3) select * from a')).toBe(2)
 })
 
+test('cteCount counts bracket-quoted CTE names only in bracket mode, and blanks strings by that mode', () => {
+  const sql = 'with [a b] as (select 1), [c] (x) as (select 2) select * from [a b]'
+  expect(cteCount(sql, true)).toBe(2)
+  expect(cteCount(sql)).toBe(0)
+  expect(cteCount("with [a] as (select '[x] as (') select * from [a]", true)).toBe(1)
+})
+
 test('/sql-graph <model> builds the graph once, with no tool run, and the pane lists the nodes in dependency order', async ($, on) => {
   const { clock, cli } = await start($, on)
   const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)

@@ -11,7 +11,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 import type { SqlGraphState, SqlGraphView } from '../../types'
 import { later, runTool, within } from '../altimate-cli'
 import { normalize, projectRoot } from '../bash-edits'
-import { localGraph } from '../sql-graph-source'
+import { fileBrackets, localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import { forgetModelFiles, readsAtStart, resolveModelFile } from '../model-file'
@@ -117,13 +117,11 @@ export async function modelOf($: EngineInterface, file: string): Promise<string 
 }
 
 /** How many CTEs a model's SQL defines: `with a as (…), b (c) as (…)`; comments and strings are not read. */
-export function cteCount(sql: string): number {
-  const bare = blanked(sql)
-  return [
-    ...bare.matchAll(
-      /(?:\bwith\s+(?:recursive\s+)?|,\s*)(?:"[^"]+"|`[^`]+`|\w+)\s*(?:\([^)]*\)\s*)?as\s*(?:not\s+materialized\s+|materialized\s+)?\(/gi,
-    ),
-  ].length
+export function cteCount(sql: string, brackets = false): number {
+  const bare = blanked(sql, brackets)
+  const name = brackets ? /"[^"]+"|`[^`]+`|\[[^\]]+\]|\w+/.source : /"[^"]+"|`[^`]+`|\w+/.source
+  const cte = new RegExp(String.raw`(?:\bwith\s+(?:recursive\s+)?|,\s*)(?:${name})\s*(?:\([^)]*\)\s*)?as\s*(?:not\s+materialized\s+|materialized\s+)?\(`, 'gi')
+  return [...bare.matchAll(cte)].length
 }
 
 /** A node's SQL as drawn: lines kept, escape sequences and other control characters out, and cut at SQL_LIMIT. */
@@ -558,7 +556,7 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
 export async function editAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: EditedFile): Promise<ContextLines> {
   if (!(await modelOf($, file.path))) return
   const sql = await $.fs.read(file.path).catch(() => null)
-  const count = sql === null ? 0 : cteCount(sql)
+  const count = sql === null ? 0 : cteCount(sql, await fileBrackets($, file.path))
   // One line; the graph is built only when the person runs /sql-graph.
   if (count > 0) return [`${count} ${count === 1 ? 'CTE' : 'CTEs'} · /sql-graph`]
 }
