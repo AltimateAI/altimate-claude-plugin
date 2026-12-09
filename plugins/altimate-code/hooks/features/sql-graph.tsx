@@ -9,7 +9,7 @@ import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
 import type { SqlGraphState, SqlGraphView } from '../../types'
-import { later, runTool, within } from '../altimate-cli'
+import { creditsRefusal, later, runTool, within } from '../altimate-cli'
 import { normalize, projectRoot } from '../bash-edits'
 import { fileBrackets, localGraph } from '../sql-graph-source'
 import { mustBePlaced, openTracked } from '../usage'
@@ -185,7 +185,7 @@ async function showing($: EngineInterface, request: number, change: Partial<NonN
   await merge($, prev => (prev.shown?.request === request ? { ...prev, shown: { ...prev.shown, ...change } } : prev))
 }
 
-/** Asks altimate-code for the model's graph, for a manifest too large to read here. It gives no line numbers, so none are shown; a refusal is shown as the tool gave it. */
+/** Asks altimate-code for the model's graph, for a manifest too large to read here. It gives no line numbers, so none are shown; a credits refusal says where to add credits; any other refusal is shown as the tool gave it. */
 async function loadFromTool($: EngineInterface, request: number, model: string): Promise<'shown' | 'failed'> {
   const until = (await $.clock.now()) + TOOL_BUDGET_MS
   // The tool starts the dbt adapter, so it needs write permission: it goes through the CLI.
@@ -194,7 +194,9 @@ async function loadFromTool($: EngineInterface, request: number, model: string):
   if (!result.ok || !meta?.success || !Array.isArray(meta.nodes) || !Array.isArray(meta.edges)) {
     // The tool's own reason comes before the CLI's generic output.
     const reason = typeof meta?.error === 'string' ? meta.error : ''
-    await showing($, request, { loading: false, message: plain(reason || result.text || `No SQL graph for ${model}.`) })
+    // A credits refusal says where to add credits, as every other altimate-code Mod does.
+    const credits = (await creditsRefusal($, [meta?.error, result.text], "the SQL graph can't be built"))?.message
+    await showing($, request, { loading: false, message: plain(credits || reason || result.text || `No SQL graph for ${model}.`) })
     return 'failed'
   }
   // A node the render reads must be well formed: others are dropped, not thrown on.
@@ -556,7 +558,8 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
 export async function editAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: EditedFile): Promise<ContextLines> {
   if (!(await modelOf($, file.path))) return
   const sql = await $.fs.read(file.path).catch(() => null)
-  const count = sql === null ? 0 : cteCount(sql, await fileBrackets($, file.path))
+  // The project's bracket mode is looked up only for SQL with a `[`, where it can change the count: other edits read no manifest.
+  const count = sql === null ? 0 : cteCount(sql, sql.includes('[') ? await fileBrackets($, file.path) : false)
   // One line; the graph is built only when the person runs /sql-graph.
   if (count > 0) return [`${count} ${count === 1 ? 'CTE' : 'CTEs'} · /sql-graph`]
 }

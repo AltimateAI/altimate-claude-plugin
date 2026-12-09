@@ -22,7 +22,7 @@ const COMPILED = `with paid as (
 select order_id, amount from paid`
 const MODELS: [string, string][] = [['fct_orders', 'models/fct_orders.sql'], ['orders', 'models/orders.sql'], ['v', 'models/v.sql'], ['x', 'models/x.sql'], ['d', 'models/d.sql'], ['n', 'models/n.sql'], ['p', 'models/p.sql'], ['dim_a', 'models/marts/dim_a.sql']]
 
-type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' }
+type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' | 'credits' }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
@@ -108,6 +108,7 @@ async function start($: any, on: any, options: Options = {}) {
     tools.push([...e.argv])
     if (e.argv.some(one => /^(dbt_sql_graph|dbt_cte_profile)$/.test(one))) cli.push([...e.argv])
     if (e.argv.includes('dbt_sql_graph')) {
+      if (options.tool === 'credits') return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: 'HTTP 402 Payment Required', metadata: { success: false, error: 'HTTP 402 Payment Required' } }), stderr: '' } }
       if (options.tool === 'refuse') return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: 'Not available: out of credits', metadata: { success: false, error: 'Not available: out of credits' } }), stderr: '' } }
       if (options.tool === 'fail') return { value: { exitCode: 1, stdout: '', stderr: 'altimate-code is not installed' } }
       if (options.size !== undefined) return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: 'SQL graph for fct_orders', metadata: { success: true, nodes: GRAPH.nodes, edges: GRAPH.edges } }), stderr: '' } }
@@ -373,6 +374,13 @@ test('a manifest over 4 MiB that altimate-code refuses shows the refusal, not a 
   expect(await ui.find({ type: 'Text', text: 'Not available: out of credits' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /4 MiB/ })).toBeUndefined()
   await ui.unmount()
+})
+
+test('a manifest over 4 MiB that altimate-code refuses for credits says so and where to add them, as the other Mods do', async ($, on) => {
+  const { clock } = await start($, on, { size: OVER, tool: 'credits' })
+  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(reply.text).toMatch(/^Your Altimate workspace has no credits left, so the SQL graph can't be built\./)
 })
 
 test('a manifest over 4 MiB with altimate-code unavailable shows the CLI failure', async ($, on) => {
