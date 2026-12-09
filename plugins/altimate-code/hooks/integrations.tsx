@@ -550,7 +550,7 @@ export async function bashEditsProjectRoot($: EngineInterface, start: string, is
 // Folders never holding a project of the session's own: installed packages, builds, environments.
 export const SKIP_DIRS = new Set(['node_modules', 'dbt_packages', 'dbt_modules', 'target', 'venv', 'site-packages', 'dist', 'build'])
 
-// Per folder, until a refresh, a dbt_project.yml edit, or a new conversation.
+// Per folder and depth, until a refresh, a dbt_project.yml edit, or a new conversation.
 const projectsCache = new Map<string, Promise<string[]>>()
 const BASH_EDITS_MAX_DIRS = 2000
 /** Forgets the projects found below each folder: the next ask walks again. */
@@ -559,7 +559,9 @@ export function forgetProjects() {
 }
 /** dbt projects under a folder (a monorepo's root), a few levels down, at most 2000 folders, 16 at a time. */
 export function projectsBelow($: EngineInterface, start: string, depth = 4): Promise<string[]> {
-  const cached = projectsCache.get(start)
+  // The depth changes the answer, so it is part of the key: a shallow walk never answers a deeper ask.
+  const key = `${depth}:${start}`
+  const cached = projectsCache.get(key)
   if (cached) return cached
   const walk = async () => {
     const found: string[] = []
@@ -587,7 +589,7 @@ export function projectsBelow($: EngineInterface, start: string, depth = 4): Pro
     return found.sort()
   }
   const started = walk()
-  projectsCache.set(start, started)
+  projectsCache.set(key, started)
   return started
 }
 
