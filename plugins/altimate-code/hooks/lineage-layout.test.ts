@@ -561,7 +561,7 @@ test('a hard split of a name of multi-code-point emoji fits its second line too:
 
 test('every line a box name wraps to fits its room and keeps a character whole: a mark stays with its letter, and a long via count is cut', () => {
   const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
-  const labels = ['abcdefg_\u0301hijklmn', 'a · via 1000', '👩‍💻'.repeat(3), 'orders_e\u0301te_summary · via 12', 'stg_payments_daily_rollup']
+  const labels = ['abcdefg_\u0301hijklmn', 'abcdefg_ \u0301hijklmn', 'ab \u0301cd_ef', 'a · via 1000', '👩‍💻'.repeat(3), 'orders_e\u0301te_summary · via 12', 'stg_payments_daily_rollup']
   for (const label of labels) {
     for (let room = 4; room <= 16; room++) {
       for (const line of wrap(label, room)) {

@@ -416,6 +416,20 @@ function fit(label: string, room: number): string {
  * (greedy; a first part longer than the line is split hard). A `◆ ` prefix stays on the first line and a
  * ` · via N` suffix on the last. Only when two lines cannot hold it is the second cut in the middle.
  */
+/** Whitespace trimmed only where it is a whole character: a space a combining mark sits on is kept with its mark. */
+const trimStartClusters = (text: string) => {
+  const parts = clusters(text)
+  let at = 0
+  while (at < parts.length && /^\s$/.test(parts[at]!)) at++
+  return parts.slice(at).join('')
+}
+const trimEndClusters = (text: string) => {
+  const parts = clusters(text)
+  let end = parts.length
+  while (end > 0 && /^\s$/.test(parts[end - 1]!)) end--
+  return parts.slice(0, end).join('')
+}
+
 export function wrap(label: string, room: number): string[] {
   if (label.length <= room) return [label]
   const suffix = / · via \d+$/.exec(label)?.[0] ?? ''
@@ -431,7 +445,7 @@ export function wrap(label: string, room: number): string[] {
     }
   }
   if (current) parts.push(current)
-  const split = (at: number) => [parts.slice(0, at).join('').trimEnd(), `${parts.slice(at).join('').trimStart()}${suffix}`] as const
+  const split = (at: number) => [trimEndClusters(parts.slice(0, at).join('')), `${trimStartClusters(parts.slice(at).join(''))}${suffix}`] as const
   // The split after `_` that leaves the two lines closest in length; none that fits both: fill the first.
   let best: readonly [string, string] | null = null
   for (let at = 1; at < parts.length; at++) {
@@ -446,14 +460,14 @@ export function wrap(label: string, room: number): string[] {
     first += part
   }
   if (first.length > room) first = head(first, room)
-  const rest = name.slice(first.length).trimStart()
+  const rest = trimStartClusters(name.slice(first.length))
   // No break fits both lines: a name that two lines can hold is split hard across them before any middle cut.
   if (rest.length + suffix.length > room && name.length > room && name.length - room + suffix.length <= room) {
     const one = head(name, room)
     // The cut keeps whole characters, so it can take less than the room: the rest is fitted too, never drawn past it.
     return [one, fit(`${name.slice(one.length)}${suffix}`, room)]
   }
-  return [first.trimEnd(), rest ? fit(`${rest}${suffix}`, room) : fit(suffix.trimStart(), room)]
+  return [trimEndClusters(first), rest ? fit(`${rest}${suffix}`, room) : fit(trimStartClusters(suffix), room)]
 }
 
 function place(layers: LayoutBox[][], cap: number, gaps: Gap[]) {
