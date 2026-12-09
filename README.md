@@ -2,7 +2,7 @@
 
 The **Altimate Code** plugin for Claude Code: data mods for dbt and warehouse work. Claude gets column-level lineage, impact analysis, compile-and-validate on every model edit, query results, dbt runs, SQL graphs, CTE profiling and more, as panes and checks beside the chat.
 
-- **Browse the mods:** [Data Mods](https://altimateai.github.io/datamods-ai/)
+- **Browse the mods:** [Data Mods](https://datamods.ai)
 - **Documentation:** [Claude Plugin docs](https://help.altimate.ai/code/claude-plugin/) · [Install and setup](https://help.altimate.ai/code/claude-plugin/setup/) · [Claude mods](https://help.altimate.ai/code/claude-plugin/mods/) · [Altimate Code getting started](https://help.altimate.ai/code/getting-started/)
 
 ## Install from GitHub

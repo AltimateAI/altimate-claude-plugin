@@ -9,6 +9,7 @@ All notable changes to this plugin will be documented in this file.
 - The lineage pane has a glance form for the desktop app's minimised pane (`placement: widget`): the model, its direct and transitive reach and the severity, with nothing to press.
 
 ### Changed
+- The marketplace and plugin descriptions lead with the data mods, and the README links to the Data Mods site at https://datamods.ai instead of its GitHub Pages copy.
 - The README is the install page: it links the Data Mods site and the Claude Plugin docs, installs the plugin from this repository (`claude plugin marketplace add AltimateAI/altimate-claude-plugin`, then `claude plugin install altimate-code@altimate-claude-plugin`), and updates the altimate-code CLI with the plugin.
 - `/sql-graph`, `/profile-ctes`, the lineage pane, the task band and `/to-model` read `[...]` by the project's dbt adapter (the manifest's `adapter_type`): a quoted name on SQL Server, Synapse, Fabric and SQLite, an array or a subscript everywhere else. With no manifest to say, it is an array, so a SQL Server project's `[cte]` lines are not highlighted until `dbt compile` writes one.
 - `/sql-graph` matches a table name to its model or source as the warehouse reads names: on Postgres and Snowflake a quoted name keeps its case and an unquoted one is lowered (Postgres) or raised (Snowflake), so a name that differs only in case is another, external table; on every other adapter any case matches.
