@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import type { ColumnReachView, LineageGraph } from '../types'
 import { buildGraph, type Segment } from './lineage-graph'
 import { scalesLinearly } from './scaling.testkit'
-import { drawLayered, columnOf, drawStack, endsView, foldersView, graphView, sliceRows, type Layered } from './lineage-layout'
+import { drawLayered, columnOf, drawStack, endsView, foldersView, graphView, sliceRows, wrap, type Layered } from './lineage-layout'
 
 const model = (name: string, deps: string[], folder = 'marts') => ({
   resource_type: 'model',
@@ -557,4 +557,18 @@ test('a hard split of a name of multi-code-point emoji fits its second line too:
   const name = '👩‍💻'.repeat(3)
   const view = graphView(chain(name, 'b'), `model.shop.${name}`, { up: 0, down: 0, capUp: 0, capDown: 0 })
   for (let width = 8; width <= 24; width++) expect(text(drawLayered(view, width).rows).join('\n')).not.toMatch(lone)
+})
+
+test('every line a box name wraps to fits its room and keeps a character whole: a mark stays with its letter, and a long via count is cut', () => {
+  const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
+  const labels = ['abcdefg_\u0301hijklmn', 'a · via 1000', '👩‍💻'.repeat(3), 'orders_e\u0301te_summary · via 12', 'stg_payments_daily_rollup']
+  for (const label of labels) {
+    for (let room = 4; room <= 16; room++) {
+      for (const line of wrap(label, room)) {
+        expect(line.length).toBeLessThanOrEqual(room)
+        expect(line).not.toMatch(/^\p{M}/u)
+        expect(line).not.toMatch(lone)
+      }
+    }
+  }
 })

@@ -416,11 +416,21 @@ function fit(label: string, room: number): string {
  * (greedy; a first part longer than the line is split hard). A `◆ ` prefix stays on the first line and a
  * ` · via N` suffix on the last. Only when two lines cannot hold it is the second cut in the middle.
  */
-function wrap(label: string, room: number): string[] {
+export function wrap(label: string, room: number): string[] {
   if (label.length <= room) return [label]
   const suffix = / · via \d+$/.exec(label)?.[0] ?? ''
   const name = label.slice(0, label.length - suffix.length)
-  const parts = name.split(/(?<=[_ ])/)
+  // Break after a `_` or a space that is a whole character on its own: never between a character and a mark that joins it.
+  const parts: string[] = []
+  let current = ''
+  for (const cluster of clusters(name)) {
+    current += cluster
+    if (cluster === '_' || cluster === ' ') {
+      parts.push(current)
+      current = ''
+    }
+  }
+  if (current) parts.push(current)
   const split = (at: number) => [parts.slice(0, at).join('').trimEnd(), `${parts.slice(at).join('').trimStart()}${suffix}`] as const
   // The split after `_` that leaves the two lines closest in length; none that fits both: fill the first.
   let best: readonly [string, string] | null = null
@@ -443,7 +453,7 @@ function wrap(label: string, room: number): string[] {
     // The cut keeps whole characters, so it can take less than the room: the rest is fitted too, never drawn past it.
     return [one, fit(`${name.slice(one.length)}${suffix}`, room)]
   }
-  return [first.trimEnd(), rest ? fit(`${rest}${suffix}`, room) : suffix.trimStart()]
+  return [first.trimEnd(), rest ? fit(`${rest}${suffix}`, room) : fit(suffix.trimStart(), room)]
 }
 
 function place(layers: LayoutBox[][], cap: number, gaps: Gap[]) {
