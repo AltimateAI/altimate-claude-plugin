@@ -97,7 +97,7 @@ const isFlagged = (fix: FixRecord, view: SavingsView, sameCheck: boolean) =>
 
 /**
  * Whether the check behind the fix did not read everything this time: its finding being absent then says nothing.
- * A skipped entry counts when it names the fix's check by id, or, for a fix kept without one, by its title.
+ * A skipped entry counts when it leaves the fix's check (by id) unread, or when it names the fix's title.
  */
 const checkPartial = (fix: FixRecord, view: SavingsView) =>
   view.limited.length > 0 || (fix.checkId ? checkSkipped(view, fix.checkId) : false) || view.skipped.some(one => one.includes(fix.title))
