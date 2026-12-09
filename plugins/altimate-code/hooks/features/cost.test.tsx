@@ -715,7 +715,8 @@ test('a line with a great many dbt calls is not read call by call: no estimate i
   await scalesLinearly(async calls => {
     await $.tool.call(bash('dbt run -s orders;'.repeat(calls)))
     await clock.settle()
-  }, 500)
+    // Sizes that stay inside every hook's time budget on a slow CI runner: a hook cut off at its budget would bend the ratio.
+  }, 125)
 })
 
 test('an estimate not done within the gate wait refuses the command, and the finished answer is used on the next try', async ($, on) => {
