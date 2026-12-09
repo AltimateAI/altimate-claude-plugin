@@ -61,6 +61,8 @@ type Setup = {
   ctes?: string[]
   hold?: { cte: string; until: Promise<void> }
   holdList?: Promise<void>
+  /** Environment reads wait for this: the wording of a credits refusal is still coming. */
+  holdEnv?: Promise<void>
   times?: Record<string, number>
   /** Per CTE, the positions of the CTEs it reads, as a newer altimate-code lists them. */
   reads?: Record<string, number[]>
@@ -71,6 +73,21 @@ type Setup = {
   crash?: string
   timeout?: string
   openFails?: boolean
+  surfaces?: string[]
+  /** The text of the model file, for the lines of a CTE. */
+  sql?: string
+  /** A project on disk (path to text), the session folder being /proj: fs.read, fs.exists and fs.list answer from it. */
+  files?: Record<string, string>
+  /** A path the listing itself gives for the model file. */
+  listedFile?: string
+  /** A folder (and what is under it) whose listing fails. */
+  unreadable?: string
+  /** The session's root, the folder above when it is not the working folder. */
+  root?: string
+  /** The session folder, /proj unless said. */
+  cwd?: string
+  /** Counts the folder listings under way at once: every listing waits a moment, so those started together overlap. */
+  lag?: { inflight: number; most: number }
 }
 
 async function start($: any, on: any, setup: Setup = {}) {
@@ -84,9 +101,37 @@ async function start($: any, on: any, setup: Setup = {}) {
     return { text: e.text } as any
   })
   const ctes = setup.ctes ?? ['orders', 'payments', 'final']
+  if (setup.holdEnv) on('env.get', async () => (await setup.holdEnv, { value: undefined }))
+  if (setup.surfaces) on('session.surfaces', () => ({ value: setup.surfaces! }))
   on('command.register', () => ({ value: { command: 'profile-ctes' } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('ui.open', () => (setup.openFails ? { deny: 'no surface' } : { value: {} }))
+  const copied: string[] = []
+  on('ui.copy', (_: unknown, e: { text: string }) => (copied.push(e.text), { value: { isCopied: true } }))
+  on('ui.focus', () => ({ value: {} }))
+  if (setup.files) {
+    const files = setup.files
+    const dirs = (path: string) => [...new Set(Object.keys(files).filter(one => one.startsWith(`${path}/`)).map(one => one.slice(path.length + 1).split('/')[0]!))]
+    on('session.cwd', () => ({ value: setup.cwd ?? '/proj' }))
+    on('session.root', () => ({ value: setup.root ?? setup.cwd ?? '/proj' }))
+    on('fs.read', (_: unknown, e: { path: string }) => ({ value: files[e.path] ?? setup.sql ?? '' }))
+    on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path in files || Object.keys(files).some(one => one.startsWith(`${e.path}/`)) }))
+    on('fs.stat', (_: unknown, e: { path: string }) => {
+      if (!(e.path in files)) throw new Error('ENOENT')
+      return { value: { kind: 'file', size: files[e.path]!.length, mtimeMs: 1, isLink: false } }
+    })
+    on('fs.list', async (_: unknown, e: { path: string }) => {
+      if (setup.lag) {
+        setup.lag.most = Math.max(setup.lag.most, ++setup.lag.inflight)
+        await Promise.resolve()
+        await Promise.resolve()
+        setup.lag.inflight--
+      }
+      if (setup.unreadable && e.path.startsWith(setup.unreadable)) throw new Error('EACCES')
+      if (!Object.keys(files).some(one => one.startsWith(`${e.path}/`))) throw new Error('ENOENT')
+      return { value: dirs(e.path).map(name => ({ name, kind: `${e.path}/${name}` in files ? 'file' : 'dir' })) }
+    })
+  } else on('fs.read', () => ({ value: setup.sql ?? '' }))
   on('ui.status', () => ({ value: undefined }))
   on('tool.call', () => ({ result: { ok: true } }))
   on('session.end', () => ({ sessionId: 'test' }))
@@ -108,7 +153,7 @@ async function start($: any, on: any, setup: Setup = {}) {
     if (setup.missing) return reply({ status: 'error', output: `Unknown tool: ${tool}. Run \`altimate-code tool list\` to see the available tools.`, metadata: {} }, 1)
     if (!args.cte) {
       if (setup.holdList) await setup.holdList
-      return reply({ status: 'ok', output: '', metadata: { success: true, ctes: ctes.map((name, index) => ({ name, line: index + 2, index, clause: 0, position: index, ...(setup.reads && { reads: setup.reads[name] ?? [] }) })) } })
+      return reply({ status: 'ok', output: '', metadata: { success: true, ...(setup.listedFile && { file: setup.listedFile }), ctes: ctes.map((name, index) => ({ name, line: index + 2, index, clause: 0, position: index, ...(setup.reads && { reads: setup.reads[name] ?? [] }) })) } })
     }
     if (setup.timeout === args.cte) return reply({ status: 'error', output: 'timed out and may still be running', metadata: { success: false, timedOut: true } }, 1)
     if (setup.crash === args.cte) return { value: { exitCode: 1, stdout: '', stderr: 'killed at the deadline' } }
@@ -120,7 +165,7 @@ async function start($: any, on: any, setup: Setup = {}) {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
   const run = (args: string) => $.command.run({ command: 'profile-ctes', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
-  return { clock, calls, models, toasts, prompts, run }
+  return { clock, calls, models, toasts, prompts, run, copied }
 }
 
 test('/profile-ctes lists the CTEs read-only, then times each with write permission, slowest first', async ($, on) => {
@@ -137,15 +182,16 @@ test('/profile-ctes lists the CTEs read-only, then times each with write permiss
   ])
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => one.text as string)
-  const order = ['payments', 'orders', 'final'].map(name => texts.findIndex(text => text.startsWith(name)))
+  const order = ['payments', 'orders', 'final'].map(name => texts.findIndex(text => /^[▸ …] +\S/.test(text) && text.replace(/^[▸ …]+/, '').startsWith(name)))
   // payments adds 250 ms, orders 100, final 30: slowest first.
   expect(order.every(at => at >= 0)).toBe(true)
   expect(order).toEqual([...order].sort((a, b) => a - b))
-  expect(texts.find(text => text.startsWith('payments'))).toContain('+250 ms (hot)')
-  expect(texts.find(text => text.startsWith('final'))).toContain('(cool)')
+  expect(texts.find(text => /^[▸ …] +\S/.test(text) && text.replace(/^[▸ …]+/, '').startsWith('payments'))).toMatch(/\+250 ms\s+█+\s+slow/)
+  expect(texts.find(text => /^[▸ …] +\S/.test(text) && text.replace(/^[▸ …]+/, '').startsWith('final'))).toMatch(/quick/)
+  expect(texts.some(text => text.startsWith('slow: half the slowest'))).toBe(true)
   expect(await ui.find({ key: 'cte-send' })).toBeDefined()
   expect(await ui.find({ key: 'cte-stop' })).toBeUndefined()
-  expect(toasts.some(text => text.includes('slowest is payments'))).toBe(true)
+  expect(toasts.some(text => text === 'Slowest: payments, +250 ms')).toBe(true)
   await ui.unmount()
 })
 
@@ -158,8 +204,8 @@ test('the pane fills live and Stop ends the run between queries', async ($, on) 
 
   // orders is timed, payments is running (its query is held), final has not started.
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(((await ui.find({ type: 'Text', text: /^orders/ })) as any)?.text).toContain('ms')
-  expect(await ui.find({ type: 'Text', text: /Timing CTE 2 of 3/ })).toBeDefined()
+  expect(((await ui.find({ type: 'Text', text: /^[▸ …] +orders / })) as any)?.text).toContain('ms')
+  expect(await ui.find({ type: 'Text', text: /Timing the CTEs/ })).toBeDefined()
   expect(await ui.find({ key: 'cte-stop' })).toBeDefined()
   expect(calls.map(call => call.cte)).toEqual([undefined, 'orders', 'payments'])
 
@@ -226,9 +272,25 @@ test('a failed CTE is shown as failed; the CTE after it keeps its total but clai
   await clock.settle()
   expect(calls.map(call => call.cte)).toEqual([undefined, 'orders', 'payments', 'final'])
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /✗ payments .*Catalog Error/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /final .* 400 ms in total \(own part unknown\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +payments .*✗ failed.*Catalog Error/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +final .*unknown.*400 ms/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /2 of 3 CTEs timed, 1 failed/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a credits refusal still being worded when the session restarts is not shown on the replacement run', async ($, on) => {
+  let release!: () => void
+  const wording = new Promise<void>(resolve => (release = resolve))
+  const { clock, run } = await start($, on, { fail: 'orders', failText: 'status 402 subscription limit', holdEnv: wording })
+  await run('customers')
+  await clock.settle()
+  await $.session.end({ reason: 'clear' } as any)
+  await clock.settle()
+  release()
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /no credits left/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /session ended before this finished/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -314,10 +376,10 @@ test('a second /profile-ctes while one runs starts nothing', async ($, on) => {
 
 test('a pane that will not open ends the command cleanly and the next command can run', async ($, on) => {
   const { clock, calls, run } = await start($, on, { openFails: true })
-  expect((await run('customers')).text).toContain('Could not open Profile CTEs')
+  expect((await run('customers')).text).toContain('Could not open the CTEs pane')
   await clock.settle()
   expect(calls).toEqual([])
-  expect((await run('customers')).text).toContain('Could not open Profile CTEs')
+  expect((await run('customers')).text).toContain('Could not open the CTEs pane')
 })
 
 test('a run left at running by an earlier session is stopped when the next session starts', async ($, on) => {
@@ -401,8 +463,8 @@ test('/profile-ctes uses the reads altimate-code lists: a sibling after a slower
   await run('customer_revenue')
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^payments .*\+4,000 ms/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^final .*\+500 ms/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +payments .*\+4,000 ms/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +final .*\+500 ms/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -418,7 +480,492 @@ test('a CTE whose count took less than the CTEs it reads is shown as ≈0 with t
   await run('customer_revenue')
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^customer_orders .*≈0 ms \(the CTEs it reads cost less inside this query\)/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^customer_orders .*\+0 ms/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +customer_orders .*≈0 ms/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^[▸ …] +customer_orders .*\+0 ms/ })).toBeUndefined()
+  const rowKey = ((await ui.findAll({ type: 'Button' })) as any[]).map(one => String(one.key)).find(key => key.includes('customer_orders'))!
+  await ui.press({ key: rowKey })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'Its own part is about 0 ms: the CTEs it reads cost less inside this query.' })).toBeDefined()
   await ui.unmount()
+})
+
+test('desktop: the header names the model and the slowest CTE; the table has CTE, Line, Own time, Total, Rows and Share with the heat as a word', async ($, on) => {
+  const { clock, run } = await start($, on, { times: { orders: 100, payments: 350, final: 380 } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'CTE timings' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'customers' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '3 of 3 timed · slowest: payments (+250 ms)' })).toBeDefined()
+  for (const header of ['CTE', 'Line', 'Own time', 'Total', 'Rows', 'Share']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
+  const texts = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(texts.indexOf('payments')).toBeLessThan(texts.indexOf('orders'))
+  expect(await ui.find({ type: 'Text', text: 'Hot' })).toBeDefined()
+  expect(texts.some(text => text.includes('(hot)'))).toBe(false)
+  expect(texts.some(text => text.endsWith('%'))).toBe(true)
+  // The one follow-up is secondary, named for what it asks.
+  const ask: any = await ui.find({ key: 'cte-send' })
+  expect([ask.props.label, ask.props.variant]).toEqual(['Ask Claude about the slowest', 'secondary'])
+  expect(await ui.find({ key: 'cte-stop' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('desktop: while timing, the state says how far it is and Stop is the one secondary action', async ($, on) => {
+  let release!: () => void
+  const until = new Promise<void>(resolve => (release = resolve))
+  const { clock, run } = await start($, on, { hold: { cte: 'payments', until } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Timing 2 of 3…' })).toBeDefined()
+  const stop: any = await ui.find({ key: 'cte-stop' })
+  expect(stop.props.variant).toBe('secondary')
+  expect(await ui.find({ key: 'cte-send' })).toBeUndefined()
+  release()
+  await clock.settle()
+  await ui.unmount()
+})
+
+test('desktop: a CTE that failed shows a red Failed in Own time and its reason under the table', async ($, on) => {
+  const { clock, run } = await start($, on, { fail: 'payments' })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Failed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^payments: .*table does not exist/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('desktop: a model with no CTEs says so, and before any run the pane says what fills it', async ($, on) => {
+  const { clock, run } = await start($, on, { ctes: [] })
+  const idle = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await idle.find({ type: 'Text', text: 'CTE timings' })).toBeDefined()
+  expect(await idle.find({ type: 'Text', text: 'Nothing timed yet' })).toBeDefined()
+  expect(await idle.find({ type: 'Text', text: /^Run \/profile-ctes <model> to time/ })).toBeDefined()
+  await idle.unmount()
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const said = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(said.some(text => text === 'This model has no CTEs to time.' || /no CTE/i.test(text))).toBe(true)
+  await ui.unmount()
+})
+
+test('desktop: a failed listing does not claim the model has no CTEs', async ($, on) => {
+  const { clock, run } = await start($, on, { missing: true })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const said = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  expect(said.some(text => /no CTE/i.test(text))).toBe(false)
+  await ui.unmount()
+})
+
+test('on an app /profile-ctes posts no transcript line and the finish toast names the model, not the command', async ($, on) => {
+  const app = await start($, on, { surfaces: ['desktop'], times: { orders: 100, payments: 350, final: 380 } })
+  const reply: any = await app.run('customers')
+  expect(reply.text).toBeUndefined()
+  await app.clock.settle()
+  expect(app.toasts).toEqual(['◆ customers: slowest CTE is payments (+250 ms)'])
+})
+
+test('terminal: the selection follows the focus ring; enter shows the CTE\'s own lines with real numbers; copy and ask act on it', async ($, on) => {
+  const sql = ['with', '  orders as (', '    select 1', '  ),', '  payments as (', '    select amount', '    from raw_payments', '  ),', '  final as (', '    select * from payments', '  )', 'select * from final'].join('\n')
+  const { clock, run, copied, prompts } = await start($, on, { times: { orders: 100, payments: 350, final: 380 }, files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': sql } })
+  await run('/proj/models/customers.sql')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const keyOf = async (name: string) => ((await ui.findAll({ type: 'Button' })) as any[]).map(one => String(one.key)).find(key => key.includes(`-${name}-`))!
+  expect(await ui.find({ type: 'Text', text: /^customers.sql · 3 CTEs$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^▸ payments / })).toBeDefined()
+  await $.ui.focus({ requestId: 'altimate-cte-profile', key: await keyOf('orders') } as any)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /^▸ orders / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'orders · line 2 · medium' })).toBeDefined()
+  await ui.press({ key: await keyOf('payments') })
+  await clock.settle()
+  const code: any = await ui.find({ type: 'Code' })
+  expect(code.props.startLine).toBe(5)
+  expect(code.props.source).toBe('payments as (\n  select amount\n  from raw_payments\n)')
+  expect(await ui.find({ type: 'Text', text: 'payments · CTE · lines 5-8 of models/customers.sql' })).toBeDefined()
+  await ui.press({ key: 'cte-copy' })
+  await clock.settle()
+  expect(copied).toEqual(['payments as (\n  select amount\n  from raw_payments\n)'])
+  expect(await ui.find({ type: 'Text', text: 'Copied payments (lines 5-8) to the clipboard.' })).toBeDefined()
+  await ui.press({ key: 'cte-send' })
+  await clock.settle()
+  expect(prompts[0]).toContain('Start with the CTE "payments" (line 3)')
+  await ui.unmount()
+})
+
+const CUSTOMERS = ['with', '  orders as (', '    select 1', '  ),', '  payments as (', '    select amount', '    from raw_payments', '  ),', '  final as (', '    select * from payments', '  )', 'select * from final'].join('\n')
+const PAYMENTS_LINES = 'payments as (\n  select amount\n  from raw_payments\n)'
+const PROJECT_YML = 'name: shop\nmodel-paths: ["models"]\n'
+const manifest = (path: string) => JSON.stringify({ nodes: { 'model.shop.customers': { resource_type: 'model', name: 'customers', package_name: 'shop', original_file_path: path } } })
+
+async function openSql($: any, ui: any, clock: any) {
+  const key = ((await ui.findAll({ type: 'Button' })) as any[]).map(one => String(one.key)).find(one => one.includes('-payments-'))!
+  await ui.press({ key })
+  await clock.settle()
+}
+
+test('after reading customers.sql and three staging files, profiling customers still shows its lines', async ($, on) => {
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': CUSTOMERS } })
+  for (const name of ['customers', 'stg_customers', 'stg_orders', 'stg_payments']) await $.tool.call({ tool: 'Read', file_path: `/elsewhere/${name}.sql` } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+const shows = async ($: any, on: any, setup: Setup) => {
+  const { clock, run } = await start($, on, setup)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+}
+
+test('the file is found through the dbt manifest alone', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('custom/place/customers.sql'), '/proj/custom/place/customers.sql': CUSTOMERS } })
+})
+
+test('the file is found through the project search alone', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/marts/customers.sql': CUSTOMERS, '/proj/models/staging/stg_orders.sql': 'select 1' } })
+})
+
+test('the file is found through the path the listing gives', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/other/place/customers.sql': CUSTOMERS }, listedFile: '/other/place/customers.sql' })
+})
+
+test('a search that finds two files, or only a build or package copy, picks neither', async ($, on) => {
+  const { clock, run } = await start($, on, {
+    files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/a/customers.sql': CUSTOMERS, '/proj/models/b/customers.sql': CUSTOMERS, '/proj/target/compiled/shop/models/customers.sql': CUSTOMERS },
+  })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Code' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Couldn't find customers\.sql in this project/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('with no file found the pane says how to name it, and has no show-SQL hint or copy button', async ($, on) => {
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: "Couldn't find customers.sql in this project; run /profile-ctes with its path, such as models/customers.sql" })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /enter show SQL/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'cte-copy' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /has not been read in this session/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a CTE the file does not hold still says so', async ($, on) => {
+  const { clock, run } = await start($, on, { ctes: ['ghost'], files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': CUSTOMERS } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: ((await ui.findAll({ type: 'Button' })) as any[]).map(one => String(one.key)).find(one => one.includes('-ghost-'))! })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'No CTE named ghost in models/customers.sql.' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a bare /profile-ctes profiles the model read last, though an earlier one is still remembered', async ($, on) => {
+  const { clock, models, run } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/models/customers.sql' } as any)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/models/stg_orders.sql' } as any)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/models/customers.sql' } as any)
+  await run('')
+  await clock.settle()
+  expect(models[0]).toBe('/repo/models/customers.sql')
+})
+
+test('two projects with the same model name: the one Claude read is the one shown', async ($, on) => {
+  const other = CUSTOMERS.replace('select amount', 'select other_amount')
+  const { clock, run } = await start($, on, {
+    files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('models/customers.sql'), '/proj/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': other },
+  })
+  await $.tool.call({ tool: 'Read', file_path: '/mono/b/models/customers.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toContain('other_amount')
+  await ui.unmount()
+})
+
+test('a path the listing gives relative to the project is joined to the project', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/custom/customers.sql': CUSTOMERS, '/proj/custom/a/customers.sql': CUSTOMERS }, listedFile: 'custom/customers.sql' })
+})
+
+test('a model with two versions in one file, or the same name in a package, still resolves through the manifest', async ($, on) => {
+  const node = (id: string, pkg: string, path: string) => [id, { resource_type: 'model', name: 'customers', package_name: pkg, original_file_path: path }]
+  const nodes = Object.fromEntries([node('model.shop.customers.v1', 'shop', 'custom/customers.sql'), node('model.shop.customers.v2', 'shop', 'custom/customers.sql'), node('model.pkg.customers', 'pkg', 'dbt_packages/pkg/customers.sql')])
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers.sql': CUSTOMERS } })
+})
+
+test('a model in a sibling project is found though another project\'s file was read', async ($, on) => {
+  const { clock, run } = await start($, on, {
+    cwd: '/mono',
+    files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/orders.sql': 'select 1', '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS },
+  })
+  await $.tool.call({ tool: 'Read', file_path: '/mono/a/models/orders.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a versioned model with a file per version resolves to its latest version', async ($, on) => {
+  const node = (v: number) => [`model.shop.customers.v${v}`, { resource_type: 'model', name: 'customers', package_name: 'shop', version: v, latest_version: 2, original_file_path: `custom/customers_v${v}.sql` }]
+  const nodes = Object.fromEntries([node(1), node(2)])
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers_v1.sql': 'select 1', '/proj/custom/customers_v2.sql': CUSTOMERS } })
+})
+
+test('a latest version the manifest names resolves even when versions are not numbers', async ($, on) => {
+  const node = (v: string, latest: string) => [`model.shop.customers.v${v}`, { resource_type: 'model', name: 'customers', package_name: 'shop', version: v, latest_version: latest, original_file_path: `custom/customers_${v}.sql` }]
+  const nodes = Object.fromEntries([node('2023-01', '2024-01'), node('2024-01', '2024-01')])
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': JSON.stringify({ nodes }), '/proj/custom/customers_2023-01.sql': 'select 1', '/proj/custom/customers_2024-01.sql': CUSTOMERS } })
+})
+
+const noFile = async ($: any, on: any, setup: Setup, run = 'customers') => {
+  const { clock, run: go } = await start($, on, setup)
+  await go(run)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Code' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Couldn't find customers\.sql in this project/ })).toBeDefined()
+  await ui.unmount()
+}
+
+test('a model read earlier, and found by no project search, is still shown from the read', async ($, on) => {
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/elsewhere/dbt_project.yml': PROJECT_YML, '/elsewhere/customers.sql': CUSTOMERS, '/elsewhere/stg_orders.sql': 'select 1' } })
+  for (const name of ['customers', 'stg_orders']) await $.tool.call({ tool: 'Read', file_path: `/elsewhere/${name}.sql` } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a manifest in the project\'s own target-path is read for the file', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["models"]\ntarget-path: build\n', '/proj/build/manifest.json': manifest('custom/place/customers.sql'), '/proj/custom/place/customers.sql': CUSTOMERS } })
+})
+
+test('two projects that each hold the model leave it open: neither file is shown', async ($, on) => {
+  await noFile($, on, { cwd: '/mono', files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS } })
+})
+
+test('a search that could not read a folder does not call the one file it found the only one', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/a/customers.sql': CUSTOMERS, '/proj/models/b/customers.sql': CUSTOMERS }, unreadable: '/proj/models/b' })
+})
+
+test('a search that ran past its depth limit does not call the one file it found the only one', async ($, on) => {
+  const deep = Array.from({ length: 14 }, (_, i) => `d${i}`).join('/')
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': CUSTOMERS, [`/proj/models/${deep}/customers.sql`]: CUSTOMERS } })
+})
+
+test('a path from the listing that leaves the project is not a model file', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/outside/customers.sql': CUSTOMERS }, listedFile: '../outside/customers.sql' })
+})
+
+test('a path from the manifest that leaves the project is not a model file', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('../outside/customers.sql'), '/outside/customers.sql': CUSTOMERS } })
+})
+
+test('a build folder named as a model folder is not searched', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["target"]\n', '/proj/target/customers.sql': CUSTOMERS } })
+})
+
+test('a manifest path into a package folder is not a model file', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/target/manifest.json': manifest('dbt_packages/pkg/models/customers.sql'), '/proj/dbt_packages/pkg/models/customers.sql': CUSTOMERS } })
+})
+
+test('the project Claude read the model in answers even when it cannot say; another project\'s file is not put in its place', async ($, on) => {
+  const { clock, run } = await start($, on, {
+    cwd: '/mono',
+    files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/mono/a/models/legacy/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': 'select 1' },
+  })
+  await $.tool.call({ tool: 'Read', file_path: '/mono/a/models/customers.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a project whose search could not finish blocks another project\'s single match from being taken as the only one', async ($, on) => {
+  await noFile($, on, { cwd: '/mono', files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS }, unreadable: '/mono/a/models' })
+})
+
+test('a model under a folder named build, dist or venv inside a model folder is found', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/build/customers.sql': CUSTOMERS } })
+})
+
+test('model folders written two ways that reach one folder leave one file, not two', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["models", "models/./marts"]\n', '/proj/models/marts/customers.sql': CUSTOMERS } })
+})
+
+test('model folders that are all build or package folders do not fall back to models', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["target"]\n', '/proj/models/customers.sql': CUSTOMERS } })
+})
+
+test('project settings that cannot be read do not stand for the default model folder', async ($, on) => {
+  await noFile($, on, { files: { '/proj/models/customers.sql': CUSTOMERS, '/proj/dbt_project.yml': '' } })
+})
+
+test('a model file read outside any dbt project is not shown as the model\'s file', async ($, on) => {
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/elsewhere/customers.sql': CUSTOMERS } })
+  await $.tool.call({ tool: 'Read', file_path: '/elsewhere/customers.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Code' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Couldn't find customers\.sql in this project/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a file inside a project nested in the model folders belongs to that project, not the outer one', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/child/dbt_project.yml': PROJECT_YML, '/proj/models/child/customers.sql': CUSTOMERS } })
+})
+
+test('a relative listing path that two projects both hold names neither', async ($, on) => {
+  await noFile($, on, { cwd: '/mono', listedFile: 'models/customers.sql', files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS } })
+})
+
+test('a project at the session root is found though the working folder is outside any project', async ($, on) => {
+  const { clock, run } = await start($, on, { cwd: '/tmp', root: '/proj', files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': CUSTOMERS } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a relative listing path inside a nested project is not the outer project\'s file', async ($, on) => {
+  await noFile($, on, { listedFile: 'models/child/customers.sql', files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/child/dbt_project.yml': PROJECT_YML, '/proj/models/child/customers.sql': CUSTOMERS } })
+})
+
+test('projects below the session root are found when the working folder is elsewhere', async ($, on) => {
+  const { clock, run } = await start($, on, { cwd: '/tmp', root: '/mono', files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/tmp/x': '' } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a model folder that is not on disk does not leave the search open', async ($, on) => {
+  await shows($, on, { files: { '/proj/dbt_project.yml': 'name: shop\nmodel-paths: ["models", "gone"]\n', '/proj/models/customers.sql': CUSTOMERS } })
+})
+
+test('a read of the same model in another project while the list is coming does not change the run\'s file', async ($, on) => {
+  let release!: () => void
+  const holdList = new Promise<void>(resolve => (release = resolve))
+  const { clock, run } = await start($, on, {
+    holdList,
+    cwd: '/mono',
+    files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/other.sql': 'select 1', '/mono/a/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/customers.sql': 'select 2' },
+  })
+  await $.tool.call({ tool: 'Read', file_path: '/mono/a/customers.sql' } as any)
+  await run('customers')
+  await clock.settle()
+  await $.tool.call({ tool: 'Read', file_path: '/mono/b/customers.sql' } as any)
+  release()
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('the path the hint names, given relative, is joined to the project and shows the lines', async ($, on) => {
+  const { clock, run } = await start($, on, { cwd: '/proj', files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/a/customers.sql': CUSTOMERS, '/proj/models/b/customers.sql': CUSTOMERS } })
+  await run('models/a/customers.sql')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a read of the model in another project while the list is coming changes nothing when nothing was read before', async ($, on) => {
+  let release!: () => void
+  const holdList = new Promise<void>(resolve => (release = resolve))
+  const { clock, run } = await start($, on, {
+    holdList,
+    cwd: '/mono/a',
+    files: { '/mono/a/dbt_project.yml': PROJECT_YML, '/mono/a/models/customers.sql': CUSTOMERS, '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': 'select 2' },
+  })
+  await run('customers')
+  await clock.settle()
+  await $.tool.call({ tool: 'Read', file_path: '/mono/b/models/customers.sql' } as any)
+  release()
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a relative path that no folder holds is no file', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/marts/customers.sql': CUSTOMERS } }, 'models/customers.sql')
+})
+
+test('model folders that all leave the project leave the search open, so a sibling project\'s file is not taken', async ($, on) => {
+  await noFile($, on, { cwd: '/mono', files: { '/mono/a/dbt_project.yml': 'name: shop\nmodel-paths: ["../shared"]\n', '/mono/b/dbt_project.yml': PROJECT_YML, '/mono/b/models/customers.sql': CUSTOMERS } })
+})
+
+test('the lines of a CTE read from the model file are drawn without control characters', async ($, on) => {
+  const esc = String.fromCharCode(27)
+  const sql = CUSTOMERS.replace('from raw_payments', `from raw_payments -- ${esc}[31mred${esc}]0;x\u0007 end`)
+  const { clock, run } = await start($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/customers.sql': sql } })
+  await run('customers')
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe('payments as (\n  select amount\n  from raw_payments --  red  end\n)')
+  await ui.unmount()
+})
+
+test('the folders of one level of the model search are listed together, not one after another', async ($, on) => {
+  const lag = { inflight: 0, most: 0 }
+  const folders = Array.from({ length: 12 }, (_, i) => `/proj/models/f${i}/x.sql`)
+  const { clock, run } = await start($, on, { lag, files: { '/proj/dbt_project.yml': PROJECT_YML, ...Object.fromEntries(folders.map(path => [path, 'select 1'])), '/proj/models/f7/customers.sql': CUSTOMERS } })
+  await run('customers')
+  await clock.settle()
+  expect(lag.most).toBeGreaterThan(1)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openSql($, ui, clock)
+  expect(((await ui.find({ type: 'Code' })) as any).props.source).toBe(PAYMENTS_LINES)
+  await ui.unmount()
+})
+
+test('a path typed with a model name that is not on disk is no file, so the hint is shown', async ($, on) => {
+  await noFile($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/proj/models/staging/customers.sql': CUSTOMERS } }, '/proj/models/customers.sql')
+})
+
+test('a failure reason of several lines is one line in both panes', async ($, on) => {
+  const { clock, run } = await start($, on, { fail: 'payments', failText: 'Catalog Error: no table\n  LINE 1: select\u0007 x' })
+  await run('customers')
+  await clock.settle()
+  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await desktop.find({ type: 'Text', text: 'payments: Catalog Error: no table   LINE 1: select  x' })).toBeDefined()
+  await desktop.unmount()
+  const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await terminal.find({ type: 'Text', text: /^[▸ …] +payments .*✗ failed +Catalog Error: no table +LINE 1: select +x/ })).toBeDefined()
+  await terminal.unmount()
 })

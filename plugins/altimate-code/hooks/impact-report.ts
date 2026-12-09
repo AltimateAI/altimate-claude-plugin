@@ -4,6 +4,7 @@
 import type { PlanImpactView, Reach, TaskSummaryView } from '../types'
 import { GRAPH_CSS, GRAPH_VIEW_JS, graphLayout, graphView, pressIsClick } from './report-graph'
 import { selectItems, touchedColumns } from './lineage-graph'
+import { BRACKET_NAME, jinjaEnd, jinjaSpans } from './sql-graph-view'
 import { MIN_ALTIMATE_CODE } from './altimate-cli'
 
 export type { PlanImpactView, Reach, TaskSummaryView }
@@ -51,6 +52,10 @@ export type ModelChange = {
   more?: number
   /** The file's fingerprint as the task ended, to tell whether it changed since. */
   ended?: string
+  /** The model did not exist before the task: its file was created in it. */
+  created?: boolean
+  /** A created model's output columns, all of them. */
+  columnCount?: number
 }
 
 export type ConsumerTier = 'carries' | 'may_carry'
@@ -80,18 +85,18 @@ const lastExpr = (items: Map<string, string>, name: string) => items.get(name)?.
  * The output columns one file's change touches, up to three, ranked as touchedColumns ranks them.
  * Empty when no output column changed (a filter, a join): the model-level count stands in.
  */
-export function changedColumns(original: string, current: string): ModelChange['columns'] {
-  return changedColumnsAll(original, current).slice(0, MAX_TASK_COLUMNS)
+export function changedColumns(original: string, current: string, brackets = false): ModelChange['columns'] {
+  return changedColumnsAll(original, current, brackets).slice(0, MAX_TASK_COLUMNS)
 }
 
 /** Every output column one file's change touches, ranked: the band traces the first three and counts the rest. */
-export function changedColumnsAll(original: string, current: string): ModelChange['columns'] {
-  const before = selectItems(original)
-  const after = selectItems(current)
+export function changedColumnsAll(original: string, current: string, brackets = false): ModelChange['columns'] {
+  const before = selectItems(original, brackets)
+  const after = selectItems(current, brackets)
   // Only output columns whose select item was rewritten, added or removed: a column merely named on a
   // changed line (a filter, a join) keeps its value.
   const rewritten = [...new Set([...before.keys(), ...after.keys()])].filter(name => name !== '*' && before.get(name) !== after.get(name))
-  return touchedColumns([original], [current], rewritten).map(name => ({ name, before: lastExpr(before, name), after: lastExpr(after, name) }))
+  return touchedColumns([original], [current], rewritten, brackets).map(name => ({ name, before: lastExpr(before, name), after: lastExpr(after, name) }))
 }
 
 // Words on a changed line that are SQL or Jinja, not a column.
@@ -103,6 +108,17 @@ const NOT_COLUMNS = new Set(
     'type_int type_float type_timestamp type_boolean quote_column int integer numeric decimal varchar text float double boolean').split(' '),
 )
 
+/** The SQL with each Jinja block and comment replaced by a space: a hook's or a macro's text is not the model's. */
+export function withoutJinja(sql: string): string {
+  let out = ''
+  let at = 0
+  for (const [start, end] of jinjaSpans(sql)) {
+    out += `${sql.slice(at, start)} `
+    at = end
+  }
+  return out + sql.slice(at)
+}
+
 /**
  * When no output column changed: the words on the lines the change added (comments, strings and Jinja left out) that
  * may name the model's columns, the most named first. Nothing here reads SQL structure: the manifest (impact_analysis)
@@ -110,8 +126,8 @@ const NOT_COLUMNS = new Set(
  */
 export function valueCandidates(original: string, current: string, max = MAX_TASK_COLUMNS * 2): string[] {
   const lines = (text: string) =>
-    text
-      .replace(/\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|'(?:[^']|'')*'|--[^\n]*/g, ' ')
+    withoutJinja(text)
+      .replace(/\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|--[^\n]*/g, ' ')
       .split('\n')
       .map(line => line.replace(/\s+/g, ' ').trim())
       .filter(Boolean)
@@ -306,7 +322,7 @@ export function unknownReach(answer: ColumnAnswer | null): string | null {
     return `not traced: ${count(unseen.length, 'downstream model')} may read it without naming it (${how})`
   }
   const missing = (answer.unresolved ?? []).filter(one => /no compiled sql/i.test(String(one?.reason ?? ''))).length
-  if (missing > 0 && missing >= unread) return `not traced: ${count(missing, 'downstream model')} ${missing === 1 ? 'has' : 'have'} no compiled SQL (\`dbt parse\` writes none; run \`dbt compile\`)`
+  if (missing > 0 && missing >= unread) return `not traced: ${count(missing, 'downstream model')} ${missing === 1 ? 'has' : 'have'} no compiled SQL (run \`dbt compile\`)`
   if (missing > 0) return `not traced: ${count(unread, 'downstream model')} could not be read (${missing} with no compiled SQL: run \`dbt compile\`)`
   const why = (answer.unresolved ?? []).map(one => String(one?.reason ?? '')).find(Boolean)
   return `not traced: ${count(unread, 'downstream model')} could not be read${why ? ` (${why})` : ''}`
@@ -319,8 +335,102 @@ const unseenOf = (answer: ColumnAnswer) => (Array.isArray(answer.may_carry) ? an
 /** The may-carry reasons for a model whose SQL was not read in full: its reach from the column is not known. */
 const PARTLY_READ = new Set(['unresolved', 'read_in_part', 'read_columns_unknown', 'unclear_sql', 'capped'])
 
-/** The band's words for a column the SQL from before the task did not name and its manifest lacks: likely added in the task. */
-const ADDED_NOTE = 'not in the manifest from before the task (new in it?): its reach is unknown, not zero'
+/** The band's words for a column the SQL from before the task did not name and its manifest lacks: new in the task, so what reads it was not checked. */
+const ADDED_NOTE = 'new column · its reach was not checked'
+
+// What no keyword or star is read from: comments, strings and quoted names.
+const unread = (brackets: boolean) => new RegExp(String.raw`--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|'[^']*'|"[^"]*"|\`[^\`]*\`${brackets ? `|${BRACKET_NAME}` : ''}`, 'g')
+const UNREAD = { names: unread(true), plain: unread(false) }
+
+/** The output columns of a model's SQL, when they can be counted from its one select; null with a CTE or subquery, whose inner selects would be counted too. */
+export function outputColumnCount(sql: string, brackets = false): number | null {
+  // A space, not nothing: `select/**/distinct` must not join into one word.
+  const plain = sql.replace(brackets ? UNREAD.names : UNREAD.plain, ' ')
+  if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(plain)) return null
+  // A star is a run of columns the names do not count.
+  if (/(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\s*\*/i.test(plain)) return null
+  return selectListLength(sql, brackets)
+}
+
+/** The items of the one select list, counted at the top level of its parentheses; null when Jinja sits in the list or no list is found. */
+function selectListLength(sql: string, brackets: boolean): number | null {
+  const n = sql.length
+  let depth = 0
+  let inList = false
+  let items = 1
+  let filled = false
+  const bracketName = new RegExp(BRACKET_NAME, 'y')
+  for (let i = 0; i < n; ) {
+    const ch = sql[i]!
+    const two = sql.slice(i, i + 2)
+    // Comments and Jinja are skipped, and quoted text is read to its closing quote, in one pass: neither hides the other.
+    if (two === '--') {
+      const end = sql.indexOf('\n', i)
+      i = end < 0 ? n : end
+      continue
+    }
+    if (two === '/*' || two === '{#') {
+      const end = sql.indexOf(two === '/*' ? '*/' : '#}', i + 2)
+      i = end < 0 ? n : end + 2
+      continue
+    }
+    if (two === '{{' || two === '{%') {
+      if (inList) return null
+      i = jinjaEnd(sql, i)
+      continue
+    }
+    bracketName.lastIndex = i
+    const bracket = brackets && ch === '[' ? bracketName.exec(sql) : null
+    if (bracket) {
+      if (inList) filled = true
+      i += bracket[0].length
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      let j = i + 1
+      for (; j < n; j++) {
+        if (sql[j] !== ch) continue
+        if (sql[j + 1] !== ch) break
+        j++
+      }
+      if (inList) filled = true
+      i = j + 1
+      continue
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      const wordRe = /[A-Za-z_]\w*/y
+      wordRe.lastIndex = i
+      const word = wordRe.exec(sql)![0]
+      const lower = word.toLowerCase()
+      // What follows the word, past whitespace and comments: `order /* x */ by` is still ORDER BY.
+      const gap = /(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\})*/y
+      gap.lastIndex = i + word.length
+      const skipped = gap.exec(sql)![0]
+      const after = (skipped ? ' ' : '') + sql.slice(gap.lastIndex, gap.lastIndex + 24)
+      if (!inList) {
+        if (lower === 'select' && depth === 0) inList = true
+      } else if (depth === 0 && (/^(?:from|where|having|qualify|window|limit|union|intersect|except)$/.test(lower) || (/^(?:order|group)$/.test(lower) && /^\s+by\b/i.test(after)) || (lower === 'offset' && /^\s+[\d?$:(]/.test(after)) || (lower === 'fetch' && /^\s+(?:first|next)\b/i.test(after)))) {
+        return filled ? items : null
+      } else if (lower !== 'distinct' && lower !== 'all') filled = true
+      i += word.length
+      continue
+    }
+    if (ch === '(' || (!brackets && ch === '[')) depth++
+    else if (ch === ')' || (!brackets && ch === ']')) {
+      depth--
+      if (depth < 0) {
+        if (ch === ']') return null
+        break
+      }
+    } else if (inList && depth === 0 && ch === ';') break
+    if (inList) {
+      if (depth === 0 && ch === ',') items++
+      else if (!/\s/.test(ch)) filled = true
+    }
+    i++
+  }
+  return inList && filled ? items : null
+}
 
 /** The band's view of a finished task. */
 export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report: string | null): TaskSummaryView {
@@ -338,7 +448,9 @@ export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report:
       .filter(one => one.column !== null)
       .map(one => {
         const reach = one.down && !one.unknown ? reachOf(one.down) : null
-        for (const entry of one.down?.unresolved ?? []) unresolved.add(one.down!.nodes[entry.model]?.id ?? one.down!.nodes[entry.model]?.name ?? String(entry.model))
+        // A model the trace did reach is read, whatever else the engine listed for it: the pane says so, and so does the band.
+        const reached = new Set((one.down?.columns ?? []).filter(col => col.hop > 0).map(col => col.model))
+        for (const entry of (one.down?.unresolved ?? []).filter(entry => !reached.has(entry.model))) unresolved.add(one.down!.nodes[entry.model]?.id ?? one.down!.nodes[entry.model]?.name ?? String(entry.model))
         // A reach left unknown by models read only in part: those count as unread too, so the footer never says all were read.
         if (one.unknown) for (const entry of Array.isArray(one.down?.may_carry) ? one.down!.may_carry : []) if (PARTLY_READ.has(String((entry as any)?.reason ?? ''))) unresolved.add(String((entry as any)?.id ?? (entry as any)?.name))
         // Read in full but passing the value on unnamed: the footer says so, never that the reach is settled.
@@ -348,7 +460,7 @@ export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report:
         return { trace: one, column: { name: one.column!, reach, failed: one.failed, ...(note && { note }), ...(one.value && { value: true }) } }
       })
     const columns = all.filter(one => !hidden.has(one.trace)).map(one => one.column)
-    return { name: change.model, ...(change.id ? { id: change.id } : {}), modelLevel, columns, ...(change.more ? { more: change.more } : {}), ...(hidden.size ? { moreValues: hidden.size } : {}) }
+    return { name: change.model, ...(change.id ? { id: change.id } : {}), ...(change.created ? { created: true, ...(change.columnCount ? { columnCount: change.columnCount } : {}) } : {}), modelLevel, columns, ...(change.more ? { more: change.more } : {}), ...(hidden.size ? { moreValues: hidden.size } : {}) }
   })
   for (const id of unresolved) unseen.delete(id)
   return { state: 'ready', models, unresolved: unresolved.size, ...(unseen.size ? { unseen: unseen.size } : {}), truncated, report, openFailed: false }
@@ -356,14 +468,17 @@ export function summaryOf(changes: ModelChange[], traces: ColumnTrace[], report:
 
 /** The band's lines, as text: what the summary says, for the log and for tests. */
 export function summaryLines(view: TaskSummaryView): string[] {
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-  const lines = [`◆ Lineage after this task · ${plural(view.models.length, 'model')} changed`]
-  for (const model of view.models) {
-    lines.push(`${model.name}${model.modelLevel !== null ? ` · ${plural(model.modelLevel, 'downstream model')} at model level` : ''}`)
+  // A model the task created has one line of its own and no per-column lines: there was nothing before it to compare with.
+  const fresh = view.models.filter(one => one.created)
+  const changed = view.models.filter(one => !one.created)
+  const lines: string[] = []
+  if (changed.length > 0 || fresh.length === 0) lines.push(`◆ Lineage after this task · ${plural(changed.length, 'model')} changed`)
+  for (const model of changed) {
+    lines.push(`${model.name}${model.modelLevel !== null ? ` · ${plural(model.modelLevel, 'downstream model')}` : ''}`)
     // No output column changed: while the names it rewrote are traced, nothing that reads as the answer.
     if (model.columns.length === 0 && view.state === 'tracing') lines.push('  tracing…')
     // None whose values change could be named: the values may still change.
-    else if (model.columns.length === 0) lines.push(model.modelLevel === 0 ? '  no model reads it downstream' : '  values may change downstream; the model-level count stands')
+    else if (model.columns.length === 0) lines.push(model.modelLevel === 0 ? '  no model reads it downstream' : '  values may change downstream')
     for (const col of model.columns) {
       // A column named by its values changing, not by its select item: said so.
       const name = col.value ? `values may change in ${col.name} →` : `${col.name} `
@@ -373,7 +488,7 @@ export function summaryLines(view: TaskSummaryView): string[] {
       else {
         const r = col.reach
         // What the value reaches, and how many more it may reach: nothing is reported unaffected.
-        const parts = [`reaches ${plural(r.columns, 'column')} in ${plural(r.models, 'model')} (${plural(r.ends, 'end column')})`]
+        const parts = [`reaches ${plural(r.columns, 'column')} in ${plural(r.models, 'model')}`]
         parts.push(`${r.mayCarry} more may change`)
         lines.push(`  ${name} ${parts.join(' · ')}`)
       }
@@ -382,14 +497,15 @@ export function summaryLines(view: TaskSummaryView): string[] {
     if (model.more) lines.push(`  + ${plural(model.more, 'more changed column')}, not traced here (/lineage-report ${model.id ?? model.name}.<column> traces one)`)
     if (model.moreValues) lines.push(`  + ${plural(model.moreValues, 'more column')} whose values may change, in the report`)
   }
+  for (const model of fresh) lines.push(`◆ New model ${model.name}${model.columnCount ? ` · ${plural(model.columnCount, 'column')}` : ''} · nothing downstream yet`)
   // The tick only when nothing was left out: a changed column past the three traced may reach models the traced ones do not.
   if (view.unresolved > 0 || view.truncated || (view.unseen ?? 0) > 0) {
     const why = [
-      view.unresolved ? `${plural(view.unresolved, 'model')} could not be read` : '',
+      view.unresolved ? `${plural(view.unresolved, 'model')} not read` : '',
       view.unseen ? `${plural(view.unseen, 'model')} may read it without naming it` : '',
       view.truncated ? 'the trace hit its limit' : '',
     ].filter(Boolean).join('; ')
-    lines.push(`⚠ Lower bound: ${why}`)
+    lines.push(`⚠ Partly traced: ${why}`)
   } else if (view.state === 'ready' && view.models.some(one => one.columns.some(col => col.reach)) && view.models.every(one => !one.more)) {
     lines.push('✓ Every downstream model was read')
   }
@@ -398,9 +514,8 @@ export function summaryLines(view: TaskSummaryView): string[] {
 
 /** The band's lines for a plan about to be approved or just approved: the models it names, at the model level. */
 export function planLines(view: PlanImpactView): string[] {
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   const total = view.models.length + view.more
-  const lines = [`◆ Before this plan · it names ${plural(total, 'dbt model')} · model level, nothing has changed yet`]
+  const lines = [`◆ Before this plan · it names ${plural(total, 'dbt model')}, nothing has changed yet`]
   for (const model of view.models) {
     if (view.state === 'tracing' && model.modelLevel === null && !model.failed) lines.push(`${model.name} · tracing…`)
     else if (model.failed) lines.push(`${model.name} · could not be read`)
@@ -408,6 +523,24 @@ export function planLines(view: PlanImpactView): string[] {
       const parts = [`${plural(model.modelLevel ?? 0, 'downstream model')}`]
       if (model.tests !== null) parts.push(plural(model.tests, 'test'))
       if (model.exposures !== null) parts.push(model.exposures > 0 ? plural(model.exposures, 'exposure') : model.declared === 0 ? 'no exposures declared' : 'no exposures downstream')
+      lines.push(`${model.name} · ${parts.join(' · ')}`)
+    }
+  }
+  if (view.more > 0) lines.push(`… and ${view.more} more`)
+  return lines
+}
+
+/** The plan's band as an app says it: what the plan touches, one row per model, with no jargon. */
+export function appPlanLines(view: PlanImpactView): string[] {
+  const total = view.models.length + view.more
+  const lines = [`Before you approve: this plan touches ${plural(total, 'dbt model')}`]
+  for (const model of view.models) {
+    if (view.state === 'tracing' && model.modelLevel === null && !model.failed) lines.push(`${model.name} · checking…`)
+    else if (model.failed) lines.push(`${model.name} · could not be read`)
+    else {
+      const parts = [plural(model.modelLevel ?? 0, 'downstream model')]
+      if (model.tests !== null) parts.push(plural(model.tests, 'test'))
+      if (model.exposures !== null) parts.push(model.exposures > 0 ? plural(model.exposures, 'dashboard') : model.declared === 0 ? 'no dashboards declared' : 'no dashboards')
       lines.push(`${model.name} · ${parts.join(' · ')}`)
     }
   }
@@ -465,7 +598,7 @@ export type ReportData = {
   /** Files that changed after the task ended. */
   movedOn: string[]
   defaultLevels: number
-  changes: { model: string; file: string; columns: ModelChange['columns'] }[]
+  changes: { model: string; file: string; columns: ModelChange['columns']; created?: boolean; columnCount?: number }[]
   focuses: ReportFocus[]
   consumers: ReportConsumers
 }
@@ -516,6 +649,7 @@ export function sectionOf(answer: ColumnAnswer | null, failed = false, stale = f
 }
 
 const count = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`
+const plural = (n: number, word: string) => count(n, word)
 
 function namesList(names: string[], max = 5): Words {
   const shown = names.slice(0, max)
@@ -691,10 +825,21 @@ export function focusOf(change: ModelChange, column: ModelChange['columns'][numb
   }
 }
 
+/** What the report says for a model the task created: it has no readers yet, and none of its directions was traced. */
+const createdWords = (change: ModelChange): Words => [
+  { code: change.model },
+  ` is a new model${change.columnCount ? ` with ${count(change.columnCount, 'column')}` : ''}. It did not exist before the task, so nothing reads it yet; no downstream check was made.`,
+]
+
 /** Everything the report draws, from the task's changes and their traces. */
 export function reportData(changes: ModelChange[], traces: ColumnTrace[], task: ReportTask): ReportData {
   const focuses: ReportFocus[] = []
   for (const change of changes) {
+    // A model the task created was not traced: one section says so, with no per-column failures.
+    if (change.created) {
+      focuses.push({ ...focusOf(change, null, undefined), impact: [createdWords(change)] })
+      continue
+    }
     if (change.columns.length === 0) focuses.push(focusOf(change, null, traces.find(one => sameModel(one, change) && one.column === null)))
     // Columns whose values the change alters, found by name in the manifest: each its own section.
     for (const trace of traces) if (trace.value && sameModel(trace, change) && trace.column) focuses.push(focusOf(change, { name: trace.column, before: null, after: null }, trace))
@@ -706,7 +851,7 @@ export function reportData(changes: ModelChange[], traces: ColumnTrace[], task: 
     lookup: null,
     ...task,
     defaultLevels: DEFAULT_LEVELS,
-    changes: changes.map(one => ({ model: one.model, file: one.file, columns: one.columns })),
+    changes: changes.map(one => ({ model: one.model, file: one.file, columns: one.columns, ...(one.created ? { created: true, ...(one.columnCount ? { columnCount: one.columnCount } : {}) } : {}) })),
     focuses,
     consumers: mergeConsumers(traces),
   }
@@ -915,6 +1060,7 @@ function consumerItem(c){var l=el('li');if(c.url){var a=el('a',null,c.label);a.h
 var TIERS=[['carries','Read a model the value reaches'],['may_carry','Read a model that may carry it'],[null,'Read this model or one downstream of it']];
 function consumersPanel(){var c=DATA.consumers,p=el('div','panel consumers');p.appendChild(el('h2',null,'Who consumes it'));
   if(c.error)p.appendChild(el('div','empty','The project\\u2019s exposures could not be read: '+c.error));
+  else if(c.declared===null&&DATA.changes.length&&DATA.changes.every(function(x){return x.created}))p.appendChild(el('div','empty','The model is new in this task, so nothing reads it yet and its consumers were not checked.'));
   else if(c.declared===null)p.appendChild(el('div','empty','This version of altimate-code does not report exposures, so consumers are unknown.'));
   else if(c.declared===0)p.appendChild(el('div','empty','This dbt project declares no exposures, so no dashboards or other consumers can be named. That does not mean nothing reads these tables.'));
   else if(!c.list.length)p.appendChild(el('div','empty','This dbt project declares '+plural(c.declared,'exposure')+', but none reads this model or anything downstream of it.'));
@@ -925,7 +1071,7 @@ function render(){
   var bar=el('div','pathbar');bar.id='pathbar';var wrap=el('div','wrap');wrap.appendChild(bar);
   var top=el('header','top');top.appendChild(el('h1',null,DATA.title));top.appendChild(el('span','when',(DATA.lookup?'Report built '+DATA.builtAt:'Task finished '+DATA.finishedAt+' \\u00b7 report built '+DATA.builtAt)+' \\u00b7 read from '+DATA.manifest));wrap.appendChild(top);
   if(DATA.movedOn.length)wrap.appendChild(el('div','note warn','\\u26a0 Since this task ended, '+DATA.movedOn.join(', ')+(DATA.movedOn.length===1?' has':' have')+' changed. This report describes the task, not the files as they are now.'));
-  var ch=el('div','panel changes');ch.appendChild(el('h2',null,'What this task changed'));DATA.changes.forEach(function(c){var m=el('div','change-model mono',c.model);m.appendChild(el('span','file',c.file));ch.appendChild(m);if(!c.columns.length){ch.appendChild(el('div','empty','No output column changed (a filter or a join): only the model-level count applies.'));return}var d=el('div','diff');c.columns.forEach(function(col){d.appendChild(el('div','col-name mono',col.name));var was=el('div','was mono'+(col.before?'':' none'),col.before||'(not in the model before)');var now=el('div','now mono'+(col.after?'':' none'),col.after||'(removed)');if(col.before&&col.after&&col.before===col.after){d.appendChild(el('div','same','Expression unchanged; the column is named on a changed line.'));d.appendChild(el('div'))}else{d.appendChild(was);d.appendChild(now)}});ch.appendChild(d)});
+  var ch=el('div','panel changes');ch.appendChild(el('h2',null,'What this task changed'));DATA.changes.forEach(function(c){var m=el('div','change-model mono',c.model);m.appendChild(el('span','file',c.file));ch.appendChild(m);if(c.created){ch.appendChild(el('div','empty','New model'+(c.columnCount?' ('+plural(c.columnCount,'column')+')':'')+': it did not exist before the task, so there is nothing to compare with.'));return}if(!c.columns.length){ch.appendChild(el('div','empty','No output column changed (a filter or a join): only the model-level count applies.'));return}var d=el('div','diff');c.columns.forEach(function(col){d.appendChild(el('div','col-name mono',col.name));var was=el('div','was mono'+(col.before?'':' none'),col.before||'(not in the model before)');var now=el('div','now mono'+(col.after?'':' none'),col.after||'(removed)');if(col.before&&col.after&&col.before===col.after){d.appendChild(el('div','same','Expression unchanged; the column is named on a changed line.'));d.appendChild(el('div'))}else{d.appendChild(was);d.appendChild(now)}});ch.appendChild(d)});
   var page=el('div','page'),side=el('div','side'),main=el('div','main');page.appendChild(side);page.appendChild(main);
   side.appendChild(DATA.lookup?upstreamPanel():ch);side.appendChild(impactPanel());side.appendChild(consumersPanel());
   var deep=el('div','deep');deep.appendChild(el('h2',null,'Column by column'));deep.appendChild(el('p',null,'Two levels up and down, with more on request. Click any column to light up its path; the rest dims and stays on the page.'));main.appendChild(deep);
@@ -935,7 +1081,7 @@ function render(){
   if(r){stats.appendChild(stat(r.columns,'columns downstream',false,'Columns the value flows into, at every level'));stats.appendChild(stat(r.models,'models carry it',false,'Downstream models with a column the value flows into'));stats.appendChild(stat(r.ends,'end columns',false,'Columns the value reaches that nothing further downstream reads'));stats.appendChild(stat(r.mayCarry,'models may carry it',!r.mayCarry,'Downstream models the value wasn\\u2019t traced to, which nothing rules out: \\u201cMay carry it\\u201d below says why'))}
   stats.appendChild(stat(f.modelLevel,'models downstream (model level)',true,'Every model downstream of this one, whether or not the value reaches it'));main.appendChild(stats);
   var mayShown=!!(f.mayCarry&&(f.mayCarry.length||(r&&r.mayCarry)));
-  if(r&&(r.unresolved||r.truncated))main.appendChild(el('div','note warn','\\u26a0 Lower bound: '+[r.unresolved?plural(r.unresolved,'model')+' could not be read':'',r.truncated?'the trace hit its limit':''].filter(Boolean).join('; ')+'.'+(mayShown?' See \\u201cMay carry it\\u201d below.':'')));
+  if(r&&(r.unresolved||r.truncated))main.appendChild(el('div','note warn','\\u26a0 Partly traced: '+[r.unresolved?plural(r.unresolved,'model')+' could not be read':'',r.truncated?'the trace hit its limit':''].filter(Boolean).join('; ')+'.'+(mayShown?' See \\u201cMay carry it\\u201d below.':'')));
   else if(r)main.appendChild(el('div','note ok','\\u2713 Every downstream model was read.'));
   var inp=[];if(f.inputs.engine)inp.push('engine '+f.inputs.engine);inp.push(f.inputs.catalog?'with catalog types':'no catalog: types from the manifest');if(f.inputs.olderThanSql)inp.push('the manifest is older than the SQL');main.appendChild(el('div','inputs',inp.join(' \\u00b7 ')));
   var lg=el('div','legend');['=','~','\\u0192','\\u03a3','?'].forEach(function(g){var s=el('span');s.appendChild(glyph(g,false));s.appendChild(document.createTextNode(HOW[g]));lg.appendChild(s)});var bn=el('span');bn.appendChild(glyph('=',true));bn.appendChild(document.createTextNode('matched by name'));lg.appendChild(bn);var cb=el('span');cb.appendChild(el('span','badge c','C'));cb.appendChild(document.createTextNode(' contract enforced'));lg.appendChild(cb);

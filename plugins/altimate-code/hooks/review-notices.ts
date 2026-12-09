@@ -76,7 +76,7 @@ export function toastFor(decisions: readonly ReviewDecision[]): string | undefin
   const first = decisionText(newest)
   const more = decisions.length - 1
   if (!more) return first
-  return `${first} · ${more} more ${more === 1 ? 'decision' : 'decisions'} on your skill and knowledge requests · /altimate-code:rules lists them`
+  return `${first} · ${more} more ${more === 1 ? 'decision' : 'decisions'} on your skill and knowledge requests`
 }
 
 /** Ask once; toast what is new. Answers whether to keep asking in this session. */

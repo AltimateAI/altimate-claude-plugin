@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { compareVersions, isPreviewBuild, parseVersion, runTool, within } from './altimate-cli'
+import { compareVersions, creditsRefusal, isPreviewBuild, parseVersion, runTool, within } from './altimate-cli'
 
 /** A stand-in for `$` whose CLI answers every call and whose MCP connection attempts go through `connect`. */
 function standIn(connect: () => unknown, now = 0) {
@@ -115,4 +115,32 @@ test('the last version printed is read, and a preview build is no release to com
   expect(isPreviewBuild('0.0.0-main-202611191200')).toBe(true)
   expect(isPreviewBuild('0.0.0--202611190701')).toBe(true)
   expect(isPreviewBuild('0.12.9')).toBe(false)
+})
+
+test('creditsRefusal reads a 402 or a subscription-limit detail from any of the texts, names no status or endpoint, and leaves other failures alone', async () => {
+  const none: any = { env: { get: async () => undefined }, fs: { read: async () => { throw new Error('none') } } }
+  const refused = 'API POST /dbt/v3/sql_lineage failed with status 402'
+  const said = await creditsRefusal(none, [undefined, refused], "the column reach can't be traced")
+  expect(said).toEqual({ message: "Your Altimate workspace has no credits left, so the column reach can't be traced.", url: null })
+  expect(JSON.stringify(said)).not.toMatch(/API POST|402|sql_lineage/)
+  const detail = 'Your current subscription limit of 0 is reached. Your subscription of 0 will renew automatically on 12 Dec. 2026. See [SaaS UI](https://acme.app.myaltimate.com/settings/credits).'
+  expect(await creditsRefusal(none, [detail], 'x')).toEqual({ message: 'Your Altimate workspace has no credits left, so x. Credits renew 12 Dec. 2026. Add credits at https://acme.app.myaltimate.com/settings/credits.', url: 'https://acme.app.myaltimate.com/settings/credits' })
+  for (const form of ['HTTP 402 Payment Required', '402 Client Error: Payment Required', 'request failed with status code 402', 'HTTP/1.1 402 Payment Required']) expect(await creditsRefusal(none, [form], 'x')).not.toBeNull()
+  expect(await creditsRefusal(none, ['API POST /dbt/v3/sql_lineage failed with status 500', 4, null], 'x')).toBeNull()
+  // A link to another host in the server's text is not offered as the page to add credits at.
+  const foreign = await creditsRefusal(none, ['status 402 See https://evil.example.com/settings/credits and https://acme.app.myaltimate.com.evil.example/settings/credits'], 'x')
+  expect(foreign?.url).toBeNull()
+  expect(foreign?.message).not.toContain('evil')
+})
+
+test('the credits page comes from the CLI config\'s instance, found through HOME or USERPROFILE; an ${env:NAME} reference or an odd value gives no page', async () => {
+  const files = (name: string): Record<string, string> => ({ '/Users/me/.altimate/altimate.json': JSON.stringify({ altimateInstanceName: name }), 'C:\\Users\\me/.altimate/altimate.json': JSON.stringify({ altimateInstanceName: name }) })
+  const standIn = (env: Record<string, string>, name: string): any => ({ env: { get: async (key: string) => env[key] }, fs: { read: async (path: string) => { const text = files(name)[path]; if (text === undefined) throw new Error('none'); return text } } })
+  const page = (instance: string) => `https://${instance}.app.myaltimate.com/settings/credits`
+  const refused = 'failed with status 402'
+  expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, 'acme'), [refused], 'x'))?.url).toBe(page('acme'))
+  expect((await creditsRefusal(standIn({ USERPROFILE: 'C:\\Users\\me' }, 'acme'), [refused], 'x'))?.url).toBe(page('acme'))
+  expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, 'acme'), [refused], 'x'))?.message).toBe(`Your Altimate workspace has no credits left, so x. Add credits at ${page('acme')}.`)
+  expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, '${env:WORKSPACE}'), [refused], 'x'))?.url).toBeNull()
+  expect((await creditsRefusal(standIn({ HOME: '/Users/me' }, 'evil.com/x'), [refused], 'x'))?.url).toBeNull()
 })

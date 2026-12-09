@@ -1,9 +1,12 @@
-// What the dbt mods read from dbt's own output and files, with no engine calls: dbt's JSON log
-// lines, run_results.json, the manifest, `dbt --version` and `dbt debug`. Kept apart from the hooks so
-// each reading is tested on dbt's real output.
+// What the dbt mods read from dbt's own output and files: dbt's JSON log lines, run_results.json, the
+// manifest, `dbt --version` and `dbt debug`. Almost all of it is pure; only appOnly and shortHome ask the
+// engine. Kept apart from the hooks so each reading is tested on dbt's real output.
+import type { EngineInterface } from 'claude-code'
+
 import type { DbtFailure, DoctorCheck, ModelContext, QueryResult } from '../types'
 import { isDbtSubcommand, parseDbtCommand, type DbtInvocation } from './dbt-command'
 import { withoutComment } from './lineage-graph'
+import { normalize } from './package-runner'
 
 const ANSI = /\u001b\[[0-9;]*m/g
 
@@ -98,11 +101,17 @@ export function setRedactions(root: string, values: string[]): void {
 
 export const clearRedactions = (): void => redactions.clear()
 
+/** The values held for one profile load, for a partial reload that must keep what a full one found. */
+export const heldRedactions = (root: string): string[] => redactions.get(root) ?? []
+
+
 /** Every value held, for a script that must cut them out of text before it truncates it. */
 export const redactionValues = (): string[] => [...new Set([...redactions.values()].flat())]
 
 /** Text that was cut to length, without a trailing fragment (6 or more characters) that is the start of a value held: the cut ran through it. */
 export function withoutValueFragment(text: string): string {
+  // A producer that cut the text marks it with a trailing …: the fragment is what stands before the mark.
+  if (text.endsWith('…')) return `${withoutValueFragment(text.slice(0, -1))}…`
   let longest = 0
   for (const form of new Set(redactionValues().flatMap(redactionForms))) {
     for (let length = Math.min(form.length - 1, text.length); length >= Math.max(6, longest + 1); length--) {
@@ -317,6 +326,43 @@ export function profilesDirOf(words: string[], env: string[] = []): string | nul
   return value && !/[$`~*?]/.test(value) ? value : null
 }
 
+/**
+ * The project folder an invocation names by its own words: `--project-dir`, else `DBT_PROJECT_DIR` set in front of it (the flag wins).
+ * `unknown` when the value holds an expansion: the folder is then not guessed. Relative to where it ran.
+ */
+export function projectDirOf(words: string[], env: string[] = []): { dir: string | null; unknown: boolean } {
+  let found: string | null = null
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!
+    if (word === '--project-dir') found = words[i + 1] ?? null
+    else if (word.startsWith('--project-dir=')) found = word.slice('--project-dir='.length)
+  }
+  if (found === null) {
+    const set = env.filter(one => one.startsWith('DBT_PROJECT_DIR=')).at(-1)
+    found = set ? set.slice('DBT_PROJECT_DIR='.length) : null
+  }
+  if (!found) return { dir: null, unknown: false }
+  const unknown = /[$`~*?[{]/.test(found)
+  return { dir: unknown ? null : found, unknown }
+}
+
+/** The options of each launcher that make it run its command in another folder (`dbt-command.ts` knows them as options that take a value). */
+const LAUNCHER_MOVES: Record<string, RegExp> = {
+  uv: /(?:^|\s)(?:--directory|--project)(?:=|\s)/,
+  uvx: /(?:^|\s)(?:--directory|--project)(?:=|\s)/,
+  poetry: /(?:^|\s)(?:-C|-P|--directory|--project)(?:=|\s)/,
+  pdm: /(?:^|\s)(?:-p|--project)(?:=|\s)/,
+}
+export const launcherMoves = (raw: string) => {
+  // Read as the shell reads it: `"--directory"`, `'uv'` and `\-\-project` are the same words unquoted.
+  const head = raw.replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/g, (_, single, double, escaped) => single ?? double?.replace(/\\(.)/g, '$1') ?? escaped)
+  // The launcher's own options may come before `run` too (`poetry -C dir run dbt`).
+  const launcher = /(?:^|[\s;&|(])(?:[^\s;&|()]*\/)?(uvx|uv|poetry|pdm)(?=\s)/.exec(head)
+  if (!launcher) return false
+  const rest = head.slice(launcher.index + launcher[0].length)
+  return LAUNCHER_MOVES[launcher[1]!]!.test(rest.slice(0, Math.max(0, rest.search(/(?:^|[\s/])dbt(?:\s|$)/))))
+}
+
 /** A flag's values in a word list: `--flag a b` (until the next flag) or `--flag=a`, for every occurrence. */
 function flagValues(words: string[], index: number): { values: string[]; next: number } {
   const word = words[index]!
@@ -515,6 +561,12 @@ export function targetPath(yml: string): string {
   return value && !value.includes('{{') ? value : 'target'
 }
 
+/** The artifact folder of the project at `root` as a path: absolute as written, else under the project, with `.` and `..` resolved. */
+export function targetFolder(root: string, yml: string): string {
+  const path = targetPath(yml)
+  return normalize(path.startsWith('/') ? path : `${root}/${path}`)
+}
+
 /**
  * The folder, inside the project's artifact folder, where the dbt runs the plugin starts by itself (a check's
  * `dbt show`, a health check's parse) write their artifacts. dbt rewrites manifest.json on every run with the
@@ -558,8 +610,8 @@ const versionedName = (id: string) => {
 
 /** A run_results message as it is kept: the profile's values out of it, cut to 2000 characters, and no start of a value left at a cut. */
 function cutMessage(raw: string): string {
-  const clean = scrubDbt(raw)
-  return (raw.length >= 2000 ? withoutValueFragment(clean) : clean).slice(0, 2000)
+  // The start of a value is cut off before whole values are replaced: replacing a shorter value inside it would hide it.
+  return scrubDbt(raw.length >= 2000 ? withoutValueFragment(raw) : raw).slice(0, 2000)
 }
 
 /** The failed nodes of a run_results.json: errors, failed tests and failed snapshots, first failed first. */
@@ -571,6 +623,7 @@ export function failuresFrom(runResults: unknown, manifest?: { nodes?: Record<st
     if (status !== 'error' && status !== 'fail' && status !== 'runtime error') continue
     const id = String(one?.unique_id ?? '')
     const node = manifest?.nodes?.[id]
+    const attached = id.startsWith('test.') ? testModel(node, manifest) : null
     out.push({
       id,
       // A test's unique_id ends in a hash: its name is the part before it.
@@ -580,9 +633,111 @@ export function failuresFrom(runResults: unknown, manifest?: { nodes?: Record<st
       message: cutMessage(stripAnsi(String(one?.message ?? '')).trim()),
       path: typeof node?.original_file_path === 'string' ? node.original_file_path : null,
       failures: typeof one?.failures === 'number' ? one.failures : null,
+      ...(id.startsWith('test.') && attached && { model: attached.model, ...(attached.path && { modelPath: attached.path }) }),
     })
   }
   return out
+}
+
+/** The name (with its version) and file of the node a manifest test node is attached to, or null when the manifest does not say. */
+function testModel(node: any, manifest?: { nodes?: Record<string, any> } | null): { model: string; path: string | null } | null {
+  const nodes: unknown[] = Array.isArray(node?.depends_on?.nodes) ? node.depends_on.nodes : []
+  const attached = typeof node?.attached_node === 'string' ? node.attached_node : nodes.find(one => typeof one === 'string' && /^(model|seed|snapshot)\./.test(one))
+  // A model version is a node of its own (`orders.v2`), and its file need not carry the model's name (`orders_v2.sql`).
+  const model = typeof attached === 'string' ? attached.split('.').slice(2).join('.') : ''
+  if (!model) return null
+  const path = manifest?.nodes?.[attached as string]?.original_file_path
+  return { model, path: typeof path === 'string' ? path : null }
+}
+
+/**
+ * Whether a failure concerns one of the edited models. A test is about the model it is attached to (not
+ * its own name); a test whose model is unknown is taken as related to every edited model.
+ */
+export function failureTouches(one: DbtFailure, edited: ReadonlySet<string>, modelOfPath: (path: string) => string): boolean {
+  if (one.kind === 'test') return one.model ? edited.has(one.model) || edited.has(modelOfPath(one.modelPath ?? '')) : true
+  return edited.has(one.name) || edited.has(modelOfPath(one.path ?? ''))
+}
+
+/** The failures with each generic test's readable name from the manifest's test metadata, where it gives one. */
+export function labelled(failures: DbtFailure[], manifest?: { nodes?: Record<string, any> } | null): DbtFailure[] {
+  return failures.map(one => {
+    const label = testLabel(manifest?.nodes?.[one.id])
+    return label ? { ...one, label } : one
+  })
+}
+
+/** A generic test's name as a person reads it, from the manifest's test metadata: "accepted_values on stg_orders.status". Null for a node that is not a generic test. */
+export function testLabel(node: any): string | null {
+  const generic = node?.test_metadata?.name
+  if (typeof generic !== 'string' || !generic) return null
+  const nodes: unknown[] = Array.isArray(node.depends_on?.nodes) ? node.depends_on.nodes : []
+  const attached = typeof node.attached_node === 'string' ? node.attached_node : nodes.find(one => typeof one === 'string' && /^(model|seed|snapshot|source)\./.test(one))
+  const model = typeof attached === 'string' ? attached.split('.').slice(2).join('.') : ''
+  const column = typeof node.column_name === 'string' && node.column_name ? node.column_name : typeof node.test_metadata?.kwargs?.column_name === 'string' ? node.test_metadata.kwargs.column_name : ''
+  if (model) return `${generic} on ${model}${column ? `.${column}` : ''}`
+  return column ? `${generic} on ${column}` : generic
+}
+
+const BUILTIN_TESTS = ['not_null', 'unique', 'accepted_values', 'relationships']
+const BUILTIN_NAME = new RegExp(`^(${BUILTIN_TESTS.join('|')})_(.+?)(?:__.*)?$`)
+// A test name that a generic test can start with, up to the model it is attached to.
+const GENERIC_PREFIX = new RegExp(`^(?:${BUILTIN_TESTS.join('|')}|dbt_utils_[a-z0-9_]+|dbt_expectations_[a-z0-9_]+)$`)
+const PACKAGE_NAME = /^(?:dbt_utils|dbt_expectations)_/
+
+/**
+ * A run's test row as Test and Model cells, from its name alone (a run has no manifest): a generic test is
+ * `<test>_<model>_<column>[__<arguments and hash>]`, split at a model the same run lists when there is one. A
+ * package test (dbt_utils, dbt_expectations) has no fixed length, so it is split only at a known model; otherwise
+ * it keeps its whole name, as does a singular test.
+ */
+export function testParts(name: string, uniqueId: string, models: readonly string[] = []): { test: string; model: string } {
+  if (!uniqueId.startsWith('test.')) return { test: '', model: name }
+  const base = name.replace(/__.*$/, '')
+  // A singular test (no hash on its id) is not split, however it starts.
+  if (uniqueId.split('.').length === 3) return { test: name, model: '' }
+  for (const model of [...models].sort((a, b) => b.length - a.length)) {
+    const at = base.indexOf(`_${model}`)
+    if (at <= 0) continue
+    const after = base.slice(at + model.length + 1)
+    if (after !== '' && !after.startsWith('_')) continue
+    if (!GENERIC_PREFIX.test(base.slice(0, at))) continue
+    return { test: base.slice(0, at), model: after === '' ? model : `${model}.${after.slice(1)}` }
+  }
+  if (PACKAGE_NAME.test(name)) return { test: name, model: '' }
+  const match = BUILTIN_NAME.exec(name)
+  if (!match) return { test: name, model: '' }
+  return { test: match[1]!, model: match[2]! }
+}
+
+/** What a test row is called when its name says nothing: the unique_id's own name, without the hash of its arguments. */
+export function testLabelFromId(uniqueId: string): string {
+  const parts = uniqueId.split('.')
+  if (parts.length >= 4 && /^[0-9a-f]{5,}$/.test(parts[parts.length - 1]!)) parts.pop()
+  return parts.length >= 3 ? parts[parts.length - 1]! : ''
+}
+
+/** The first line of a dbt error that says what went wrong: dbt's "Runtime Error in model …" headers and the like are not the cause. */
+export function causeLine(text: string, max = 200): string {
+  const lines = stripAnsi(text)
+    .split('\n')
+    .map(line => line.replace(/^\d\d:\d\d:\d\d\s+/, '').trim())
+    .filter(Boolean)
+  const header = /^(Encountered an error:?|(Compilation|Database|Runtime|Parsing|Binder|Catalog|Conversion|Invalid Input)? ?Error( in [^:]*)?:?)$/i
+  const line = lines.find(one => !header.test(one)) ?? lines[0] ?? ''
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+}
+
+/** Whether the session draws only on apps: a terminal's transcript is where routine lines go, an app's pane and band say it. */
+export async function appOnly($: EngineInterface): Promise<boolean> {
+  const surfaces = await $.session.surfaces().catch(() => [] as readonly string[])
+  return surfaces.length > 0 && !surfaces.includes('terminal')
+}
+
+/** A path with the home folder written `~`. */
+export async function shortHome($: EngineInterface, path: string): Promise<string> {
+  const home = (await $.env.get('HOME').catch(() => undefined))?.replace(/\/+$/, '')
+  return home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path
 }
 
 /** dbt's output as text, in the order it was printed: a `--log-format json` line becomes its message, a plain line stays. */
@@ -674,6 +829,21 @@ function pieceVerdict(text: string): 'failed' | 'passed' | 'unknown' {
  *   false alarm that is accepted), and it never passes: nothing is cleared by it.
  */
 export function dbtVerdict(output: string, verbs: string[] = []): { failed: boolean; passed: boolean; mapped: boolean } {
+  const pieces = dbtPieces(output, verbs.length)
+  if (!pieces) {
+    const text = stripAnsi(logText(output))
+    return { failed: [...text.matchAll(SUMMARY)].some(one => Number(one[1]) > 0) || ERROR_TEXT.test(text), passed: false, mapped: false }
+  }
+  const counted = pieces.filter((_, i) => RUN_VERBS.includes(verbs[i]!)).map(pieceVerdict)
+  return { failed: counted.includes('failed'), passed: counted.length > 0 && counted.every(one => one === 'passed'), mapped: true }
+}
+
+/**
+ * The output of each of `count` dbt invocations, in order: a piece starts at its "Running with dbt=" line, and the
+ * text before the first header belongs to the first. Null when the headers are not one per invocation (a log tail, a
+ * command an `||` skipped), where the order cannot be trusted.
+ */
+export function dbtPieces(output: string, count: number): string[] | null {
   const text = stripAnsi(logText(output))
   const pieces: string[] = []
   let before = ''
@@ -682,10 +852,9 @@ export function dbtVerdict(output: string, verbs: string[] = []): { failed: bool
     if (pieces.length) pieces[pieces.length - 1] += `${line}\n`
     else before += `${line}\n`
   }
-  if (!pieces.length || pieces.length !== verbs.length) return { failed: [...text.matchAll(SUMMARY)].some(one => Number(one[1]) > 0) || ERROR_TEXT.test(text), passed: false, mapped: false }
+  if (!pieces.length || pieces.length !== count) return null
   pieces[0] = before + pieces[0]
-  const counted = pieces.filter((_, i) => RUN_VERBS.includes(verbs[i]!)).map(pieceVerdict)
-  return { failed: counted.includes('failed'), passed: counted.length > 0 && counted.every(one => one === 'passed'), mapped: true }
+  return pieces
 }
 
 export const saysFailed = (output: string, verbs: string[] = []): boolean => dbtVerdict(output, verbs).failed
@@ -968,4 +1137,30 @@ export function columnWidths(result: Pick<QueryResult, 'columns' | 'rows'>, colu
     }
   }
   return widths
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** When something happened, as a person says it: "just now", "5 min ago", "2 h ago", then the date ("3 Dec"). */
+export function whenText(at: number, now: number): string {
+  const minutes = Math.floor((now - at) / 60_000)
+  if (!(at > 0)) return ''
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} h ago`
+  const date = new Date(at)
+  return `${date.getDate()} ${MONTHS[date.getMonth()]}`
+}
+
+/** What /dbt-show's argument is: SQL (starts like a query, after comments), one model selector, or neither (prose). */
+export function showArgument(args: string): 'sql' | 'model' | 'neither' {
+  const text = showBody(args)
+  if (/^(?:select|with|from)(?:\s|\(|--|\/\*)/i.test(text)) return 'sql'
+  if (text.startsWith('(')) return 'sql'
+  // A word that starts with `-` would be read by dbt as a flag, not as what to select.
+  return /^[\w.+@:*,\/-]+$/.test(text) && !text.startsWith('-') ? 'model' : 'neither'
+}
+
+/** /dbt-show's argument without the comments and blanks in front of it. */
+export function showBody(args: string): string {
+  return args.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, '')
 }

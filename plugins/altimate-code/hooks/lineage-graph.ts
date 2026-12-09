@@ -2,6 +2,7 @@
 // column lineage dbt_lineage returns (as structured metadata, or parsed from its text for older
 // altimate-code builds), impact_analysis' severity thresholds, and the desktop SVG.
 
+import { BRACKET_NAME, bracketNames, jinjaEnd } from './sql-graph-view'
 import type {
   ColumnEdge,
   ColumnLineage,
@@ -13,6 +14,7 @@ import type {
 
 /** A dbt manifest, as far as the pane reads it. */
 type Manifest = {
+  metadata?: { adapter_type?: string }
   nodes?: Record<string, any>
   sources?: Record<string, any>
   exposures?: Record<string, any>
@@ -87,7 +89,7 @@ export function buildGraph(manifest: Manifest): LineageGraph {
       }
     }
   }
-  return { nodes, parents, children }
+  return { nodes, parents, children, ...(bracketNames(manifest.metadata?.adapter_type) && { brackets: true }) }
 }
 
 /** A YAML line without its comment: a `#` at the start or after a space, outside quotes. Limit: escaped quotes inside a quoted path are not handled; a YAML parser would. */
@@ -232,6 +234,8 @@ export function graphFromSql(project: string, files: { path: string; text: strin
 
 /** Nodes the pane can follow: they have SQL that dbt_lineage traces. */
 export const FOLLOWABLE = new Set(['model', 'snapshot'])
+/** What u and d can walk to: the models and snapshots, and the sources and seeds the data enters through. */
+export const WALKABLE = new Set([...FOLLOWABLE, 'source', 'seed'])
 
 /** The model a name, path or unique_id names, else the one the text before its last dot (a `.column`) names. */
 export function findModelOrColumn(graph: LineageGraph, wanted: string): string | null {
@@ -248,8 +252,8 @@ export const packageOf = (id: string) => id.split('.')[1]
  * several projects' nodes (a package repo reading integration_tests') can have two `models/orders.sql`. With `ownOnly`
  * (a file of the project), another package's node is never taken.
  */
-export function findModel(graph: LineageGraph, wanted: string, pkg?: string | null, ownOnly = false): string | null {
-  if (FOLLOWABLE.has(graph.nodes[wanted]?.type ?? '')) return wanted
+export function findModel(graph: LineageGraph, wanted: string, pkg?: string | null, ownOnly = false, walking = false): string | null {
+  if (FOLLOWABLE.has(graph.nodes[wanted]?.type ?? '') || (walking && WALKABLE.has(graph.nodes[wanted]?.type ?? ''))) return wanted
   const lowered = wanted.toLowerCase()
   let other: string | null = null
   for (const node of Object.values(graph.nodes)) {
@@ -260,6 +264,36 @@ export function findModel(graph: LineageGraph, wanted: string, pkg?: string | nu
   }
   // A file of the project is one of its own nodes or none: another package's node at its path is not it.
   return ownOnly && pkg ? null : other
+}
+
+export type Walk = {
+  /** The model the walk began on: b goes back to it. */
+  origin: string
+  originName: string
+  dir: 'up' | 'down'
+  /** The model whose neighbours the same key cycles through. */
+  anchor: string
+  /** The pane's model after this step. */
+  model: string
+  /** The anchor's neighbours in the order drawn, kept because the pane's graph is cut around the model it shows. */
+  siblings: GraphNode[]
+}
+
+/** The neighbours one step up or down, in the order the graph and the desktop lists draw them: the order the links were found. */
+export function walkTargets(graph: LineageGraph, id: string, dir: 'up' | 'down'): GraphNode[] {
+  const one = (other: string) => graph.nodes[other] ?? nodeOf(other, null)
+  return (graph[dir === 'up' ? 'parents' : 'children'][id] ?? []).filter(other => !isTest(graph.nodes[other], other)).map(one).filter(node => WALKABLE.has(node.type))
+}
+
+/** Where pressing u (`up`) or d would take the pane from `model`: the first neighbour, or the next sibling when the same key was just used. */
+export function nextWalk(graph: LineageGraph, model: string, dir: 'up' | 'down', last: Walk | null): { target: GraphNode; anchor: string; index: number; count: number; siblings: GraphNode[] } | null {
+  if (last && last.dir === dir && last.model === model) {
+    const siblings = last.siblings
+    const at = siblings.findIndex(node => node.id === model)
+    if (siblings.length > 1 && at >= 0) return { target: siblings[(at + 1) % siblings.length]!, anchor: last.anchor, index: (at + 1) % siblings.length, count: siblings.length, siblings }
+  }
+  const targets = walkTargets(graph, model, dir)
+  return targets.length > 0 ? { target: targets[0]!, anchor: model, index: 0, count: targets.length, siblings: targets } : null
 }
 
 /** dbt's data tests and unit tests: counted downstream, never drawn. */
@@ -537,7 +571,7 @@ function counts(texts: string[]): Map<string, number> {
  * The model's columns an edit changes: those named on a line the edit adds or removes (lines only
  * in unchanged context do not count), the ones whose number of mentions changed most first.
  */
-export function touchedColumns(before: string[], after: string[], columns: string[]): string[] {
+export function touchedColumns(before: string[], after: string[], columns: string[], brackets = false): string[] {
   const lines = (texts: string[]) => texts.flatMap(text => text.split('\n').map(line => line.trim()))
   const was = lines(before)
   const now = lines(after)
@@ -554,8 +588,8 @@ export function touchedColumns(before: string[], after: string[], columns: strin
   const changed = [...surplus(now, was), ...surplus(was, now)]
   const named = counts(changed)
   // The output columns whose select item the edit rewrote, added or removed come first.
-  const outBefore = selectItems(before.join('\n'))
-  const outAfter = selectItems(after.join('\n'))
+  const outBefore = selectItems(before.join('\n'), brackets)
+  const outAfter = selectItems(after.join('\n'), brackets)
   const rewritten = new Set([...new Set([...outBefore.keys(), ...outAfter.keys()])].filter(name => outBefore.get(name) !== outAfter.get(name)))
   const wasCount = counts(before)
   const nowCount = counts(after)
@@ -572,8 +606,9 @@ export function touchedColumns(before: string[], after: string[], columns: strin
  * SELECT (an Edit's old/new strings) is read as one list. Names come from `AS name`, a trailing
  * implicit alias, or the column itself (`t.col`); casts and table aliases are not outputs.
  */
-export function selectItems(sql: string): Map<string, string> {
+export function selectItems(sql: string, brackets = false): Map<string, string> {
   type Token = { text: string; depth: number; word: string | null }
+  const bracket = new RegExp(BRACKET_NAME, 'y')
   const tokens: Token[] = []
   let depth = 0
   for (let i = 0; i < sql.length; ) {
@@ -584,10 +619,12 @@ export function selectItems(sql: string): Map<string, string> {
       i += skip[0].length
       continue
     }
-    const whole = /^('(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\})/.exec(rest)
+    bracket.lastIndex = i
+    const jinja = rest.startsWith('{{') || rest.startsWith('{%') ? sql.slice(i, jinjaEnd(sql, i)) : null
+    const whole = jinja ? [jinja] : /^('(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`)/.exec(rest) ?? (brackets ? bracket.exec(sql) : null)
     if (whole) {
-      tokens.push({ text: whole[0], depth, word: null })
-      i += whole[0].length
+      tokens.push({ text: whole[0]!, depth, word: null })
+      i += whole[0]!.length
       continue
     }
     const word = /^[A-Za-z_]\w*/.exec(rest)
@@ -597,10 +634,12 @@ export function selectItems(sql: string): Map<string, string> {
       continue
     }
     const ch = sql[i]!
-    // A parenthesis belongs to the group it opens or closes.
-    if (ch === '(') depth++
+    // A parenthesis belongs to the group it opens or closes; so does a bracket that is not a quoted name (an array or a subscript).
+    const opens = ch === '(' || (!brackets && ch === '[')
+    const closes = ch === ')' || (!brackets && ch === ']')
+    if (opens) depth++
     tokens.push({ text: ch, depth, word: null })
-    if (ch === ')') depth = Math.max(0, depth - 1)
+    if (closes) depth = Math.max(0, depth - 1)
     i++
   }
 
@@ -638,7 +677,7 @@ export function selectItems(sql: string): Map<string, string> {
         .trim()
       const name =
         /\bas\s+["`]?([A-Za-z_]\w*)["`]?$/i.exec(bare)?.[1] ??
-        /[\s)]["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1] ??
+        (/\b(?<!\.\s*)(?:(?<=\btime\s+)zone|(?<=\b(?:similar|year|month|day|hour|minute|second)\s+)to|(?<=\S\s+)(?:collate|escape))\s+["`]?\w+["`]?$/i.test(bare) ? undefined : /[\s)]["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]) ??
         /^(?:[A-Za-z_]\w*\.)*["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]
       if (!name) continue
       const key = name.toLowerCase()
@@ -668,9 +707,9 @@ const escape = (text: string) => text.replace(/[&<>"]/g, ch => ({ '&': '&amp;', 
  * The desktop drawing: upstream (two levels) on the left, the model in the middle, downstream (two
  * levels) on the right, one column per level.
  */
-export function toSvg(graph: LineageGraph, id: string, maxPerColumn = 8): string {
+export function svgColumns(graph: LineageGraph, id: string, maxPerColumn = 8): GraphNode[][] {
   const focus = graph.nodes[id]
-  if (!focus) return '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
+  if (!focus) return []
   const up = upstreamOf(graph, id)
   const { rows } = downstreamOf(graph, id)
   const unique = (nodes: GraphNode[]) => [...new Map(nodes.map(node => [node.id, node])).values()].slice(0, maxPerColumn)
@@ -681,6 +720,14 @@ export function toSvg(graph: LineageGraph, id: string, maxPerColumn = 8): string
     unique(rows.filter(row => row.depth === 1).map(row => row.node)),
     unique(rows.filter(row => row.depth === 2).map(row => row.node)),
   ]
+  // A level with nothing on it takes no room: the drawing is as wide as the lineage is deep.
+  return columns.filter(col => col.length > 0)
+}
+
+export function toSvg(graph: LineageGraph, id: string, maxPerColumn = 8): string {
+  const focus = graph.nodes[id]
+  if (!focus) return '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
+  const columns = svgColumns(graph, id, maxPerColumn)
   const colWidth = 170
   const rowHeight = 34
   const height = Math.max(...columns.map(col => col.length), 1) * rowHeight + 20
@@ -772,6 +819,8 @@ export function subgraph(graph: LineageGraph, id: string): LineageGraph {
 export type Segment = { text: string; node?: string; color?: string; dim?: boolean; bold?: boolean }
 
 const label = (node: GraphNode) => (node.type === 'exposure' ? `◆ ${node.label ?? node.name}` : node.name)
+const fullLabel = label
+const cut = (text: string, cap: number) => (text.length > cap ? `${text.slice(0, cap - 1)}…` : text)
 const pad = (text: string, width: number) => ' '.repeat(Math.max(0, width - text.length))
 
 /**
@@ -783,15 +832,22 @@ const pad = (text: string, width: number) => ' '.repeat(Math.max(0, width - text
  *   stg_refunds  ─┘                  ├─▶ ■ fct_orders
  *                     stg_customers ─┘
  */
-export function upstreamArt(graph: LineageGraph, id: string, expanded = false): Segment[][] {
+export function upstreamArt(graph: LineageGraph, id: string, expanded = false, width = 0): Segment[][] {
   const focus = graph.nodes[id]
   if (!focus) return []
   const all = upstreamOf(graph, id)
   const shown = expanded ? all : all.slice(0, 4)
   if (shown.length === 0) return [[{ text: 'no upstream nodes', dim: true }]]
   const grandOf = (one: (typeof all)[number]) => (expanded ? one.parents : one.parents.slice(0, 3))
-  const w1 = Math.max(0, ...shown.flatMap(one => grandOf(one).map(node => label(node).length)))
-  const w2 = Math.max(...shown.map(one => label(one.node).length))
+  // Names that would make a row wider than the pane are cut with an ellipsis, never wrapped mid-word.
+  const widths = (cap: number) => ({
+    w1: Math.max(0, ...shown.flatMap(one => grandOf(one).map(node => Math.min(cap, fullLabel(node).length)))),
+    w2: Math.max(...shown.map(one => Math.min(cap, fullLabel(one.node).length))),
+  })
+  let cap = Math.max(...shown.flatMap(one => [fullLabel(one.node).length, ...grandOf(one).map(node => fullLabel(node).length)]))
+  while (width > 0 && cap > 12 && widths(cap).w1 + widths(cap).w2 + 14 + focus.name.length > width) cap--
+  const { w1, w2 } = widths(cap)
+  const label = (node: GraphNode) => cut(fullLabel(node), cap)
   const rows: Segment[][] = []
   const parentRows: number[] = []
   for (const one of shown) {
@@ -836,7 +892,7 @@ export function upstreamArt(graph: LineageGraph, id: string, expanded = false): 
     row.push({ text: `${isParent ? ' ─' : '  '}${mark}${g === middle ? '─▶ ' : ''}`, dim: true })
     if (g === middle) row.push({ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true })
   })
-  if (all.length > shown.length) rows.push([{ text: `+${all.length - shown.length} more upstream · [u] to show`, dim: true }])
+  if (all.length > shown.length) rows.push([{ text: `+${all.length - shown.length} more upstream · press [ to show all`, dim: true }])
   return rows
 }
 
@@ -854,9 +910,8 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false)
     (graph.children[one] ?? []).map(child => graph.nodes[child]).filter((node): node is GraphNode => !!node && !isTest(node, node.id))
   const direct = kids(id)
   if (direct.length === 0) return [[{ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true }, { text: ' nothing reads this model', dim: true }]]
-  // Children that lead somewhere first: their reach is what a change risks.
-  const ranked = [...direct].sort((a, b) => kids(b.id).length - kids(a.id).length || a.name.localeCompare(b.name))
-  const shown = expanded ? ranked : ranked.slice(0, ranked.length > 4 ? 3 : 4)
+  // Drawn in the order the links were found, the order d walks them.
+  const shown = expanded ? direct : direct.slice(0, direct.length > 4 ? 3 : 4)
   const width = Math.max(...shown.map(node => label(node).length))
   const indent = ' '.repeat(focus.name.length + 2)
   const rows: Segment[][] = shown.map((child, i) => {
@@ -885,8 +940,8 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false)
     }
     return row
   })
-  if (ranked.length > shown.length) {
-    const rest = ranked.slice(shown.length)
+  if (direct.length > shown.length) {
+    const rest = direct.slice(shown.length)
     const models = rest.filter(node => FOLLOWABLE.has(node.type)).length
     const others = rest.length - models
     rows.push([

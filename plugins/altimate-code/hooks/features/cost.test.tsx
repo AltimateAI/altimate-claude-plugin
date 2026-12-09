@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { scalesLinearly } from '../scaling.testkit'
 import { formatBytes, inlineSql } from './cost'
 
 const ROOT = '/repo'
@@ -181,7 +182,7 @@ test('/allow-scan lets the next held command through once, then the one after is
   await clock.settle()
   expect(through.deny).toBeUndefined()
   expect(through.context).toEqual(['cost · orders would scan 20.0 GiB, over the 10.0 GiB limit: allowed once'])
-  expect(statuses.filter(Boolean).at(-1)).not.toContain('held')
+  expect(statuses.at(-1) ?? '').not.toContain('held')
   expect(ran).toEqual(['dbt run -s orders'])
 
   expect(((await $.tool.call(bash('dbt run -s orders'))) as any).deny).toBeDefined()
@@ -434,6 +435,41 @@ test('another warehouse is told once, never held, and not asked again', async ($
   expect(ran).toEqual(['dbt run -s orders', 'dbt run -s customers'])
 })
 
+test('/scan-cost answers a known unsupported warehouse at once, in the same folder within ten minutes', async ($, on) => {
+  const { clock, estimates } = await start($, on, { fallback: { success: true, supported: false, adapter: 'duckdb' } })
+  await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  const answer: any = await $.command.run({ command: 'scan-cost', args: 'customers' } as any)
+  expect(answer.text).toBe('Scan cost estimates work with BigQuery only; this project uses duckdb.')
+  expect(estimates).toEqual(['orders'])
+})
+
+test('/scan-cost asks again after a /cd, since the unsupported finding belongs to the folder it was made in', async ($, on) => {
+  const options: Options = { fallback: { success: true, supported: false, adapter: 'duckdb' } }
+  const { clock, estimates } = await start($, on, options)
+  await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  options.cwd = '/elsewhere/bigquery-project'
+  options.fallback = UNDER
+  const run = $.command.run({ command: 'scan-cost', args: 'customers' } as any) as Promise<any>
+  for (let i = 0; i < 70; i++) await clock.advance(100)
+  expect((await run).text).toBe('customers would scan 2.0 GiB, within the 10.0 GiB limit.')
+  expect(estimates).toEqual(['orders', 'customers'])
+})
+
+test('/scan-cost asks again once the unsupported finding is ten minutes old', async ($, on) => {
+  const options: Options = { fallback: { success: true, supported: false, adapter: 'duckdb' } }
+  const { clock, estimates } = await start($, on, options)
+  await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  await clock.advance(10 * 60_000 + 1_000)
+  options.fallback = UNDER
+  const run = $.command.run({ command: 'scan-cost', args: 'customers' } as any) as Promise<any>
+  for (let i = 0; i < 70; i++) await clock.advance(100)
+  expect((await run).text).toBe('customers would scan 2.0 GiB, within the 10.0 GiB limit.')
+  expect(estimates).toEqual(['orders', 'customers'])
+})
+
 test('an altimate-code without the tool shows one line saying what is needed, and the command runs', async ($, on) => {
   const { clock, ran } = await start($, on, { answers: { orders: 'unknown-tool' } })
   const result: any = await $.tool.call(bash('dbt run -s orders'))
@@ -578,7 +614,7 @@ test('letting a later command through clears the hold from the status line', asy
   await $.tool.call(bash('dbt run -s orders'))
   await $.tool.call(bash('dbt run -s customers'))
   await clock.settle()
-  expect(statuses.filter(Boolean).at(-1)).not.toContain('held')
+  expect(statuses.at(-1) ?? '').not.toContain('held')
 })
 
 test('a variant of the held command that is not estimated leaves the hold in place', async ($, on) => {
@@ -659,25 +695,29 @@ test('what leaves the query alone is still estimated: other dbt calls before it,
   expect(estimates).toEqual(['orders', 'orders', 'select 1'])
 })
 
-test('a very long run of blank lines before the command costs no noticeable time', async ($, on) => {
+test('a very long run of blank lines before the command is read in time that grows linearly with its length', { timeoutMs: 120_000 }, async ($, on) => {
   const { clock } = await start($, on, { answers: { orders: UNDER } })
-  const began = Date.now()
-  await $.tool.call(bash(`${'\n'.repeat(64000)}dbt run -s orders`))
-  await clock.settle()
-  expect(Date.now() - began).toBeLessThan(3000)
+  await scalesLinearly(async blanks => {
+    await $.tool.call(bash(`${'\n'.repeat(blanks)}dbt run -s orders`))
+    await clock.settle()
+  }, 4000)
 })
 
-test('a line with a great many dbt calls is not read call by call', { timeoutMs: 20_000 }, async ($, on) => {
+test('a line with a great many dbt calls is not read call by call: no estimate is asked for and the time grows linearly with the calls', { timeoutMs: 120_000 }, async ($, on) => {
   const { clock, estimates } = await start($, on, { answers: { orders: UNDER } })
-  const began = Date.now()
   const result: any = await $.tool.call(bash('dbt run -s orders;'.repeat(4000)))
   await clock.settle()
   expect(estimates).toEqual([])
   expect(result.context.length).toBe(6)
   expect(result.context[0]).toContain('cost · no estimate')
   expect(result.context[5]).toBe('cost · 3995 more notes not shown')
-  // Other features' hooks (runs reads the same line) share this call, so the bound is for the whole chain.
-  expect(Date.now() - began).toBeLessThan(10_000)
+  // Other features' hooks (runs reads the same line) share this call, so the scaling check covers the whole chain.
+  await scalesLinearly(async calls => {
+    await $.tool.call(bash('dbt run -s orders;'.repeat(calls)))
+    await clock.settle()
+    // Sizes that stay inside every hook's time budget on a slow CI runner (the large side, 2000 calls, takes well under a second):
+    // a hook cut off at its budget would bend the ratio. The small side is well above the scaling check's noise floor.
+  }, 500)
 })
 
 test('an estimate not done within the gate wait refuses the command, and the finished answer is used on the next try', async ($, on) => {
@@ -1578,7 +1618,7 @@ test('a failed planner answer is ignored too: it is no reason of its own', async
 
 test('/scan-cost over a planner answer gives no estimate', async ($, on) => {
   await start($, on, { answers: { orders: planned('snowflake', 20 * GIB, '20.0 GiB') } })
-  expect((await $.command.run({ command: 'scan-cost', args: 'orders' } as any)).text).toBe('No estimate: scans are estimated on BigQuery only.')
+  expect((await $.command.run({ command: 'scan-cost', args: 'orders' } as any)).text).toBe('Scan cost estimates work with BigQuery only; this project uses snowflake.')
   expect((await $.command.run({ command: 'scan-cost', args: '' } as any)).text).toBe('Run /scan-cost <model> to estimate the scan of a model.')
 })
 

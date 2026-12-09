@@ -1,4 +1,11 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock, test as kitTest } from 'claude-code/testing'
+
+// These tests are about the Mods that need a linked Altimate workspace, so the switch that shows them is on.
+type Body = Parameters<typeof kitTest>[1]
+const test = (name: string, ...rest: [Body] | [{ options?: Readonly<Record<string, string | number | boolean | readonly string[]>> }, Body]) => {
+  const [config, body] = rest.length === 2 ? rest : [{ options: {} }, rest[0]]
+  return kitTest(name, { ...config, options: { ...config.options, workspaceMods: true } }, body as any)
+}
 
 import { playsClear } from './clear-state.testkit'
 import { PHASE_TIMEOUT_MS } from './tool-chain'

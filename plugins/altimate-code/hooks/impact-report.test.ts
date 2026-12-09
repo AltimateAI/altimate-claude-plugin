@@ -17,7 +17,9 @@ import {
   mergeConsumers,
   type ModelChange,
   openersFor,
+  outputColumnCount,
   planLines,
+  appPlanLines,
   reachOf,
   reportData,
   reportHtml,
@@ -146,16 +148,16 @@ describe('the summary', () => {
     const lines = summaryLines(summaryOf([CHANGE], [{ ...TRACE, up: null }], null))
     expect(lines).toEqual([
       '◆ Lineage after this task · 1 model changed',
-      'fct_orders · 6 downstream models at model level',
-      '  revenue  reaches 4 columns in 3 models (2 end columns) · 3 more may change',
-      '⚠ Lower bound: 1 model could not be read',
+      'fct_orders · 6 downstream models',
+      '  revenue  reaches 4 columns in 3 models · 3 more may change',
+      '⚠ Partly traced: 1 model not read',
     ])
   })
 
   test('a model with no changed output column shows its model-level count alone', () => {
     const change = { ...CHANGE, columns: [] }
     const lines = summaryLines(summaryOf([change], [{ model: 'fct_orders', column: null, down: null, up: null, modelLevel: 6, failed: false }], null))
-    expect(lines).toEqual(['◆ Lineage after this task · 1 model changed', 'fct_orders · 6 downstream models at model level', '  values may change downstream; the model-level count stands'])
+    expect(lines).toEqual(['◆ Lineage after this task · 1 model changed', 'fct_orders · 6 downstream models', '  values may change downstream'])
   })
 })
 
@@ -251,7 +253,7 @@ describe('a plan', () => {
 
   test('names its models at the model level and says nothing has changed yet', () => {
     expect(planLines({ state: 'ready', models: [model, { ...model, name: 'stg_a', modelLevel: 1, tests: 1, exposures: 2, declared: 4 }, { ...model, name: 'stg_b', modelLevel: null, tests: null, exposures: null, failed: true }], more: 2 })).toEqual([
-      '◆ Before this plan · it names 5 dbt models · model level, nothing has changed yet',
+      '◆ Before this plan · it names 5 dbt models, nothing has changed yet',
       'mrt_usage · 39 downstream models · 307 tests · no exposures declared',
       'stg_a · 1 downstream model · 1 test · 2 exposures',
       'stg_b · could not be read',
@@ -261,6 +263,16 @@ describe('a plan', () => {
 
   test('while it looks them up, says so', () => {
     expect(planLines({ state: 'tracing', models: [{ ...model, modelLevel: null, tests: null, exposures: null, declared: null }], more: 0 })[1]).toBe('mrt_usage · tracing…')
+  })
+})
+
+describe('a plan on an app', () => {
+  const model = { name: 'mrt_usage', modelLevel: 3, tests: 1, exposures: 0, declared: 0, failed: false }
+
+  test('says no dashboards are declared when the project declares none, and keeps the terminal\'s distinction', () => {
+    expect(appPlanLines({ state: 'ready', models: [model], more: 0 })[1]).toBe('mrt_usage · 3 downstream models · 1 test · no dashboards declared')
+    expect(appPlanLines({ state: 'ready', models: [{ ...model, declared: 4 }], more: 0 })[1]).toBe('mrt_usage · 3 downstream models · 1 test · no dashboards')
+    expect(planLines({ state: 'ready', models: [model], more: 0 })[1]).toContain('no exposures declared')
   })
 })
 
@@ -319,6 +331,78 @@ describe('a column looked up by name', () => {
     expect(html).toContain("'Where it comes from'")
     expect(html).toContain("DATA.lookup?'Where it goes':'What to expect downstream'")
     expect(reportData([CHANGE], [TRACE], TASK).lookup).toBeNull()
+  })
+
+  test('a Jinja opener inside a string or a comment of the select list is text', () => {
+    expect(outputColumnCount("select '{{' as marker, a from t")).toBe(2)
+    expect(outputColumnCount('select a, -- {{ note\n b from t')).toBe(2)
+    expect(valueCandidates("select '{{' as marker,\n a\nfrom t", "select '{{' as marker,\n a, amount\nfrom t")).toEqual(['amount'])
+  })
+
+  test('counts a new model\'s select-list items, named or not, and gives up on Jinja in the list', () => {
+    expect(outputColumnCount('select order_id, coalesce(amount, 0) from orders')).toBe(2)
+    expect(outputColumnCount('select order_id, amount * 2 from orders')).toBe(2)
+    expect(outputColumnCount('select [a,b], c from t')).toBe(2)
+    expect(outputColumnCount('SELECT [a,b], [from phantom] FROM t', true)).toBe(2)
+    expect(outputColumnCount('Select [a, b(] x, c from t', true)).toBe(2)
+    expect(outputColumnCount('select t.zone tz, t.collate c, t.to x, t.escape e from t')).toBe(4)
+    expect(outputColumnCount('select a from t where [x] between [from phantom] and [upper] and [name] like [pattern(]')).toBe(1)
+    expect(outputColumnCount('select [[1,2]] as x, a[1] as y from t')).toBe(2)
+    expect(outputColumnCount('select arr [(select max(i) from idx)] as v, b from t')).toBeNull()
+    expect(outputColumnCount('select/**/distinct * from t')).toBeNull()
+    expect(outputColumnCount('select/**/all * from t')).toBeNull()
+    expect(outputColumnCount('select {# note #} * from t')).toBeNull()
+    expect(outputColumnCount('select t.* from t')).toBeNull()
+    expect(outputColumnCount('select t. * from t')).toBeNull()
+    expect(outputColumnCount('select a, t.\n* from t')).toBeNull()
+    expect(outputColumnCount('select a, t. /* c */ * from t')).toBeNull()
+    expect(outputColumnCount('select a, t.-- c\n* from t')).toBeNull()
+    expect(outputColumnCount('select [from], b, c from t', true)).toBe(3)
+    expect(outputColumnCount('select [a]]b], c from t', true)).toBe(2)
+    expect(outputColumnCount('select a[coalesce(i, 1)] as v, b from t')).toBe(2)
+    expect(outputColumnCount("{{ config(materialized='table') }}\nselect a, b, c from {{ ref('x') }}")).toBe(3)
+    expect(outputColumnCount("select '--' as marker, id, amount from orders")).toBe(3)
+    expect(outputColumnCount('select 1 as a, 2 as b order /* sort */ by a, b')).toBe(2)
+    expect(outputColumnCount('select 1 as a, 2 as b order -- sort\n by a, b')).toBe(2)
+    expect(outputColumnCount('select a, b from t group /* g */ by a, b')).toBe(2)
+    expect(outputColumnCount("select '/*' as marker, id, '*/' as end_marker, amount from orders")).toBe(4)
+    expect(outputColumnCount('select 1 as a, 2 as b order by a, b')).toBe(2)
+    expect(outputColumnCount('select array[1, 2] as xs, 3 as b from t')).toBe(2)
+    expect(outputColumnCount('select array[array[1, 2], array[3, 4]] as xs from t')).toBe(1)
+    expect(outputColumnCount('select [NULL, [2,3]] as a, 7 as b')).toBe(2)
+    expect(outputColumnCount('select [ [1,2], [3,4] ] as matrix, 5 as keep')).toBe(2)
+    expect(outputColumnCount('select [/*c*/[1,2],[3,4]] as matrix, 5 as keep')).toBe(2)
+    expect(outputColumnCount('select a], b')).toBeNull()
+    expect(outputColumnCount(`select 1 as ${'a'.repeat(64)}from, 2 as id`)).toBe(2)
+    expect(outputColumnCount('select arr[1], [odd name] from t', true)).toBe(2)
+    expect(outputColumnCount('select [a[b] as c, d as e from t', true)).toBe(2)
+    expect(outputColumnCount('select [a)b], [a b], [x] from t where [x] between [from p] and [u]', true)).toBe(3)
+    expect(outputColumnCount('select ARRAY[ [1], [(select max(i) from indices)] ] as v from t')).toBeNull()
+    expect(outputColumnCount('select arr[1], x.y [2], arr [(select max(i) from idx)] from t')).toBeNull()
+    expect(outputColumnCount('select arr[1], x.y [2] from t')).toBe(2)
+    expect(outputColumnCount('select a, b from t -- x, y')).toBe(2)
+    expect(outputColumnCount("select {{ dbt_utils.star(ref('a')) }}, 1 as extra from {{ ref('a') }}")).toBeNull()
+  })
+
+  test('a report on a task that only created a model says so, with no per-column trace failures', () => {
+    const made: ModelChange = {
+      model: 'order_totals',
+      file: 'models/order_totals.sql',
+      root: '/repo',
+      created: true,
+      columnCount: 5,
+      columns: ['a', 'b', 'c', 'd', 'e'].map(name => ({ name, before: null, after: `${name}` })),
+    }
+    const data = reportData([made], [], TASK)
+    expect(data.focuses).toHaveLength(1)
+    expect(data.focuses[0]!.column).toBeNull()
+    expect(plain(data.focuses[0]!.impact)).toEqual(['`order_totals` is a new model with 5 columns. It did not exist before the task, so nothing reads it yet; no downstream check was made.'])
+    expect(data.focuses[0]!.down.error).toBeNull()
+    expect(data.focuses[0]!.up.error).toBeNull()
+    expect(data.changes[0]).toMatchObject({ created: true, columnCount: 5 })
+    const html = reportHtml(data)
+    expect(html).not.toContain('could not be traced')
+    expect(html).toContain('its consumers were not checked')
   })
 })
 
@@ -472,7 +556,7 @@ describe('may carry it, by reason', () => {
 
   test('the band says what the value reaches and how many more may change, and never that a model is unaffected', () => {
     const band = summaryLines(summaryOf([CHANGE], [{ ...TRACE, down: MANY, up: null }], null))[2]
-    expect(band).toBe('  revenue  reaches 4 columns in 3 models (2 end columns) · 7 more may change')
+    expect(band).toBe('  revenue  reaches 4 columns in 3 models · 7 more may change')
   })
 
   test('the report draws the groups, and no section for an older answer or for models said to be unaffected', () => {
@@ -543,6 +627,15 @@ describe('where else a column may come from', () => {
   })
 })
 
+describe('a column the manifest from before the task lacks', () => {
+  test('is not said to be unused downstream: its reach was not checked', () => {
+    const view = summaryOf([CHANGE], [{ ...TRACE, down: null, up: null, unchecked: true }], null)
+    const line = summaryLines(view)[2]!
+    expect(line).toBe('  revenue  new column · its reach was not checked')
+    expect(line).not.toMatch(/not used|nothing downstream/)
+  })
+})
+
 describe('the altimate-code floor', () => {
   test('is one constant, a version, named where an altimate-code gives no column answer', () => {
     expect(MIN_ALTIMATE_CODE).toMatch(/^\d+\.\d+\.\d+$/)
@@ -587,7 +680,7 @@ test('models read in full that the value was not traced to keep the reach at 0 w
   expect(unknownReach(mixed)).toBe('not traced: 2 downstream models could not be read (1 with no compiled SQL: run `dbt compile`)')
   // Every unread model without compiled SQL (a `dbt parse` manifest): what is missing, why, and the command.
   const parsed = { ...notTraced, unresolved: [{ model: 1, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }, { model: 2, reason: 'no compiled SQL: run `dbt compile`', code: 'unresolved' }] } as any
-  expect(unknownReach(parsed)).toBe('not traced: 2 downstream models have no compiled SQL (`dbt parse` writes none; run `dbt compile`)')
+  expect(unknownReach(parsed)).toBe('not traced: 2 downstream models have no compiled SQL (run `dbt compile`)')
   // A model read only in part may carry it for certain reasons the check could not see: the reach is unknown too.
   const partly = { ...notTraced, may_carry: [{ id: 'model.p.b', name: 'b', reason: 'read_in_part' }] } as any
   expect(unknownReach(partly)).toBe('not traced: 1 downstream model could not be read')
@@ -613,7 +706,7 @@ test('a reach left unknown by a model read only in part keeps the footer a lower
   ] as any
   const lines = summaryLines(summaryOf([change], traces, null))
   expect(lines).toContain('  amount  not traced: 1 downstream model could not be read')
-  expect(lines).toContain('⚠ Lower bound: 1 model could not be read')
+  expect(lines).toContain('⚠ Partly traced: 1 model not read')
   expect(lines).not.toContain('✓ Every downstream model was read')
 })
 
@@ -629,9 +722,9 @@ test('a reach of 0 beside readers that select * is not traced, and the footer ne
   const lines = summaryLines(summaryOf([change], traces, null))
   expect(lines).toEqual([
     '◆ Lineage after this task · 1 model changed',
-    'stg_payments · 2 downstream models at model level',
+    'stg_payments · 2 downstream models',
     '  amount  not traced: 2 downstream models may read it without naming it (select *)',
-    '⚠ Lower bound: 2 models may read it without naming it',
+    '⚠ Partly traced: 2 models may read it without naming it',
   ])
 })
 
@@ -669,12 +762,12 @@ test('a change no select item shows (a value computed in a Jinja block) names th
   ] as any
   expect(summaryLines(summaryOf([change], traces, null))).toEqual([
     '◆ Lineage after this task · 1 model changed',
-    'core__medical_claim · 97 downstream models at model level',
-    '  values may change in paid_amount → reaches 1 column in 1 model (1 end column) · 3 more may change',
+    'core__medical_claim · 97 downstream models',
+    '  values may change in paid_amount → reaches 1 column in 1 model · 3 more may change',
     '✓ Every downstream model was read',
   ])
   // None the manifest has: the values may still change, said without a count of 0.
-  expect(summaryLines(summaryOf([change], traces.slice(0, 1), null))).toContain('  values may change downstream; the model-level count stands')
+  expect(summaryLines(summaryOf([change], traces.slice(0, 1), null))).toContain('  values may change downstream')
   // A changed column left untraced (past the three) may reach other models: the tick is not claimed.
   const withMore = summaryLines(summaryOf([{ ...change, more: 1 }], traces, null))
   expect(withMore).toContain('  + 1 more changed column, not traced here (/lineage-report core__medical_claim.<column> traces one)')
@@ -690,7 +783,7 @@ test('two same-named models, the package\'s and integration_tests\', each get th
     { ...TRACE, id: 'model.shop.fct_orders', modelLevel: 6 },
   ]
   const lines = summaryLines(summaryOf([ours, theirs], traces, null))
-  expect(lines.filter(line => line.startsWith('fct_orders'))).toEqual(['fct_orders · 6 downstream models at model level', 'fct_orders · 1 downstream model at model level'])
+  expect(lines.filter(line => line.startsWith('fct_orders'))).toEqual(['fct_orders · 6 downstream models', 'fct_orders · 1 downstream model'])
   const data = reportData([ours, theirs], traces, TASK)
   expect(data.focuses.map(one => one.modelLevel)).toEqual([6, 1])  // Its untraced columns point at /lineage-report by its unique_id, which its name alone may not reach.
   expect(summaryLines(summaryOf([{ ...theirs, more: 1 }], traces, null))).toContain('  + 1 more changed column, not traced here (/lineage-report model.shop_tests.fct_orders.<column> traces one)')
@@ -713,6 +806,17 @@ test('more than three columns whose values change: the band shows three and coun
   expect(view.unresolved).toBe(1)
   const lines = summaryLines(view)
   expect(lines).toContain('  + 1 more column whose values may change, in the report')
-  expect(lines).toContain('⚠ Lower bound: 1 model could not be read')
+  expect(lines).toContain('⚠ Partly traced: 1 model not read')
   expect(lines).not.toContain('✓ Every downstream model was read')
+})
+
+test('a config hook holding its own {{ }} is skipped whole when counting the model\'s columns', () => {
+  const hook = '{{ config(post_hook="insert into {{ target.schema }}.audit select count(*) as n from {{ this }}") }}\n'
+  expect(outputColumnCount(`${hook}select order_id, amount from {{ ref('raw_orders') }}`)).toBe(2)
+  expect(outputColumnCount(`{{ config(pre_hook='select 1 as x') }}\nselect a, b, c from t`)).toBe(3)
+})
+
+test('a config hook holding its own {{ }} is not a changed value', () => {
+  const hook = (cols: string) => `{{ config(post_hook="insert into {{ this }} select ${cols} from x") }}\nselect id from t`
+  expect(valueCandidates(hook('audit_col'), hook('audit_col, other_col'))).toEqual([])
 })

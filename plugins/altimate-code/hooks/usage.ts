@@ -122,6 +122,13 @@ export async function openTracked<T>($: EngineInterface, feature: Feature, open:
   return opened
 }
 
+/** Turns a pane Claude Code could not place (`isPlaced: false`) into an error, so a reply never says a pane opened when it did not. */
+export function mustBePlaced<T>(opened: T): T {
+  const result = opened as { isPlaced?: unknown; reason?: unknown } | null | undefined
+  if (result?.isPlaced === false) throw new Error(typeof result.reason === 'string' && result.reason ? result.reason : 'no room for it')
+  return opened
+}
+
 /** One `plugin_feature_used`, in the background. Never throws: a usage event never stops a hook. */
 export function featureUsed($: EngineInterface, feature: Feature, outcome: Outcome) {
   try {

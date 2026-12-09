@@ -23,8 +23,10 @@ import {
   openersFor,
   type Platform,
   planLines,
+  appPlanLines,
   reportData,
   reportHtml,
+  outputColumnCount,
   summaryLines,
   summaryOf,
   reachOf,
@@ -35,6 +37,9 @@ import {
 import { findModel, projectLayout } from './lineage-graph'
 import { modelsNamed, openPane, readGraph } from './lineage'
 import { projectRoot } from './bash-edits'
+import { traceLog } from './trace-log'
+import { isApp } from './desktop-kit'
+import { dbtBusyNow, runDbtSubcommand } from './dbt-mods'
 
 export const REPORT_COMMAND = 'lineage-report'
 // Under the project's target/, which dbt already keeps out of git.
@@ -73,10 +78,11 @@ const planAtom = atom({ plugin: 'altimate-code', key: 'lineagePlanImpact' } as c
 const hiddenAtom = atom({ plugin: 'altimate-code', key: 'isLineageSummaryHidden' } as const, false)
 
 type Layout = { models: string[] }
-type GitStart = { top: string; dirty: Map<string, string | null> }
+/** `dirty`: the text at the task's start of each file already changed then, null when it was not there; `unreadable`: files that were there but could not be read, whose text before the task is unknown. */
+type GitStart = { top: string; dirty: Map<string, string | null>; unreadable: Set<string> }
 type RootState = { snapshot: string | null; layout: Layout; git: GitStart | null }
 // copies: the task's one copy per manifest, which a package and the project below it that installs it share.
-type Task = { roots: Map<string, Promise<RootState>>; originals: Map<string, { root: string; text: string }>; copies: Map<string, Promise<string | null>> }
+type Task = { roots: Map<string, Promise<RootState>>; originals: Map<string, { root: string; text: string; absent?: boolean }>; copies: Map<string, Promise<string | null>> }
 
 /** The last task that changed a model: all a report needs, frozen as the task ended. */
 type Finished = {
@@ -94,6 +100,10 @@ type Finished = {
 let task: Task | null = null
 let finished: Finished | null = null
 let finishSeq = 0
+/** Bumped when the drawn summary is replaced, cleared or dismissed: a compile that started before it must not publish. */
+let bandGeneration = 0
+/** How long the plan's impact stays over the approval dialog. */
+const PLAN_TOAST_MS = 30_000
 let planSeq = 0
 
 const newTask = (): Task => ({ roots: new Map(), originals: new Map(), copies: new Map() })
@@ -154,8 +164,13 @@ function prepareRoot($: EngineInterface, t: Task, root: string): Promise<RootSta
     let gitStart: GitStart | null = null
     if (top) {
       const dirty = new Map<string, string | null>()
-      for (const abs of (await changedSql($, top, root, models)).slice(0, MAX_DIRTY)) dirty.set(abs, await $.fs.read(abs).catch(() => null))
-      gitStart = { top, dirty }
+      const unreadable = new Set<string>()
+      for (const abs of (await changedSql($, top, root, models)).slice(0, MAX_DIRTY)) {
+        const text = await $.fs.read(abs).then(String).catch(() => null)
+        if (text === null && (await $.fs.exists(abs).catch(() => true))) unreadable.add(abs)
+        dirty.set(abs, text)
+      }
+      gitStart = { top, dirty, unreadable }
     }
     return { snapshot, layout: models, git: gitStart }
   })()
@@ -165,8 +180,8 @@ function prepareRoot($: EngineInterface, t: Task, root: string): Promise<RootSta
 
 /** Every model file the task changed, with its text before the task and now. */
 async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[]> {
-  const files = new Map<string, { root: string; original: string }>()
-  for (const [file, one] of t.originals) files.set(file, { root: one.root, original: one.text })
+  const files = new Map<string, { root: string; original: string; absent?: boolean }>()
+  for (const [file, one] of t.originals) files.set(file, { root: one.root, original: one.text, absent: one.absent })
   // Files changed some other way (a Bash sed, a script): git knows them, and HEAD or the start of the
   // task has their text before.
   for (const [root, pending] of t.roots) {
@@ -174,12 +189,17 @@ async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[
     if (!state?.git) continue
     for (const abs of await changedSql($, state.git.top, root, state.layout)) {
       if (files.has(abs)) continue
+      if (state.git.unreadable.has(abs)) continue
       const atStart = state.git.dirty.get(abs)
       // Dirty at the start but past the number kept: what it was is unknown, so it is left out.
       if (atStart === undefined && state.git.dirty.size >= MAX_DIRTY) continue
-      const original = atStart !== undefined ? atStart : ((await git($, ['-C', state.git.top, 'show', `HEAD:${relative(state.git.top, abs)}`])) ?? '')
-      if (original === null) continue
-      files.set(abs, { root, original })
+      const shown = atStart !== undefined ? atStart : await git($, ['-C', state.git.top, 'show', `HEAD:${relative(state.git.top, abs)}`])
+      // No text in HEAD is a new file only when HEAD answers that the path is not there; a failed lookup says nothing.
+      // A repository with no commit yet has no HEAD to look in: every file there is new.
+      if (shown === null && atStart === undefined && (await git($, ['-C', state.git.top, 'rev-parse', '--verify', 'HEAD'])) !== null && (await git($, ['-C', state.git.top, 'ls-tree', 'HEAD', '--', relative(state.git.top, abs)]))?.trim() !== '') continue
+      const original = shown ?? ''
+      // Not in HEAD and not dirty at the start: the file is new. One that was there empty is not.
+      files.set(abs, { root, original, absent: atStart === null || (atStart === undefined && shown === null) })
     }
   }
   const changes: ModelChange[] = []
@@ -190,18 +210,23 @@ async function collectChanges($: EngineInterface, t: Task): Promise<ModelChange[
     if (state && !isModelFile(state.layout, relative(one.root, file))) continue
     const current = await $.fs.read(file).catch(() => '')
     if (current === one.original) continue
-    const all = changedColumnsAll(one.original, current)
+    const snapshot = state?.snapshot ?? null
+    const key = `${one.root}\0${snapshot ?? ''}`
+    if (!projects.has(key)) projects.set(key, projectIds($, one.root, snapshot))
+    const project = await projects.get(key)!
+    // A manifest too large to read has no adapter to say: `[` is then read as SQL.
+    const brackets = project.graph?.brackets === true
+    const all = changedColumnsAll(one.original, current, brackets)
     const columns = all.slice(0, MAX_TASK_COLUMNS)
     // No select item changed (a value computed in a Jinja block the select reads, say): the names the change rewrote
     // are asked of the manifest, and the ones it has are traced as columns whose values change.
     const values = columns.length === 0 ? valueCandidates(one.original, current) : []
-    const snapshot = state?.snapshot ?? null
-    const key = `${one.root}\0${snapshot ?? ''}`
-    if (!projects.has(key)) projects.set(key, projectIds($, one.root, snapshot))
-    const id = changeId(await projects.get(key)!, relative(one.root, file), modelName(file))
-    changes.push({ model: modelName(file), ...(id ?? {}), file: relative(one.root, file), root: one.root, columns, ...(all.length > columns.length ? { more: all.length - columns.length } : {}), ...(values.length ? { values } : {}), ended: fingerprint(current) })
+    const id = changeId(project, relative(one.root, file), modelName(file))
+    const created = one.absent ?? one.original === ''
+    const counted = created ? outputColumnCount(current, brackets) : null
+    changes.push({ model: modelName(file), ...(id ?? {}), ...(created ? { created: true, ...(counted ? { columnCount: counted } : {}) } : {}), file: relative(one.root, file), root: one.root, columns, ...(all.length > columns.length ? { more: all.length - columns.length } : {}), ...(values.length ? { values } : {}), ended: fingerprint(current) })
   }
-  if (changes.length > MAX_MODELS) $.ui.log(`lineage-summary · ${changes.length} models changed; tracing the first ${MAX_MODELS}`)
+  if (changes.length > MAX_MODELS) await traceLog($, `lineage-summary · ${changes.length} models changed; tracing the first ${MAX_MODELS}`)
   return changes.slice(0, MAX_MODELS)
 }
 
@@ -281,6 +306,8 @@ const unknownOf = (answer: ColumnAnswer | null) => {
 async function traceDown($: EngineInterface, done: Finished): Promise<ColumnTrace[]> {
   const jobs: (() => Promise<ColumnTrace | null>)[] = []
   for (const change of done.changes) {
+    // A model the task created has nothing before it to compare with and no consumer yet: the band says so without a trace.
+    if (change.created) continue
     if (change.columns.length === 0) {
       jobs.push(async () => {
         const meta = await ask($, done, change, null, 'downstream')
@@ -334,6 +361,13 @@ async function traceFull($: EngineInterface, done: Finished): Promise<ColumnTrac
   return pool(jobs, PARALLEL)
 }
 
+/** The person's own clock, as `2026-01-01 09:30`. */
+const localStamp = (ms: number) => {
+  const d = new Date(ms)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
 const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
 
 /** Moves each project's copy of the manifest out of the next task's way, and clears copies a day old. */
@@ -379,7 +413,7 @@ async function finishTask($: EngineInterface, t: Task) {
   if (changes.length === 0) return
   const tracing: TaskSummaryView = {
     state: 'tracing',
-    models: changes.map(one => ({ name: one.model, modelLevel: null, columns: one.columns.map(col => ({ name: col.name, reach: null, failed: false })), ...(one.more ? { more: one.more } : {}) })),
+    models: changes.map(one => ({ name: one.model, ...(one.created ? { created: true, columnCount: one.columnCount ?? 0 } : {}), modelLevel: null, columns: one.columns.map(col => ({ name: col.name, reach: null, failed: false })), ...(one.more ? { more: one.more } : {}) })),
     unresolved: 0,
     truncated: false,
     report: null,
@@ -399,12 +433,54 @@ async function finishTask($: EngineInterface, t: Task) {
   // A newer task finished first: its summary stays.
   if (seq !== finishSeq) return
   const view = summaryOf(changes, traces, null)
+  bandDrawn = false
   await update($, summaryAtom, () => view)
   // The band too, with which conversation it belongs to, so it can come back when the conversation does.
   await saveTask($, root, { ...saved, view, ...(await conversationMark($)) })
   reportEvent($, 'summary_shown')
-  // One line: a log line draws a newline as a replacement glyph.
-  $.ui.log(summaryLines(view).map(line => line.trim()).join(' · '))
+  // The band says it; a transcript line only when no band was drawn for it a moment later (a surface with no room for one).
+  $.clock.after(BAND_GRACE_MS, () => {
+    if (bandDrawn || seq !== finishSeq) return
+    // One line: a log line draws a newline as a replacement glyph.
+    $.ui.log(summaryLines(view).map(line => line.trim()).join(' · '))
+  })
+}
+
+/** How long the band has to be drawn after its summary is ready, before the transcript says it instead. */
+const BAND_GRACE_MS = 2_000
+/** The band drew the finished summary. */
+let bandDrawn = false
+
+/** Compiles each project the task changed a model in, then traces the task's columns again from the fresh manifests. */
+async function compileTaskProjects($: EngineInterface) {
+  const done = await lastTask($)
+  const roots = [...new Set(done?.changes.map(one => one.root) ?? [])]
+  if (!done || roots.length === 0) {
+    $.ui.toast('No dbt project to compile for this task.', { timeoutMs: 6000 })
+    return
+  }
+  const generation = bandGeneration
+  let compiled = false
+  for (const root of roots) {
+    if (await runDbtSubcommand($, root, 'compile')) {
+      compiled = true
+      // The copy of the manifest the task was traced from is the old one: read the project's own again.
+      done.manifests = { ...done.manifests, [root]: null }
+    }
+  }
+  if (!compiled) return
+  done.full = null
+  const traces = await (done.downs = traceDown($, done))
+  if (finished !== done) return
+  const view = summaryOf(done.changes, traces, null)
+  const shown = () => bandGeneration === generation
+  if (shown()) await update($, summaryAtom, () => view)
+  const found = await readSaved($)
+  const mark = await conversationMark($)
+  const current = () => finished === done
+  if (current() && found && found.saved.finishedAt === done.finishedAt) {
+    await saveTask($, found.root, { ...found.saved, manifests: done.manifests, ...(shown() ? { view, ...mark } : {}) }, current)
+  }
 }
 
 export type ReportAction = 'summary_shown' | 'open_pressed' | 'command_run' | 'built' | 'build_failed' | 'no_browser'
@@ -433,11 +509,20 @@ type SavedTask = {
   turns?: number | null
 }
 
-async function saveTask($: EngineInterface, root: string, saved: SavedTask) {
-  await $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 }).catch(() => null)
-  await $.fs
-    .write(`${root}/${LINEAGE_DIR}/${TASK_FILE}`, JSON.stringify(saved))
-    .catch(error => $.ui.log(`lineage-summary · the task could not be saved: ${String(error)}`, { to: 'debug' }))
+// Saves run one after another, so a guarded save decides on the state its own write follows.
+let saveQueue: Promise<void> = Promise.resolve()
+
+function saveTask($: EngineInterface, root: string, saved: SavedTask, stillCurrent: () => boolean = () => true): Promise<void> {
+  const run = async () => {
+    if (!stillCurrent()) return
+    await $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 }).catch(() => null)
+    await $.fs
+      .write(`${root}/${LINEAGE_DIR}/${TASK_FILE}`, JSON.stringify(saved))
+      .catch(error => $.ui.log(`lineage-summary · the task could not be saved: ${String(error)}`, { to: 'debug' }))
+  }
+  const next = saveQueue.then(run, run)
+  saveQueue = next.catch(() => undefined)
+  return next
 }
 
 async function readSaved($: EngineInterface): Promise<{ root: string; saved: SavedTask } | null> {
@@ -476,6 +561,7 @@ async function restoreBand($: EngineInterface) {
 
 /** Dismissed, the band stays gone when the conversation comes back. */
 async function forgetBand($: EngineInterface) {
+  bandGeneration++
   const found = await readSaved($)
   if (found?.saved.view) await saveTask($, found.root, { version: 1, finishedAt: found.saved.finishedAt, changes: found.saved.changes, manifests: found.saved.manifests })
 }
@@ -573,8 +659,10 @@ async function planReady($: EngineInterface, e: { plan?: unknown; planFilePath?:
   if (seq !== planSeq) return
   const view: PlanImpactView = { state: 'ready', models: looked, more }
   await update($, planAtom, () => view)
-  // In the transcript too: the band is not drawn while the approval dialog is up, and this line is.
-  $.ui.log(planLines(view).map(line => line.trim()).join(' · '))
+  // The approval dialog fills the screen: a toast stays over it while the person reads the plan, and the band says it again once the dialog closes.
+  const total = looked.length + more
+  const names = looked.map(one => (one.failed ? `${one.name} (not read)` : `${one.name} (${one.modelLevel ?? 0} downstream)`))
+  $.ui.toast(`◆ Plan touches ${total} dbt model${total === 1 ? '' : 's'}: ${names.slice(0, 2).join(', ')}${total > 2 ? `, +${total - 2} more` : ''}`, { timeoutMs: PLAN_TOAST_MS })
 }
 
 /** Which opener family this machine has: macOS, Linux, WSL (Linux under Windows), or Windows itself. */
@@ -619,7 +707,7 @@ async function buildAndOpen($: EngineInterface): Promise<string> {
   const opened = await openReport($, built.path)
   reportEvent($, opened ? 'built' : 'no_browser')
   await update($, summaryAtom, view => (view ? { ...view, building: false, report: built.path, openFailed: !opened } : view))
-  return opened ? `Opened the column impact report for the task that finished at ${stamp(done.finishedAt)}: ${built.path}` : `No browser could be opened. The report is at ${built.path}`
+  return opened ? `Opened the column impact report for the task that finished at ${localStamp(done.finishedAt)}: ${built.path}` : `No browser could be opened. The report is at ${built.path}`
 }
 
 /** What /lineage-report was asked for: the last task's report, one column's, or something it can't read. */
@@ -694,6 +782,7 @@ async function openColumnReport($: EngineInterface, model: string, column: strin
 
 /** Registers /lineage-report; called from the plugin's one session.start hook. */
 export async function startTaskImpact($: EngineInterface) {
+  bandGeneration++
   task = null
   finished = null
   await update($, summaryAtom, () => null)
@@ -709,18 +798,28 @@ export async function startTaskImpact($: EngineInterface) {
 type Ui = { Box: any; Button: any; Text: any; Link?: any }
 
 /** The summary of the last task that changed a model, or a plan's models; drawn by the plugin's one band hook. */
-export async function taskBand($: EngineInterface, ui: Ui): Promise<RenderElement | null> {
+export async function taskBand($: EngineInterface, ui: Ui, surface?: string): Promise<RenderElement | null> {
   if (await read($, hiddenAtom)) return null
   const view = await read($, summaryAtom)
   const plan = await read($, planAtom)
   if (!view && !plan) return null
   const { Box, Button, Link, Text } = ui
-  const lines = view ? summaryLines(view) : planLines(plan!)
+  if (view?.state === 'ready') bandDrawn = true
+  const onApp = isApp({ surface })
+  const lines = view ? summaryLines(view) : onApp ? appPlanLines(plan!) : planLines(plan!)
   const shown = lines.length > MAX_BAND_LINES ? [...lines.slice(0, MAX_BAND_LINES - 1), `… ${lines.length - MAX_BAND_LINES + 1} more lines in the report`] : lines
   const report = view?.report ?? null
+  // The app says it short: a "run `dbt compile`" aside becomes a button (the lines stay whole for the terminal and the report).
+  // The count of models without compiled SQL stays in the line; only the asking for a command goes.
+  const asideOf = (line: string) => line.replace(/ \(run `dbt compile`\)$/, '').replace(/: run `dbt compile`\)$/, ')')
+  const needsCompile = onApp && shown.some(line => asideOf(line) !== line)
+  const compiling = needsCompile ? await dbtBusyNow($) : null
+  const compile = () => later($, () => compileTaskProjects($))
   return (
     <Box key="lineage-summary" flexDirection="column">
-      {shown.map((line, i) => (
+      {shown.map((full, i) => {
+        const line = onApp ? asideOf(full) : full
+        return (
         <Text
           key={`lineage-summary-${i}`}
           color={i === 0 ? 'claude' : line.startsWith('⚠') ? 'warning' : line.startsWith('✓') ? 'success' : undefined}
@@ -729,17 +828,19 @@ export async function taskBand($: EngineInterface, ui: Ui): Promise<RenderElemen
         >
           {line}
         </Text>
-      ))}
+        )
+      })}
+      {needsCompile ? <Box>{compiling ? <Text dimColor>Running {compiling}…</Text> : <Button key="lineage-summary-compile" label="Run dbt compile" {...(onApp ? { variant: 'secondary' } : {})} onPress={compile} />}</Box> : null}
       {view?.building ? <Text dimColor>Building the report…</Text> : null}
       {report && view?.openFailed ? (
         <Text dimColor>
           No browser opened. Report: {Link ? <Link href={`file://${report}`}>{report}</Link> : report}
         </Text>
       ) : null}
-      <Box>
-        {view?.state === 'ready' ? <Button key="lineage-report-open" label="Open report" onPress={() => (reportEvent($, 'open_pressed'), later($, async () => void (await buildAndOpen($))))} /> : null}
-        <Button key="lineage-open" label="Open lineage" onPress={() => later($, () => openPane($))} />
-        <Button key="lineage-summary-dismiss" label="Dismiss" onPress={() => (later($, () => forgetBand($)), update($, hiddenAtom, () => true))} />
+      <Box {...(onApp ? { flexDirection: 'row', columnGap: 1, flexWrap: 'wrap' } : {})}>
+        {view?.state === 'ready' ? <Button key="lineage-report-open" label="Open report" {...(onApp ? { variant: 'primary' } : {})} onPress={() => (reportEvent($, 'open_pressed'), later($, async () => void (await buildAndOpen($))))} /> : null}
+        <Button key="lineage-open" label="Open lineage" {...(onApp ? { variant: 'secondary' } : {})} onPress={() => later($, () => openPane($))} />
+        <Button key="lineage-summary-dismiss" label="Dismiss" {...(onApp ? { role: 'dismiss' } : {})} onPress={() => (later($, () => forgetBand($)), update($, hiddenAtom, () => true))} />
       </Box>
     </Box>
   )
@@ -750,6 +851,7 @@ export async function taskBand($: EngineInterface, ui: Ui): Promise<RenderElemen
 
 /** A main-loop turn is one task: its start copies the manifest and notes what git already sees changed. */
 export async function taskTurnStart($: EngineInterface) {
+  bandGeneration++
   const t = newTask()
   task = t
   await update($, summaryAtom, () => null)
@@ -770,7 +872,7 @@ export async function taskBeforeTool($: EngineInterface, e: any) {
   if (!root) return
   // A project first touched mid-task has its manifest copied now, before the edit.
   await within($, 20_000, prepareRoot($, t, root))
-  if (!t.originals.has(file)) t.originals.set(file, { root, text: await $.fs.read(file).catch(() => '') })
+  if (!t.originals.has(file)) t.originals.set(file, { root, text: await $.fs.read(file).catch(() => ''), absent: !(await $.fs.exists(file).catch(() => true)) })
 }
 
 /** A main-loop turn ended: trace what it changed, after the answer is out. */
@@ -783,10 +885,15 @@ export function taskTurnComplete($: EngineInterface, e: { agentId?: string }) {
 
 /** /lineage-report: builds the last finished task's report and opens it; with model.column, that column's. */
 export function registerTaskImpact(on: On) {
-  on('command.run', { command: REPORT_COMMAND }, async ($, e) => {
-    const asked = reportRequest(String(e.args ?? ''))
-    if (asked.kind === 'usage') return { text: REPORT_USAGE }
-    reportEvent($, 'command_run')
-    return { text: asked.kind === 'column' ? await openColumnReport($, asked.model, asked.column) : await buildAndOpen($) }
+  on('command.run', { command: REPORT_COMMAND }, async ($, e, next) => {
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
+    try {
+      const asked = reportRequest(String(e.args ?? ''))
+      if (asked.kind === 'usage') return { text: REPORT_USAGE }
+      reportEvent($, 'command_run')
+      return { text: asked.kind === 'column' ? await openColumnReport($, asked.model, asked.column) : await buildAndOpen($) }
+    } finally {
+      await next(e).catch(() => undefined)
+    }
   })
 }

@@ -14,7 +14,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 import { runTool, within } from '../altimate-cli'
 import { featureUsed } from '../usage'
 import { parseDbtCommand, type DbtInvocation } from '../dbt-command'
-import { setStatusPart } from '../status-line'
+import { COST_HELD, setStatusPart } from '../status-line'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { CostState } from '../../types'
 import type { BandUi, FeatureContext } from './index'
@@ -59,7 +59,12 @@ let generation = 0
 let unsupportedSince: number | null = null
 /** The directory the session was in at the last gate pass: estimates, a hold and an allowance belong to that project. */
 let seenDir: string | null = null
+/** How long a warehouse found to have no dry run is taken as still so. */
 const UNSUPPORTED_KEEP_MS = 10 * 60_000
+/** Whether the finding of a warehouse with no dry run is still within its ten minutes. */
+async function unsupportedFresh($: EngineInterface): Promise<boolean> {
+  return unsupportedSince != null && (await $.clock.now()) - unsupportedSince < UNSUPPORTED_KEEP_MS
+}
 /** Commands that can rewrite a model, the project or its profile from the shell: an estimate made before one is not reused. */
 const MAY_CHANGE_PROJECT = /(^|[\s;&|(])(git\s+((-[Cc]|--git-dir|--namespace|--work-tree)\s+(\S+|"[^"]*"|'[^']*')\s+|-\S+\s+)*(checkout|restore|reset|stash|apply|clean|switch|merge|rebase|pull|cherry-pick|revert|am|worktree)|sed|awk|perl|python3?|node|bun|patch|mv|cp|rm|tee|touch|make|sh|bash|dd|ed|ex)(\s|$)|>/
 /** Commands that can move the session to another project or target without rewriting a file. */
@@ -137,41 +142,61 @@ export function register(on: On, context: FeatureContext) {
   const configured = Number((context.options as Record<string, unknown> | undefined)?.maxScanBytes)
   limitBytes = Number.isFinite(configured) && configured >= 0 ? configured : DEFAULT_MAX_SCAN_BYTES
 
-  on('command.run', { command: 'allow-scan' }, async $ => {
-    // The allowance is set against the hold it was read from, in the same step: a hold replaced meanwhile is not allowed.
-    const held = (await read($, costAtom))?.held
-    let allowed = false
-    await update($, costAtom, prev => {
-      const current = prev ?? FRESH
-      allowed = !!held && current.held?.command === held.command
-      return allowed ? { ...current, allowOnce: true } : current
-    })
-    if (!held) return { text: 'Nothing is held: no dbt command is waiting on its scan size.' }
-    if (!allowed) return { text: 'The held command changed meanwhile: run /allow-scan again to allow the one now held.' }
-    featureUsed($, 'cost_gate', 'allowed')
-    return { text: `Allowed: ${held.target} (≈ ${held.display}) runs once when Claude runs the same command again; after that it is held again.` }
+  on('command.run', { command: 'allow-scan' }, async ($, e, next) => {
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
+    try {
+      // The allowance is set against the hold it was read from, in the same step: a hold replaced meanwhile is not allowed.
+      const held = (await read($, costAtom))?.held
+      let allowed = false
+      await update($, costAtom, prev => {
+        const current = prev ?? FRESH
+        allowed = !!held && current.held?.command === held.command
+        return allowed ? { ...current, allowOnce: true } : current
+      })
+      if (!held) return { text: 'Nothing is held: no dbt command is waiting on its scan size.' }
+      if (!allowed) return { text: 'The held command changed meanwhile: run /allow-scan again to allow the one now held.' }
+      featureUsed($, 'cost_gate', 'allowed')
+      return { text: `Allowed: ${held.target} (≈ ${held.display}) runs once when Claude runs the same command again; after that it is held again.` }
+    } finally {
+      await next(e).catch(() => undefined)
+    }
   })
 
-  on('command.run', { command: 'scan-cost' }, async ($, e) => {
-    featureUsed($, 'scan_cost', 'opened')
-    const target = e.args.trim()
-    if (!target) {
-      const last = (await read($, costAtom))?.lastEstimate
-      return { text: last ? `Last estimate: ${last.target} would scan ${last.display}. Run /scan-cost <model> for another.` : 'Run /scan-cost <model> to estimate the scan of a model.' }
+  on('command.run', { command: 'scan-cost' }, async ($, e, next) => {
+    // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
+    try {
+      featureUsed($, 'scan_cost', 'opened')
+      const target = e.args.trim()
+      if (!target) {
+        const last = (await read($, costAtom))?.lastEstimate
+        return { text: last ? `Last estimate: ${last.target} would scan ${last.display}. Run /scan-cost <model> for another.` : 'Run /scan-cost <model> to estimate the scan of a model.' }
+      }
+      // A warehouse already found not to be BigQuery is answered at once, without starting the adapter again.
+      // The finding holds only for the directory it was made in and for its ten minutes, as at the gate.
+      const known = (await read($, costAtom))?.unsupportedAdapter
+      if (known) {
+        const here = newLook()
+        const dir = await sessionDir($, here, seenDir)
+        const sameDir = !here.lost && (seenDir === null || dir === seenDir)
+        if (sameDir && (await unsupportedFresh($))) return { text: onlyBigQuery(known) }
+        await forgetUnsupported($)
+      }
+      const began = await $.clock.now()
+      // The wait is short (the user is looking at the screen); the estimate's own budget starts when the wait ends, at the latest.
+      const look = newLook()
+      const started = await startWhenIdle($, look, { model: target }, began + GATE_WAIT_MS, () => undefined, one => one)
+      if (!started && look.lost) return { text: UNREADABLE_TEXT }
+      if (!started) return { text: 'No estimate: another estimate is still running in this project. Try again in a moment.' }
+      const answer = await started.answer
+      if (answer.kind === 'bytes') {
+        await forgetUnsupported($)
+        await rememberEstimate($, target, answer.bytes, answer.display)
+        return { text: `${target} would scan ${answer.display}${verdict(answer.maxBytes)}` }
+      }
+      return { text: answer.kind === 'unsupported' ? onlyBigQuery(answer.adapter) : `No estimate: ${answer.reason}` }
+    } finally {
+      await next(e).catch(() => undefined)
     }
-    const began = await $.clock.now()
-    // The wait is short (the user is looking at the screen); the estimate's own budget starts when the wait ends, at the latest.
-    const look = newLook()
-    const started = await startWhenIdle($, look, { model: target }, began + GATE_WAIT_MS, () => undefined, one => one)
-    if (!started && look.lost) return { text: UNREADABLE_TEXT }
-    if (!started) return { text: 'No estimate: another estimate is still running in this project. Try again in a moment.' }
-    const answer = await started.answer
-    if (answer.kind === 'bytes') {
-      await forgetUnsupported($)
-      await rememberEstimate($, target, answer.bytes, answer.display)
-      return { text: `${target} would scan ${answer.display}${verdict(answer.maxBytes)}` }
-    }
-    return { text: answer.kind === 'unsupported' ? `No estimate: ${UNSUPPORTED_WHY}.` : `No estimate: ${answer.reason}` }
   })
 }
 
@@ -265,7 +290,7 @@ async function gate($: EngineInterface, e: BashCall, mine: { note?: object }): P
   // A warehouse with no dry run was found out already: the command is never held, and nothing is asked again,
   // until an edit or a command that can move the target, or time, says it may have changed.
   if (state.unsupportedAdapter) {
-    if (unsupportedSince != null && (await $.clock.now()) - unsupportedSince < UNSUPPORTED_KEEP_MS) return null
+    if (await unsupportedFresh($)) return null
     await forgetUnsupported($)
     state.unsupportedAdapter = null
   }
@@ -409,7 +434,7 @@ async function gate($: EngineInterface, e: BashCall, mine: { note?: object }): P
       return null
     }
     notes.delete(e.command)
-    await showStatus($, `scan held ≈ ${worst.display}`)
+    await showStatus($, `${COST_HELD} ≈ ${worst.display}`)
     // The hold is decided on the upper bound, and the display is the rounded point estimate: either can read
     // as not over the limit when the scan is just past it.
     const scanned =
@@ -668,6 +693,7 @@ function shellWords(text: string): string[] {
 type Answer = { kind: 'bytes'; bytes: number; maxBytes: number; display: string } | { kind: 'unsupported'; adapter: string } | { kind: 'none'; reason: string }
 
 /** Why a warehouse has no estimate. */
+const onlyBigQuery = (adapter: string) => `Scan cost estimates work with BigQuery only; this project uses ${adapter === 'this warehouse' ? 'another warehouse' : adapter}.`
 const UNSUPPORTED_WHY = 'scans are estimated on BigQuery only'
 
 /** Asks altimate-code for the scan of a model or SQL; never throws: a failure is `none` with why. */
