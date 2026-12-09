@@ -39,7 +39,8 @@ import {
   textTable,
   versionInfo,
 } from './dbt-mods-core'
-import { CHECK_HOLD_MS, MANIFEST_SLICE, PROFILE_REDACT, PROFILE_TYPE, RUN_FAILURES } from './dbt-mods'
+import { cells } from './query-wide'
+import { MANIFEST_SLICE, PROFILE_REDACT, PROFILE_TYPE, RUN_FAILURES } from './dbt-mods'
 
 // The dbt helpers on; the lineage half reads no manifest in these tests that it would draw.
 // The kit's `$` and `on`, loosely typed: the tests drive engine events with only the fields the helpers read.
@@ -233,6 +234,10 @@ type Options = {
   /** The dbt shows that run before the held one. */
   holdShowAfter?: number
   /** What the CLI answers the defer settings read with; absent: defer is off. */
+  /** Where `dbt compile` writes its manifest: the folder --target-path names, or the project's own target folder whatever it names (an engine that ignores the flag). Nowhere by default. */
+  compileWrites?: 'target-path' | 'project'
+  /** The manifest `dbt compile` writes; the project's own by default. */
+  compiled?: unknown
   deferAnswer?: { enabled: boolean; mode?: string; stateDir?: string; defaultTarget?: string; targets?: string[] }
   /** Folders that exist but cannot be listed. */
   unreadable?: string[]
@@ -508,6 +513,12 @@ async function start($: any, on: any, options: Options = {}) {
       const selected = e.argv.includes("--select") ? e.argv[e.argv.indexOf("--select") + 1]! : null
       const select = selected?.startsWith("path:") ? selected.slice(5).split(',')[0]!.split('/').pop()!.replace(/\.sql$/, '') : selected
       return { value: { exitCode: 0, stdout: showLog(show.rows ?? [], show.node === undefined ? select : show.node, show.invocation), stderr: '' } }
+    }
+    if (verb === 'compile' && options.compileWrites) {
+      const at = e.argv.indexOf('--target-path')
+      const folder = options.compileWrites === 'project' || at < 0 ? 'target' : e.argv[at + 1]!.slice(ROOT.length + 1)
+      files[`${folder}/manifest.json`] = options.compiled ? JSON.stringify(options.compiled) : (files['target/manifest.json'] ?? '{}')
+      mtimes[`${folder}/manifest.json`] = 10_000
     }
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
@@ -1052,7 +1063,7 @@ test('a package repo whose target is linked to the one of the project that insta
   expect(await doctor.find({ type: 'Text', text: `dbt runs in integration_tests` })).toBeDefined()
   await doctor.press({ key: 'doctor-recheck' })
   await clock.settle()
-  const lines = (await doctor.findAll({ type: 'Text', text: /^[✓⚠✖] \S+\s+\S/ })).map(line => line.text)
+  const lines = (await doctor.findAll({ type: 'Text', text: /^[✓⚠✖] \S+\s+\S/ })).map((line: { text: string }) => line.text)
   expect(lines).toEqual([
     '✓ dbt        dbt-core 1.11.6 (integration_tests/.venv/bin/dbt)',
     '✓ Python     3.11.4',
@@ -1244,7 +1255,7 @@ test('a package repo whose target is linked to the one of the project that insta
   await clock.settle()
   const doctor = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
   expect((await doctor.find({ type: 'Text', text: /^✓ Python /u }))?.text).toEqual('✓ Python     3.11.4')
-  expect(runs.filter(argv => argv[1] === '--version' && argv[0].endsWith('/python')).map(argv => argv[0])).toEqual([RUNNER_PYTHON])
+  expect(runs.filter(argv => argv[1] === '--version' && argv[0]?.endsWith('/python')).map(argv => argv[0])).toEqual([RUNNER_PYTHON])
   await doctor.unmount()
 })
 
@@ -2006,6 +2017,55 @@ test('the /sql-graph compile writes only to the plugin\'s own folder: the projec
   expect(mtimes['target/manifest.json']).toBe(1_000)
 })
 
+const COMPILED = (() => {
+  const manifest = JSON.parse(JSON.stringify(MANIFEST))
+  manifest.nodes['model.shop.orders'].compiled_code = 'select 1 as order_id'
+  return manifest
+})()
+
+test('a /sql-graph compile whose manifest is in the plugin\'s own folder is found again: the next ask compiles nothing', async ($, on) => {
+  const { clock, runs } = await start($, on, { compileWrites: 'target-path', compiled: COMPILED, deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev'] } })
+  for (let ask = 0; ask < 2; ask++) {
+    await $.command.run({ command: 'sql-graph', args: 'orders' })
+    await clock.settle()
+  }
+  expect(runs.filter(argv => argv[1] === 'compile')).toHaveLength(1)
+})
+
+test('an engine that ignores --target-path wrote the project\'s folder: the plugin\'s own folder is not taken for compiled, so the next ask compiles again', async ($, on) => {
+  const { clock, runs, files } = await start($, on, { compileWrites: 'project', deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev'] } })
+  for (let ask = 0; ask < 2; ask++) {
+    await $.command.run({ command: 'sql-graph', args: 'orders' })
+    await clock.settle()
+  }
+  expect(files['target/.altimate-plugin/sql-graph/default/manifest.json']).toBeUndefined()
+  expect(runs.filter(argv => argv[1] === 'compile')).toHaveLength(2)
+})
+
+test('in a package repo the /sql-graph compile keeps the target /target chose, though dbt runs in the project below', async ($, on) => {
+  const { clock, runs, files, mtimes, toasts } = await start($, on, {
+    pathDbtPython: '/usr/bin/python3',
+    deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod'] },
+    listed: [{ name: 'orders', original_file_path: 'models/orders.sql' } as any],
+    files: {
+      'packages.yml': 'packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.0.0\n',
+      'integration_tests/dbt_project.yml': "name: 'shop_tests'\n",
+      'integration_tests/packages.yml': 'packages:\n  - local: ../\n',
+      'integration_tests/dbt_packages/shop/dbt_project.yml': "name: 'shop'\n",
+      'dbt_packages/dbt_utils/dbt_project.yml': "name: 'dbt_utils'\n",
+    },
+  })
+  // The package repo has no manifest of its own: dbt runs in integration_tests.
+  delete files['target/manifest.json']
+  delete mtimes['target/manifest.json']
+  await $.command.run({ command: 'target', args: 'prod' })
+  await $.command.run({ command: 'sql-graph', args: 'orders' })
+  await clock.settle()
+  const compile = runs.find(argv => argv[1] === 'compile')!
+  expect(compile[compile.indexOf('--target') + 1]).toBe('prod')
+  expect(toasts).toContain('✓ dbt compile finished · orders and its ancestors, target prod')
+})
+
 test('/dbt-show with defer off and no session target is unchanged', async ($, on) => {
   const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev'] } })
   const reply: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
@@ -2036,6 +2096,31 @@ test('Re-run of Claude\'s dbt show keeps its own --no-defer and --target, and ne
   expect(again.filter(word => word === '--defer')).toEqual(['--defer'])
   expect(again.filter(word => word === '--state')).toEqual(['--state'])
   await ui.unmount()
+})
+
+test('Re-run of Claude\'s dbt show with a target named show puts the added flags after the subcommand, not after the target', async ($, on) => {
+  const { runs, clock, setBash } = await start($, on, { deferAnswer: { enabled: true, stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'show'] } })
+  setBash({ stdout: showLog([{ order_id: 1 }], 'orders') })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} show --target show --select orders` })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  await ui.press({ key: 'results-rerun' })
+  await clock.settle()
+  const own = showRuns(runs).at(-1)!
+  expect(own.slice(1, 6)).toEqual(['show', '--defer', '--state', '/work/prod-state', '--target'])
+  expect(own[own.indexOf('--target') + 1]).toBe('show')
+  expect(own.filter(word => word === '--target')).toEqual(['--target'])
+  await ui.unmount()
+  const before = runs.length
+  await $.tool.call({ tool: 'Bash', command: `cd ${ROOT} && ${DBT} --target show show --select orders` })
+  await clock.settle()
+  const second = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  await second.press({ key: 'results-rerun' })
+  await clock.settle()
+  const replayed = runs.slice(before).find(argv => argv[1] === '--target' && argv[2] === 'show')
+  expect(replayed?.slice(1, 9)).toEqual(['--target', 'show', 'show', '--defer', '--state', '/work/prod-state', '--select', 'orders'])
+  await second.unmount()
 })
 
 test('Re-run of Claude\'s dbt show with its own --defer-state does not turn defer on', async ($, on) => {
@@ -2143,7 +2228,7 @@ test('/dbt-show with SQL runs it inline and keeps it in the history', async ($, 
 })
 
 test('/dbt-show runs a model or SQL only; a model name followed by prose runs nothing and leaves no band', async ($, on) => {
-  const { clock, runs, setBash } = await start($, on)
+  const { clock, runs } = await start($, on)
   // One model name: --select; a comment in front of it is not part of the name.
   await $.command.run({ command: 'dbt-show', args: '-- peek\norders' })
   await clock.settle()
@@ -2221,6 +2306,100 @@ test('a passing build of a model takes its failed tests off the band too; a test
   await clock.settle()
   expect(await band.find({ type: 'Text', text: /not_null_orders_amount/ })).toBeUndefined()
   await band.unmount()
+})
+
+test('a passing run of a version whose label is not an integer clears that version\'s failure and leaves the others', async ($, on) => {
+  const results = { results: ['model.shop.orders.v1.5', 'model.shop.customers'].map(unique_id => ({ unique_id, status: 'error', message: 'boom' })) }
+  const { clock, setBash } = await start($, on, { manifestSize: 9 * 1024 * 1024, files: { 'target/run_results.json': JSON.stringify(results) } })
+  setBash({ stdout: `${HEADER}\nDone. PASS=0 WARN=0 ERROR=2 SKIP=0 NO-OP=0 TOTAL=2`, isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /orders, customers/ })).toBeDefined()
+  setBash({ stdout: `${HEADER}\nDone. PASS=1 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=1` })
+  await $.tool.call({ tool: 'Bash', command: 'dbt run -s orders.v1.5' })
+  await clock.settle()
+  expect(await band.find({ type: 'Text', text: /orders/ })).toBeUndefined()
+  expect(await band.find({ type: 'Text', text: /customers/ })).toBeDefined()
+  await band.unmount()
+})
+
+kitTest('the message of an error block ends at a blank line or at the next heading, not after a fixed number of lines', () => {
+  const text = [
+    '06:45:43  Runtime Error in model a (models/a.sql)',
+    '06:45:43    first cause',
+    '06:45:43    second cause',
+    '06:45:43  ',
+    '06:45:43  Runtime Error in model b (models/b.sql)',
+    '06:45:43    only cause',
+    '06:45:43  Database Error in model c (models/c.sql)',
+    '06:45:43    third cause',
+    '06:45:43  Done. PASS=0 WARN=0 ERROR=3 SKIP=0 NO-OP=0 TOTAL=3',
+  ].join('\n')
+  expect(failuresFromText(text).map(one => [one.name, one.message])).toEqual([
+    ['a', 'Runtime Error\nfirst cause\nsecond cause'],
+    ['b', 'Runtime Error\nonly cause'],
+    ['c', 'Database Error\nthird cause'],
+  ])
+  // A long message still stops at five lines.
+  const long = ['Runtime Error in model d (models/d.sql)', ...Array.from({ length: 8 }, (_, i) => `  line ${i + 1}`)].join('\n')
+  expect(failuresFromText(long)[0]!.message).toBe('Runtime Error\nline 1\nline 2\nline 3\nline 4\nline 5')
+})
+
+test('a profile that cannot be loaded does not hold a failed run past the wait for it, and a verb that never connects loads none', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, redactSent, store } = await start($, on, { redact: [SECRET], holdRedact: new Promise<void>(() => {}), runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  const call = $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.advance(60_000)
+  await call
+  await clock.settle()
+  // The load never answered: the run is kept without its messages.
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain('Database Error')
+  redactSent.length = 0
+  await $.tool.call({ tool: 'Bash', command: 'dbt deps' })
+  await $.tool.call({ tool: 'Bash', command: 'dbt clean' })
+  await clock.settle()
+  expect(redactSent).toEqual([])
+})
+
+test('asking the doctor to check again finds a project that installs the package repo and was set up since', async ($, on) => {
+  const { clock, files, mtimes } = await start($, on)
+  delete files['target/manifest.json']
+  delete mtimes['target/manifest.json']
+  await $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  const before = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await before.find({ type: 'Text', text: 'dbt runs in integration_tests' })).toBeUndefined()
+  await before.unmount()
+  files['integration_tests/dbt_project.yml'] = "name: 'shop_tests'\n"
+  files['integration_tests/packages.yml'] = 'packages:\n  - local: ../\n'
+  files['integration_tests/dbt_packages/shop/dbt_project.yml'] = "name: 'shop'\n"
+  await $.command.run({ command: 'dbt-doctor', args: '' })
+  await clock.settle()
+  const after = await $.ui.mount({ ...DOCTOR, surface: 'terminal' })
+  expect(await after.find({ type: 'Text', text: 'dbt runs in integration_tests' })).toBeDefined()
+  await after.unmount()
+})
+
+test('the terminal band gives the time a failed compile and validate took, as it does for a passing one', async ($, on) => {
+  const { clock } = await start($, on, { show: { error: BINDER } })
+  await $.tool.call({ tool: 'Write', file_path: ORDERS, content: 'select order_dte from x' })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /^\s+\d+\.\ds · / })).toBeDefined()
+  await band.unmount()
+})
+
+test('"Check now" in the empty dbt environment pane tells Claude the result with its next prompt', async ($, on) => {
+  const { clock, prompts } = await start($, on, { surfaces: ['desktop'], interactive: false })
+  const pane = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
+  await pane.press({ key: 'doctor-check-now' })
+  await clock.settle()
+  await $.prompt.submit({ text: 'hello' })
+  expect(prompts.some(one => one.includes('dbt environment check for /proj'))).toBe(true)
+  await pane.unmount()
 })
 
 test('a passing run of one version of a model leaves the failure of the model it does not name', async ($, on) => {
@@ -3935,6 +4114,17 @@ test('a docked pane reports the transcript\'s width, which never sets the next d
   expect(sizes.at(-1)).toMatchObject({ columns: 45 })
 })
 
+test('a results table lines its columns up by terminal cells, so wide characters do not push the next column out', async ($, on) => {
+  const { clock } = await start($, on, { show: { rows: [{ name: '日本語の名前', n: 1 }, { name: 'abc', n: 22 }, { name: '😀😀', n: 3 }] } })
+  await $.command.run({ command: 'dbt-show', args: 'orders' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...RESULTS, surface: 'terminal' })
+  const lines = (await ui.findAll({ type: 'Text', text: /│/ })).map((line: { text: string }) => line.text)
+  expect(lines).toHaveLength(4)
+  expect(lines.map((line: string) => cells(line.slice(0, line.indexOf('│'))))).toEqual([12 + 3, 12 + 3, 12 + 3, 12 + 3])
+  await ui.unmount()
+})
+
 test('table rows are clipped to the pane, never wrapped, and a value that fits is not cut', async ($, on) => {
   const { clock } = await start($, on, { show: { rows: [{ customer_id: 1, first_order: '2018-01-01', most_recent_order: '2018-02-10', number_of_orders: 2, lifetime_value: 33, note: 'x' }] } })
   await $.command.run({ command: 'dbt-show', args: 'orders' })
@@ -4910,7 +5100,6 @@ kitTest('a syntax error in another YAML file, and the doctor\'s status lines for
 
 // ─── Review follow-ups: invocation ids, wrappers, history, the pane's names ──────────────────────
 
-const withInvocation = (id: string) => JSON.stringify({ ...RUN_RESULTS, metadata: { invocation_id: id, generated_at: '2026-11-17T00:00:00Z' } })
 const CUSTOMERS_FAILED = '\u001b[0m06:45:43  Compilation Error in model customers (models/customers.sql)\n  boom\nDone. PASS=0 WARN=0 ERROR=1 SKIP=0 NO-OP=0 TOTAL=1'
 
 test('a run_results.json over 4 MiB that is the one seen before the command is not this command\'s', async ($, on) => {
@@ -5808,7 +5997,7 @@ test('/dbt-show and /dbt-doctor keep their lines on the terminal', async ($, on)
 })
 
 test('desktop: the doctor header says all checks passed or the problem count; the table is Check, Status, Detail', async ($, on) => {
-  const { clock, mtimes } = await start($, on, { interactive: true })
+  const { clock } = await start($, on, { interactive: true })
   await clock.settle()
   const ok = await $.ui.mount({ ...DOCTOR, surface: 'desktop' })
   expect(await ok.find({ type: 'Text', text: 'dbt environment' })).toBeDefined()
@@ -5934,8 +6123,8 @@ test('/dbt-show and /dbt-doctor do not say a pane opened when Claude Code could 
   const show: any = await $.command.run({ command: 'dbt-show', args: 'orders' })
   const doctor: any = await $.command.run({ command: 'dbt-doctor', args: '' })
   await clock.settle()
-  expect(show.text).toBe('Could not open the Query results pane: no room for a pane')
-  expect(doctor.text).toBe('Could not open the dbt doctor pane: no room for a pane')
+  expect(show.text).toBe('Could not open the Query results pane: Error: no room for a pane')
+  expect(doctor.text).toBe('Could not open the dbt doctor: Error: no room for a pane')
 })
 
 // ─── 09 · Query results with many columns ─────────────────────────────────────────────────────────
@@ -6310,6 +6499,38 @@ test('a profile the script answers for but cannot fully read is not read again o
   expect(redactSent.length).toBe(first)
   // The answer is kept until the file changes or 30 s pass.
   await clock.advance(31_000)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(redactSent.length).toBeGreaterThan(first)
+})
+
+test('a profile the script could not fully read is read again once its file changes, without waiting for the 30 s', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, redactSent, mtimes } = await start($, on, { redact: [SECRET], profileNotReady: true, runResultsAt: 1, now, runView: runViewAt(now), files: { 'profiles.yml': 'shop:\n  target: dev\n  outputs:\n    dev:\n      type: postgres\n' } })
+  setBash({ stdout: 'Database Error', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  const first = redactSent.length
+  expect(first).toBeGreaterThan(0)
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(redactSent.length).toBe(first)
+  mtimes['profiles.yml'] = 9_000
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  expect(redactSent.length).toBeGreaterThan(first)
+})
+
+test('a profile load that failed is tried again by the next dbt call', async ($, on) => {
+  const now = clockOf()
+  const options: any = { redact: [SECRET], profileRedactFails: true, runResultsAt: 1, now, runView: runViewAt(now) }
+  const { clock, setBash, redactSent } = await start($, on, options)
+  setBash({ stdout: 'Database Error', isError: true })
+  await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.settle()
+  const first = redactSent.length
+  expect(first).toBeGreaterThan(0)
+  options.profileRedactFails = false
   await $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
   await clock.settle()
   expect(redactSent.length).toBeGreaterThan(first)

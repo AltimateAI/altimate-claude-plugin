@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Checks the workspace-rules hook against a stub CLI: hooks.json runs it for the right events, arguments and timeouts;
-# it passes the hook input through, prints only the CLI's hook JSON at session start, starts the CLI for any event only
+# Checks the disabled workspace-rules hook against a stub CLI: it passes the hook input through, prints only the CLI's hook JSON at session start, starts the CLI for any event only
 # where the link cache names the directory or a folder above it in the repository (never because of a file in the
 # repository), runs the per-turn events in the background, starts nothing with ALTIMATE_LEARN=0, and never fails or
 # blocks the session.
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 PLUGIN="$PWD/plugins/altimate-code"
 HOOK="$(find "$PLUGIN" -name '*workspace-rules.sh' | head -n1)"
 [ -f "$HOOK" ] || { echo "FAIL: no workspace-rules hook script"; exit 1; }
@@ -14,24 +13,8 @@ HOST="$(sed -n 's/^HOST="\(.*\)"$/\1/p' "$HOOK")"
 FAILURES=0
 fail() { echo "FAIL: $*"; FAILURES=$((FAILURES + 1)); }
 
-# hooks.json: each event runs the script with its argument and timeout.
-HOOKS_ERRORS="$(python3 - "$PLUGIN/hooks/hooks.json" "${HOOK#"$PLUGIN"/}" <<'PY'
-import json, sys
-path, script = sys.argv[1], sys.argv[2]
-with open(path) as f:
-    hooks = json.load(f)["hooks"]
-expected = {"SessionStart": ("session-start", 15), "UserPromptSubmit": ("user-prompt-submit", 5), "Stop": ("stop", 5)}
-for event, (arg, timeout) in expected.items():
-    found = [h for group in hooks.get(event, []) for h in group.get("hooks", [])
-             if h.get("type") == "command" and h.get("command", "").startswith("bash ")
-             and h.get("command", "").endswith('/%s" %s' % (script, arg))]
-    if len(found) != 1:
-        print("%s does not run %s %s exactly once" % (event, script, arg))
-    elif found[0].get("timeout") != timeout:
-        print("%s runs %s %s with timeout %r, expected %d" % (event, script, arg, found[0].get("timeout"), timeout))
-PY
-)" || fail "could not parse hooks.json"
-[ -z "$HOOKS_ERRORS" ] || fail "hooks.json: $HOOKS_ERRORS"
+# The hook is disabled: no event in hooks.json runs it.
+! grep -q 'workspace-rules' "$PLUGIN/hooks/hooks.json" || fail "hooks.json runs the disabled workspace-rules hook"
 
 WORK="$(mktemp -d)" && [ -d "$WORK" ] || { echo "FAIL: could not create a temp dir"; exit 1; }
 WORK="$(cd "$WORK" && pwd -P)"

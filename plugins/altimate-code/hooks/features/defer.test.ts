@@ -55,6 +55,11 @@ test('an inline DBT_TARGET keeps the target of that command only', () => {
   expect(rewriteDeferCommand('DBT_TARGET=ci dbt run && dbt test', options)).toBe('DBT_TARGET=ci dbt run && dbt test --target qa')
 })
 
+test('--project-dir wins over DBT_PROJECT_DIR in the same command, as it does wherever else the project of a dbt command is told', () => {
+  expect(runsInProject('DBT_PROJECT_DIR=../b dbt run --project-dir .', '/repo/a', '/repo/a')).toBe(true)
+  expect(runsInProject('DBT_PROJECT_DIR=. dbt run --project-dir ../b', '/repo/a', '/repo/a')).toBe(false)
+})
+
 test('a command for another project, by cd or --project-dir, is not rewritten', () => {
   expect(runsInProject('dbt run', '/repo/a', '/repo/a')).toBe(true)
   expect(runsInProject('cd models && dbt run', '/repo/a', '/repo/a')).toBe(true)

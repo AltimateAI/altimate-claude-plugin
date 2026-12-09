@@ -5,7 +5,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { PHASE_TIMEOUT_MS } from '../tool-chain'
-import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, modelPaths, plainText, scanColumns, sentGroups } from './docs'
+import { ROUND_MS, type ParseCache, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, modelPaths, plainText, scanColumns, sentGroups } from './docs'
 import { nothingToReport } from '../inert-features'
 import { playsClear } from '../clear-state.testkit'
 import { statusRowShows } from '../status-row.testkit'
@@ -670,6 +670,24 @@ test('a description Apply asked for is not offered again when Claude writes it',
   expect(calls.filter(call => call.includes('impact_analysis')).length).toBe(before)
 })
 
+test('a description Apply asked for in one conversation is offered when it is written after a /clear', async ($, on) => {
+  const clear = playsClear($, on)
+  const { clock, calls, submitted } = await start($, on)
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'docs-apply' })
+  await clock.settle()
+  await pane.unmount()
+  expect(submitted).toHaveLength(1)
+  await clear()
+  await clock.settle()
+  const before = calls.filter(call => call.includes('impact_analysis')).length
+  await $.tool.call({ tool: 'Edit' as const, file_path: DOWNSTREAM, old_string: 'x', new_string: 'y' })
+  await clock.settle()
+  expect(calls.filter(call => call.includes('impact_analysis')).length).toBeGreaterThan(before)
+})
+
 test('a model that is not in the manifest yet is not reported as an old altimate-code', async ($, on) => {
   const { clock } = await start($, on, { coverageError: 'Model "stg_new" not found in the manifest at /repo/target/manifest.json.' })
   const edit = { tool: 'Edit' as const, file_path: `${ROOT}/models/staging/stg_new.sql`, old_string: 'a', new_string: 'b' }
@@ -948,13 +966,18 @@ test("a version's own description of an excluded column still applies", () => {
 
 test('a schema file is parsed once for every column and version asked of it in one operation', () => {
   const files = ['a', 'b', 'c'].map(m => `models:\n  - name: ${m}\n    versions:\n      - v: 1\n        columns:\n          - name: x\n            description: One.\n      - v: 2\n        columns:\n          - name: x\n            description: Two.\n`)
-  const cache: Map<string, any> = new Map()
-  let parses = 0
-  const counted = { get: (k: string) => cache.get(k), set: (k: string, v: any) => (parses++, cache.set(k, v)) } as unknown as Map<string, any>
-  for (let column = 0; column < 5; column++) for (const [i, text] of files.entries()) for (const version of [1, 2]) scanColumns(text, { model: 'abc'[i]!, version }, counted)
-  expect(parses).toBe(3)
-  expect(scanColumns(files[0]!, { model: 'a', version: 1 }, counted).described[0]!.description).toBe('One.')
-  expect(scanColumns(files[0]!, { model: 'a', version: 2 }, counted).described[0]!.description).toBe('Two.')
+  const cache: ParseCache = new Map()
+  const scanAll = () => {
+    for (let column = 0; column < 5; column++) for (const [i, text] of files.entries()) for (const version of [1, 2]) scanColumns(text, { model: 'abc'[i]!, version }, cache)
+  }
+  scanAll()
+  // One parse per file text: a later parse would put a new reading in its place.
+  expect([...cache.keys()]).toEqual(files)
+  const parsed = [...cache.values()]
+  scanAll()
+  expect([...cache.values()].every((reading, i) => reading === parsed[i])).toBe(true)
+  expect(scanColumns(files[0]!, { model: 'a', version: 1 }, cache).described[0]!.description).toBe('One.')
+  expect(scanColumns(files[0]!, { model: 'a', version: 2 }, cache).described[0]!.description).toBe('Two.')
 })
 
 for (const [label, between, expected] of [
@@ -1491,6 +1514,18 @@ test('an edit of a versioned model is traced as the version whose description wa
   await $.tool.call(EDIT)
   await both.clock.settle()
   expect(both.toolArgs.map(text => JSON.parse(text)).filter(args => args.change_type === 'modify').map(args => args.model)).toEqual(['model.shop.stg_orders.v2'])
+})
+
+test('/propagate takes a quoted or backticked model.column, and model.vN.column as that version of a versioned model', async ($, on) => {
+  const at = (version: number, description: string) => node('orders', { status: description }, { unique_id: `model.shop.orders.v${version}`, version, latest_version: 2, original_file_path: 'models/orders.sql', raw_code: 'select 1 as status' })
+  await start($, on, { reach: NO_REACH, manifest: { 'model.shop.orders.v1': at(1, ''), 'model.shop.orders.v2': at(2, 'Current.') } })
+  const plain = (await propagate($, 'orders.status')).text
+  for (const spelling of ['"orders.status"', "'orders.status'", '`orders.status`']) expect((await propagate($, spelling)).text).toBe(plain)
+  expect((await propagate($, 'orders.v1.status')).text).toBe('orders.status has no description to copy.')
+  expect((await propagate($, 'orders.v2.status')).text).toBe(plain)
+  expect(plain).not.toBe('orders.status has no description to copy.')
+  expect((await propagate($, '"orders.v2.status"')).text).toBe(plain)
+  expect((await propagate($, 'orders.v3.status')).text).toBe('orders has no version 3: it has v1, v2.')
 })
 
 test('an edit of a version the manifest does not have offers nothing and says to compile', async ($, on) => {

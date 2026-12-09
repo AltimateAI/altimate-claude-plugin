@@ -499,6 +499,17 @@ export function parseDbtCommand(line: string): DbtInvocation[] {
 // An invocation with where its `dbt` word is written: leading `VAR=x` words don't move it.
 type Found = { invocation: DbtInvocation; at: number }
 
+/**
+ * The invocation with its `cds`: the folders of the `cd`s before it, which are the first `cds.length` now of the list the scan
+ * goes on filling. They are copied when first read, since a copy for every invocation grows with the square of a line that
+ * has a `cd` before each one.
+ */
+function withCds(invocation: DbtInvocation, cds: (string | null)[]): DbtInvocation {
+  const count = cds.length
+  let own: (string | null)[] | undefined
+  return Object.defineProperty(invocation, 'cds', { enumerable: true, configurable: true, get: () => (own ??= cds.slice(0, count)) })
+}
+
 function scan(line: string): Found[] {
   if (typeof line !== 'string' || !/\bdbt\b/.test(line)) return []
   const comments: number[] = []
@@ -512,7 +523,7 @@ function scan(line: string): Found[] {
   const cds: (string | null)[] = []
   const finish = () => {
     const read = readSimple(simple, exported)
-    if (read) found.push({ invocation: { ...read.invocation, cds: [...cds], commented: comments.some(at => at > read.invocation.start) }, at: read.at })
+    if (read) found.push({ invocation: withCds({ ...read.invocation, commented: (comments.at(-1) ?? -1) > read.invocation.start }, cds), at: read.at })
     else noteSetup(commandWords(simple), exported, cds)
     simple = []
   }

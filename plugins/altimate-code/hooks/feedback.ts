@@ -15,6 +15,7 @@ import { redactionForms, redactionValues } from './dbt-mods-core'
 import { dbtModsDoctorFacts } from './dbt-mods'
 import { asVersion, forgetProblem, problemNoted, type DoctorFacts } from './last-problem'
 import { pluginVersion } from './usage'
+import { integrationsBandOn } from './workspace-mods'
 
 export const REPO = 'AltimateAI/altimate-claude-plugin'
 /** The repository as `gh` is given it: with its host, so a `GH_HOST` set for another GitHub never redirects the call. */
@@ -36,12 +37,12 @@ const offUnlessTrue = (value: unknown) => value === true || value === 'true'
  * The plugin settings that are shown, each read the way the feature it switches reads it, so the issue says what is in effect:
  * an allow-list, so a setting that holds a path or a name is never read.
  */
-const SETTINGS: ReadonlyArray<readonly [string, string, (value: unknown) => boolean]> = [
+const SETTINGS: ReadonlyArray<readonly [string, string, (value: unknown, all: PluginOptions | Record<string, unknown>) => boolean]> = [
   ['dbt_mods', 'dbt helpers', onUnlessFalse],
   ['healthBlocksPush', 'project health blocks git push', offUnlessTrue],
   ['commentsInContext', 'team comments in context', onUnlessFalse],
   ['show_edit_impact', 'edit impact notes', offUnlessTrue],
-  ['integrationsBand', 'offers of found integrations', value => value !== false && value !== 'false'],
+  ['integrationsBand', 'offers of found integrations', (_, all) => integrationsBandOn(all)],
   ['workspaceMods', 'Altimate workspace Mods (integrations, team comments)', offUnlessTrue],
 ]
 
@@ -351,11 +352,11 @@ export async function collectFacts($: EngineInterface, ask: Ask, extra: { doctor
       .catch(() => 'unknown'),
     $.session
       .info()
-      .then(info => (OS.has(info.platform) ? info.platform : 'unknown'))
+      .then(info => (info.platform && OS.has(info.platform) ? info.platform : 'unknown'))
       .catch(() => 'unknown'),
   ])
   const settings: Array<[string, boolean]> = []
-  for (const [key, label, inEffect] of SETTINGS) settings.push([label, inEffect(extra.settings[key])])
+  for (const [key, label, inEffect] of SETTINGS) settings.push([label, inEffect(extra.settings[key], extra.settings)])
   const problem = ask.withProblem ? problemNoted() : null
   return { plugin, altimate, claudeCode, os, doctor: extra.doctor, settings, problem }
 }
@@ -564,7 +565,7 @@ export function registerFeedback(on: On, context: { options: PluginOptions }) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 }
 
 /** After the session started: the command's place in the slash menu. A new session starts with no draft; an error a feature met while starting stays, as the last one. */

@@ -479,7 +479,9 @@ async function compileTaskProjects($: EngineInterface) {
   const mark = await conversationMark($)
   const current = () => finished === done
   if (current() && found && found.saved.finishedAt === done.finishedAt) {
-    await saveTask($, found.root, { ...found.saved, manifests: done.manifests, ...(shown() ? { view, ...mark } : {}) }, current)
+    // The view and the conversation come from this write alone, never from the earlier read: a dismissal in between stays.
+    const { version, finishedAt, changes } = found.saved
+    await saveTask($, found.root, () => ({ version, finishedAt, changes, manifests: done.manifests, ...(shown() ? { view, ...mark } : {}) }), current)
   }
 }
 
@@ -512,9 +514,11 @@ type SavedTask = {
 // Saves run one after another, so a guarded save decides on the state its own write follows.
 let saveQueue: Promise<void> = Promise.resolve()
 
-function saveTask($: EngineInterface, root: string, saved: SavedTask, stillCurrent: () => boolean = () => true): Promise<void> {
+function saveTask($: EngineInterface, root: string, task: SavedTask | (() => SavedTask), stillCurrent: () => boolean = () => true): Promise<void> {
   const run = async () => {
     if (!stillCurrent()) return
+    // Built when the write runs, so a dismissal that came while it waited in the queue is seen.
+    const saved = typeof task === 'function' ? task() : task
     await $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 }).catch(() => null)
     await $.fs
       .write(`${root}/${LINEAGE_DIR}/${TASK_FILE}`, JSON.stringify(saved))
@@ -660,9 +664,10 @@ async function planReady($: EngineInterface, e: { plan?: unknown; planFilePath?:
   const view: PlanImpactView = { state: 'ready', models: looked, more }
   await update($, planAtom, () => view)
   // The approval dialog fills the screen: a toast stays over it while the person reads the plan, and the band says it again once the dialog closes.
-  const total = looked.length + more
-  const names = looked.map(one => (one.failed ? `${one.name} (not read)` : `${one.name} (${one.modelLevel ?? 0} downstream)`))
-  $.ui.toast(`◆ Plan touches ${total} dbt model${total === 1 ? '' : 's'}: ${names.slice(0, 2).join(', ')}${total > 2 ? `, +${total - 2} more` : ''}`, { timeoutMs: PLAN_TOAST_MS })
+  // The band's own wording: its headline and the first two models, the rest counted.
+  const inToast = Math.min(2, looked.length)
+  const left = looked.length + more - inToast
+  $.ui.toast([...planLines(view).slice(0, 1 + inToast), ...(left > 0 ? [`+${left} more`] : [])].join('; '), { timeoutMs: PLAN_TOAST_MS })
 }
 
 /** Which opener family this machine has: macOS, Linux, WSL (Linux under Windows), or Windows itself. */
@@ -895,5 +900,5 @@ export function registerTaskImpact(on: On) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 }

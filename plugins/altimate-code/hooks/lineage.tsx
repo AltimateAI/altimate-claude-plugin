@@ -13,7 +13,7 @@ import type {
 } from '../types'
 import { creditsRefusal, later, parseJson, runTool, textOf, within } from './altimate-cli'
 import { openTracked } from './usage'
-import { localPackages, manifestFile, projectName, runnerManifest } from './package-runner'
+import { forgetRunners, localPackages, manifestFile, projectName, runnerManifest } from './package-runner'
 import { featuresSessionEnd, featuresTurnComplete, featuresTurnStart } from './features'
 import { bashChanged, commandDir, forgetProjects, normalize, projectRoot, projectsBelow, SKIP_DIRS, WRITES, MTIME_SLACK_MS, type BashStart } from './bash-edits'
 import { traceLog } from './trace-log'
@@ -112,6 +112,8 @@ const panAtom = atom({ plugin: 'altimate-code', key: 'lineagePan' } as const, nu
 const messageAtom = atom({ plugin: 'altimate-code', key: 'lineageMessage' } as const, null as string | null)
 // The shown model's SQL file changed after the manifest was written: what the pane shows may be out of date.
 const staleAtom = atom({ plugin: 'altimate-code', key: 'lineageStale' } as const, null as string | null)
+/** How long a load must run before the pane says it is reading, so a quick load does not flash the line. */
+const LOADING_SHOWN_AFTER_MS = 400
 const loadingAtom = atom({ plugin: 'altimate-code', key: 'lineageLoading' } as const, false)
 
 // Caches, rebuilt from the manifest file after a reload.
@@ -614,6 +616,7 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   if (input.refresh) {
     clearSqlGraphs()
     forgetProjects()
+    forgetRunners()
     manifestCache = null
   }
   const current = await read($, focusAtom)
@@ -822,7 +825,8 @@ async function loadDetails($: EngineInterface, preloaded: ColumnLineage | null, 
   const node = focus && graph ? graph.nodes[focus.model] : null
   // Scheduled for a focus that has since moved on: its preloaded columns belong to that one.
   if (!focus || !node || (expected && !sameFocus(focus, expected))) return
-  await update($, loadingAtom, () => true)
+  let running = true
+  $.clock.after(LOADING_SHOWN_AFTER_MS, () => later($, async () => void (running && (await update($, loadingAtom, () => true)))))
   try {
     if (preloaded) {
       rememberColumns(columnsKey(focus.manifest, focus.mtimeMs, focus.model), namesOf(preloaded))
@@ -848,6 +852,7 @@ async function loadDetails($: EngineInterface, preloaded: ColumnLineage | null, 
     if ((await read($, columnAtom)) && (isNew || !(await read($, reachAtom)))) await loadReach($)
     if (isNew || !(await read($, warehouseAtom))) await loadWarehouse($)
   } finally {
+    running = false
     await update($, loadingAtom, () => false)
   }
 }
@@ -1435,7 +1440,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // The features' own end (features/index.ts): this is the plugin's one session.end hook.
     await featuresSessionEnd($, e)
     return next(e)
-  })
+  }).catch(() => undefined)
 
   on('turn.start', async ($, e, next) => {
     // A subagent's turn starting does not clear the main conversation's context.
@@ -1448,7 +1453,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // The features' turn start (features/index.ts): this is the plugin's one turn.start hook.
     await featuresTurnStart($, e)
     return next(e)
-  })
+  }).catch(() => undefined)
 
   // An answer that names models: the pane lists them, and when Claude read none of them this turn (it
   // answered from memory) it follows the first one named, so the pane shows what the answer is about.
@@ -1493,7 +1498,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       }
     })
     return out
-  })
+  }).catch(() => undefined)
 
   on('command.run', { command: COMMAND }, async ($, e, next) => {
     // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
@@ -1531,7 +1536,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 
   // Follow the model Claude reads or edits; before an edit lands, look up what it reaches.
   on('tool.call', async ($, e, next) => {
@@ -1684,7 +1689,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       return { ...result, context: [...(result.context ?? []), line] } as typeof result
     }
     return result
-  })
+  }).catch(() => undefined)
 
   // Claude's own dbt_lineage calls: the edges as a list colored by how each column is derived. The
   // full view (ctrl+o) keeps the original output under the list, so nothing is hidden.
@@ -1726,7 +1731,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
         {e.props.isExpanded ? await next(e) : null}
       </Box>
     )
-  })
+  }).catch(() => undefined)
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
@@ -2064,7 +2069,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       if (view !== 'ends' && view !== 'list') return false
       // Pressing changes the pane only when the folded drawing of this side hides something, whatever it is drawn as now.
       if (view === 'ends') return (drawn?.folded[side].length ?? 0) > 0 || (expanded[side] && foldedOf(endsView(graph, focus.model, { capUp: BOX_CAP, capDown: BOX_CAP }))[side].length > 0)
-      const art = (open: boolean) => JSON.stringify((side === 'up' ? upstreamArt(graph, focus.model, open, width - 4) : downstreamArt(graph, focus.model, open)).map(row => row.map(cell => cell.text)))
+      const art = (open: boolean) => JSON.stringify((side === 'up' ? upstreamArt(graph, focus.model, open, width - 4) : downstreamArt(graph, focus.model, open, width - 4)).map(row => row.map(cell => cell.text)))
       return art(false) !== art(true)
     }
     if (onDesktop) {
@@ -2373,7 +2378,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
             </Box>
             <Box flexDirection="column">
               <Text dimColor>DOWNSTREAM · {source}</Text>
-              {downstreamArt(graph, focus.model, expanded.down).map((row, i) => drawRow(ui, $, graph, row, `down-${i}`))}
+              {downstreamArt(graph, focus.model, expanded.down, width - 4).map((row, i) => drawRow(ui, $, graph, row, `down-${i}`))}
             </Box>
           </Box>
         )}

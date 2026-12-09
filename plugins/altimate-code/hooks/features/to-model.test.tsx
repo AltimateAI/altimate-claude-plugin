@@ -1,6 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { selectsModel, shellWrite } from './to-model'
+import { parseDbtCommand } from '../dbt-command'
+import { cells } from '../query-wide'
+import { mentionedPaths, runDir, selectsModel } from './to-model'
 
 const ROOT = '/repo'
 const SQL = 'select o.id, c.name from analytics.public.orders o join "PUBLIC"."CUSTOMERS" c on c.id = o.customer_id join raw.events e on e.id = o.id'
@@ -20,7 +22,7 @@ const PANE = {
   props: { title: 'Raw SQL to dbt model', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
-type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdSecondBash?: Promise<void>; shell?: { at: string }; holdRoot?: () => Promise<void> | undefined; holdMap?: Promise<void> }
+type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdSecondBash?: Promise<void>; shell?: { at: string }; holdRoot?: () => Promise<void> | undefined; holdMap?: Promise<void>; writes?: (command: string) => Record<string, string> | undefined }
 
 /** A session with a CLI that answers dbt_map_relations, a file at /repo/q.sql, and the prompts the mod submits. */
 async function start($: any, on: any, setup: Setup = {}) {
@@ -46,13 +48,16 @@ async function start($: any, on: any, setup: Setup = {}) {
     const { Box } = $$.ui.resolve(e)
     return <Box key="engine" />
   })
+  // What a Bash command leaves on disk: the files `writes` says it wrote, read back from then on.
+  const disk: Record<string, string> = {}
   const files = new Set([`${ROOT}/transform/dbt_project.yml`, `${ROOT}/custom/dbt_project.yml`, `${ROOT}/bare/dbt_project.yml`, `${ROOT}/abs/dbt_project.yml`, `${ROOT}/dot/dbt_project.yml`])
   if (setup.rootProject) files.add(`${ROOT}/dbt_project.yml`)
   on('fs.exists', async (_: unknown, e: { path: string }) => {
     if (setup.holdRead && e.path === `${ROOT}/q.sql`) await setup.holdRead
-    return { value: files.has(e.path) || !!setup.exists?.includes(e.path) }
+    return { value: files.has(e.path) || e.path in disk || !!setup.exists?.includes(e.path) }
   })
   on('fs.read', (_: unknown, e: { path: string }) => {
+    if (e.path in disk) return { value: disk[e.path]! }
     if (setup.reads && e.path in setup.reads) return { value: setup.reads[e.path]! }
     if (e.path === `${ROOT}/q.sql` || e.path === `${ROOT}/transform/analyses/q.sql`) return { value: SQL }
     if ([`${ROOT}/custom/q.sql`, `${ROOT}/bare/q.sql`, `${ROOT}/abs/q.sql`, `${ROOT}/dot/q.sql`, `${ROOT}/sub/q.sql`].includes(e.path)) return { value: SQL }
@@ -70,6 +75,7 @@ async function start($: any, on: any, setup: Setup = {}) {
   on('tool.call', async (_: unknown, e: any) => {
     if (e.tool === 'Bash' && setup.holdBash) await setup.holdBash
     if (e.tool === 'Bash' && ++bashCalls === 2 && setup.holdSecondBash) await setup.holdSecondBash
+    if (e.tool === 'Bash') Object.assign(disk, setup.writes?.(e.command))
     return e.tool === 'Bash' && setup.bash ? { result: { stdout: setup.bash.stdout, stderr: '', interrupted: !!setup.bash.interrupted }, ...(setup.bash.isError ? { isError: true, text: setup.bash.stdout } : {}) } : { result: { ok: true } }
   })
   on('command.run', async () => {
@@ -887,7 +893,8 @@ const WRITES: Array<[string, ($: any) => Promise<unknown>]> = [
 
 for (const [kind, write] of WRITES) {
   test(`the model file is found when Claude writes it with ${kind}, even over a file that already existed; the compile then finishes it`, async ($, on) => {
-    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [MODEL_FILE], bash: { stdout: COMPILED } })
+    // The file held `select 1`; a shell command that is not dbt leaves the model's text there.
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: 'select 1' }, exists: [MODEL_FILE], bash: { stdout: COMPILED }, writes: command => (command.startsWith('dbt') ? undefined : { [MODEL_FILE]: MODEL_TEXT }) })
     await run($, 'order_totals q.sql')
     await clock.settle()
     await write($)
@@ -904,7 +911,7 @@ for (const [kind, write] of WRITES) {
 }
 
 test('a shell command that only reads the model, or writes another file, is not a write of the model', async ($, on) => {
-  const { clock } = await start($, on, { mappings: CLEAN, bash: { stdout: '' } })
+  const { clock } = await start($, on, { mappings: CLEAN, bash: { stdout: '' }, writes: command => Object.fromEntries([['/tmp/', '/tmp/order_totals.sql'], ['notes.txt', `${ROOT}/notes.txt`]].filter(([marker]) => command.includes(marker!)).map(([, path]) => [path!, 'x'])) })
   await run($, 'order_totals q.sql')
   await clock.settle()
   for (const command of ['cat models/marts/order_totals.sql', 'cp models/marts/order_totals.sql /tmp/copy.sql', 'echo x > /tmp/order_totals.sql', 'echo x > notes.txt # order_totals.sql', 'git diff models/marts/order_totals.sql']) {
@@ -959,6 +966,127 @@ for (const columns of [60, 100]) {
   })
 }
 
+test('wide characters are measured in terminal cells: every line fits, and the column list is cut by cells, not characters', async ($, on) => {
+  const mappings = [
+    { raw: '数据仓库生产环境.客户报表.月度收入按地区和细分市场汇总', replaceWith: "{{ source('some_long_source_name', 'some_long_table_name') }}", match: 'none', candidates: [] },
+    ...CLEAN,
+  ]
+  const text = `select 1 as "订单编号订单编号订单编号", 2 as "金额金额金额金额金额", 3 as "状态状态状态状态状态", 4 as "支付方式支付方式支付方式"\nfrom {{ ref('raw_orders') }}\n`
+  const { clock } = await start($, on, { mappings, reads: { [MODEL_FILE]: text }, bash: { stdout: COMPILED } })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  const pane = { ...PANE, props: { ...PANE.props, bodyColumns: 40 }, surface: 'terminal' as const }
+  const check = async () => {
+    const ui = await $.ui.mount(pane)
+    const texts = await textsOf(ui)
+    for (const one of texts) expect(cells(one), one).toBeLessThanOrEqual(40)
+    await ui.unmount()
+    return texts
+  }
+  expect((await check()).some(one => one.includes('✗ none'))).toBe(true)
+  await $.tool.call({ tool: 'Write', file_path: MODEL_FILE, content: text })
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  const done = await check()
+  expect(done.some(one => /^ {2}订.*\+\d+$|^ {2}订.*…/.test(one))).toBe(true)
+})
+
+const OWN_PACKAGE = { rootProject: true, rootYml: "name: shop\nmodel-paths: ['models']\n" }
+
+for (const select of ["'order*'", "'order_t?tals'", "'shop.marts.order*'", 'package:shop', "package:'sh*'"]) {
+  test(`the wildcard or own-package selector ${select} selects the model and completes it`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s ${select}` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(true)
+  })
+}
+
+for (const select of ["'raw*'", "'shop.staging.order*'", 'package:external', 'package:sho']) {
+  test(`the wildcard or package selector ${select} does not select the model`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OTHER_OK }, ...OWN_PACKAGE })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s ${select}` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
+
+test('a wildcard is a selection of the model with others: its failure is shown only when an error line names the model', async ($, on) => {
+  const out = '09:00:00  Running with dbt=1.8.0\n09:00:01  Database Error in model order_items (models/order_items.sql)\n  bad column\n'
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: out, isError: true }, ...OWN_PACKAGE })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: "dbt build -s 'order*'" })
+  await clock.settle()
+  expect((await paneText($)).failed).toBe(false)
+})
+
+for (const flag of ['--exclude-resource-type test', '--exclude-resource-types test', '--exclude-resource-type=test']) {
+  test(`a passing build with ${flag} is credited: it is not --exclude`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE } })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s order_totals ${flag}` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(true)
+  })
+}
+
+test('a build with --exclude=<model> or --selector is still not credited', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE } })
+  await written($, clock)
+  for (const flag of ['--exclude=stg_x', '--exclude stg_x', '--selector nightly']) await $.tool.call({ tool: 'Bash', command: `dbt build -s order_totals ${flag}` })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(false)
+})
+
+test('a wildcard selects by name, fqn part or package, and is never the model alone', () => {
+  const at = { file: '/repo/models/marts/order_totals.sql', fqn: ['shop', 'marts', 'order_totals'], owner: '/repo' }
+  for (const word of ['order*', '*totals', 'order_t?tals', '*', 'shop.marts.order*', 'sh*.order_totals', 'fqn:shop.*.order_totals', 'package:shop', 'package:s*']) expect(selectsModel(word, 'order_totals', at), word).toBe(true)
+  for (const word of ['raw*', 'order_totalx*', 'shop.staging.*', 'other*.order_totals', 'package:other', 'package:*x']) expect(selectsModel(word, 'order_totals', at), word).toBe(false)
+  expect(selectsModel('order*', 'order_totals', at, true)).toBe(false)
+  expect(selectsModel('package:shop', 'order_totals', at, true)).toBe(false)
+  expect(selectsModel('order_totals', 'order_totals', at, true)).toBe(true)
+})
+
+test('a selector that is a Windows path is a path, not a method:value selector', () => {
+  const at = { file: '/C:/proj/models/marts/order_totals.sql', fqn: ['shop', 'marts', 'order_totals'], owner: '/C:/proj' }
+  expect(selectsModel('C:\\proj\\models\\marts\\order_totals.sql', 'order_totals', at)).toBe(true)
+  expect(selectsModel('C:/proj/models/marts/order_totals.sql', 'order_totals', at)).toBe(true)
+  expect(selectsModel('path:C:\\proj\\models\\marts\\order_totals.sql', 'order_totals', at)).toBe(true)
+  expect(selectsModel('C:\\proj\\models\\marts\\other.sql', 'order_totals', at)).toBe(false)
+  // A real method with a longer name is still a method.
+  expect(selectsModel('tag:x', 'order_totals', at)).toBe(false)
+})
+
+test('a drive-letter folder given to cd or --project-dir is absolute, not joined to the folder before it', () => {
+  const dir = (command: string) => runDir(parseDbtCommand(command)[0]!, '/repo', 'dbt')
+  expect(dir("dbt compile --project-dir 'C:\\proj'")).toBe('C:\\proj')
+  expect(dir('dbt compile --project-dir C:/proj')).toBe('C:/proj')
+  expect(dir("cd 'C:\\proj' && dbt compile")).toBe('C:\\proj')
+  expect(dir('cd sub && dbt compile --project-dir proj')).toBe('/repo/sub/proj')
+})
+
+for (const select of ['external.order_totals+', '+external.order_totals', 'fqn:external.order_totals+']) {
+  test(`a build selecting another package's model with a graph operator (${select}) does not credit the same-named local model`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s ${select}` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
+
+for (const select of ['shop.order_totals+', '+shop.marts.order_totals', 'source:shop.orders+']) {
+  test(`a build selecting this package's model or a source with a graph operator (${select}) still completes on its own OK line`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: `dbt build -s ${select}` })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(true)
+  })
+}
+
 test('a selector for the project root is not this model alone', () => {
   const at = { file: 'models/marts/order_totals.sql', fqn: ['shop', 'marts', 'order_totals'], owner: null }
   expect(selectsModel('path:.', 'order_totals', at, true)).toBe(false)
@@ -979,8 +1107,8 @@ test('a compile of the project root that names the model completes the conversio
   expect((await paneText($)).created).toBe(true)
 })
 
-test('a comment holding a quote does not hide the rewrite on the next line from the compile check', async ($, on) => {
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+test('a rewrite after a compile in the same command, after a comment holding a quote, leaves the compile without proof', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, writes: command => (command.includes('printf') ? { [MODEL_FILE]: 'select broken_column as id' } : undefined) })
   await written($, clock)
   await $.tool.call({ tool: 'Bash', command: "dbt compile -s order_totals # don't change this step\nprintf 'select broken_column as id' > models/marts/order_totals.sql" })
   await clock.settle()
@@ -1008,68 +1136,84 @@ test('a redirect sign inside quotes is text printed, not a write to the model', 
   expect((await paneText($)).created).toBe(true)
 })
 
-test('shellWrite: what counts as writing models/**/<name>.sql from the shell, and what does not', () => {
-  const w = (command: string) => shellWrite(command, 'order_totals')
-  const same = (command: string, want: string | null) => {
-    if (w(command) !== want) throw new Error(`shellWrite(${JSON.stringify(command)}) = ${JSON.stringify(w(command))}, wanted ${JSON.stringify(want)}`)
-  }
-  same("cat > models/marts/order_totals.sql <<'EOF'\nselect 1\nEOF", 'models/marts/order_totals.sql')
-  same('cp /tmp/order_totals.sql models/marts/', 'models/marts/order_totals.sql')
-  same('mv /tmp/order_totals.sql models/marts', 'models/marts/order_totals.sql')
-  same('cp /tmp/draft.sql models/marts/order_totals.sql # save the model', 'models/marts/order_totals.sql')
-  same('cd models && cat > marts/order_totals.sql', 'models/marts/order_totals.sql')
-  // `$'...'` and a backslash-escaped quote do not close the way a plain quote does, so a comment after them is still a comment.
-  same("printf $'it\\'s' > /tmp/note.txt # old: printf x > models/marts/order_totals.sql", null)
-  same("echo it\\'s > /tmp/note.txt # old: cat > models/marts/order_totals.sql", null)
-  same("printf $'it\\'s # not a comment' > models/marts/order_totals.sql", 'models/marts/order_totals.sql')
-  same("printf $'it\\'s # see > models/marts/order_totals.sql for details'", null)
-  // A `#` inside quotes is text, not a comment: the write after it is still a write.
-  same('printf \'select 1 -- #1\' > models/marts/order_totals.sql', 'models/marts/order_totals.sql')
-  same('echo "# note" > models/marts/order_totals.sql', 'models/marts/order_totals.sql')
-  same("sed -i 's/ #x/y/' models/marts/order_totals.sql", 'models/marts/order_totals.sql')
-  same('echo "a\\"" # > models/marts/order_totals.sql', null)
-  same('cat > models/marts/order_totals.sql # done "quoted"', 'models/marts/order_totals.sql')
-  // A comment's quotes and separators are text: the next line is a command, and a write inside the comment never ran.
-  same("echo ok # don't\ncat > models/marts/order_totals.sql", 'models/marts/order_totals.sql')
-  same('echo ok # old; cp /tmp/draft.sql models/marts/order_totals.sql', null)
-  same('echo ok # a && cat > models/marts/order_totals.sql', null)
-  same('echo ok # a | tee models/marts/order_totals.sql', null)
-  // A redirect sign inside quotes is an argument, not a redirection.
-  same('echo ">" models/marts/order_totals.sql', null)
-  same("echo '>>' models/marts/order_totals.sql", null)
-  same('echo ">models/marts/order_totals.sql"', null)
-  same('echo "a" > "models/marts/order_totals.sql"', 'models/marts/order_totals.sql')
-  same("python3 -c \"open('models/marts/order_totals.sql', 'w').write('select 1')\"", 'models/marts/order_totals.sql')
-  same("python3 -c \"from pathlib import Path; Path('models/marts/order_totals.sql').write_text('select 1')\"", 'models/marts/order_totals.sql')
-  same("sed -i 's/foo/bar/g; s/baz/qux/g' models/marts/order_totals.sql", 'models/marts/order_totals.sql')
-  same('cp /tmp/draft.sql models/marts/order_totals.sql 2>/tmp/cp.log', 'models/marts/order_totals.sql')
-  same('cp /tmp/draft.sql models/marts/order_totals.sql 2>&1 >/dev/null', 'models/marts/order_totals.sql')
-  same("cd models/marts && python3 -c \"open('order_totals.sql', 'w').write('x')\"", 'models/marts/order_totals.sql')
-  same('cp /tmp/draft.sql models/marts/order_totals.sql>/dev/null', 'models/marts/order_totals.sql')
-  same("python3 -c \"open('models/marts/order_totals.sql', mode='w').write('x')\"", 'models/marts/order_totals.sql')
-  same("cd models/marts && python3 -c \"open('order_totals.sql','w').write('x')\" && cd ../.. && dbt compile -s order_totals", 'models/marts/order_totals.sql')
-  same('cat>models/marts/order_totals.sql', 'models/marts/order_totals.sql')
-  same('printf "select 1"> models/marts/order_totals.sql', 'models/marts/order_totals.sql')
-  same("cat > notes.md <<'EOF'\ncp /tmp/draft.sql models/marts/order_totals.sql\nEOF", null)
-  same("python3 - <<'PY'\nopen(\n  'models/marts/order_totals.sql',\n  'w').write('x')\nPY", 'models/marts/order_totals.sql')
-  // Reads, other files, other folders and look-alike names are not writes.
-  same("python3 -c \"print(open('models/marts/order_totals.sql').read())\"", null)
-  same("python3 -c \"open('models/marts/not_order_totals.sql', 'w').write('x')\"", null)
-  same('cat models/marts/order_totals.sql', null)
-  same('cat > /tmp/order_totals.sql', null)
-  same('cat > models/marts/not_order_totals.sql', null)
-  same('git diff models/marts/order_totals.sql', null)
+test('mentionedPaths: the paths a command names for the model, which the file text then confirms', () => {
+  const found = (command: string) => mentionedPaths(command, 'order_totals')
+  expect(found("cat > models/marts/order_totals.sql <<'EOF'\nselect 1\nEOF")).toEqual(['models/marts/order_totals.sql'])
+  expect(found('cp /tmp/draft.sql models/marts/')).toEqual(['models/marts/order_totals.sql'])
+  expect(found('cat > models/marts/order_totals.sql 2>&1')).toEqual(['models/marts/order_totals.sql'])
+  expect(found("python3 -c \"open('models/marts/order_totals.sql', 'w').write('x')\"")).toEqual(['models/marts/order_totals.sql'])
+  expect(found('cat > models/my\\ folder/order_totals.sql')).toEqual(['models/my folder/order_totals.sql'])
+  expect(found('cat > "models/my folder/order_totals.sql"')).toContain('models/my folder/order_totals.sql')
+  expect(found('cat > models\\marts\\order_totals.sql')).toEqual(['models\\marts\\order_totals.sql'])
+  // A look-alike name, another model and a path outside the models folder name nothing.
+  expect(found('cat > models/marts/not_order_totals.sql')).toEqual([])
+  expect(found('cat > models/marts/other.sql')).toEqual([])
+  expect(found('echo order_totals')).toEqual([])
+  // Limit: a path the shell builds is not in the text.
+  expect(found('F=models/marts/order_totals; cat > $F.sql')).not.toContain('models/marts/order_totals.sql')
 })
 
-test('a shell write followed by a compile that fails in the same command shows the failure, not Writing', async ($, on) => {
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [MODEL_FILE], bash: { stdout: FAILED, isError: true } })
+// What the pane may say after one Bash call, by what the command left in the model file, whatever its shell syntax was.
+for (const [form, command, wrote] of [
+  ['a redirect', 'cat > models/marts/order_totals.sql', true],
+  ['&>', 'echo "select 1" &> models/marts/order_totals.sql', true],
+  ['&>>', 'echo "select 1" &>> models/marts/order_totals.sql', true],
+  ['>|', 'echo "select 1" >| models/marts/order_totals.sql', true],
+  ['a path with a backslash-escaped space', 'cat > models/marts/my\\ folder/order_totals.sql', true],
+  ['a Python script', "python3 -c \"open('models/marts/order_totals.sql', mode='w').write('x')\"", true],
+  ['an escaped quote inside a double-quoted argument, printed', 'echo "a\\" > models/marts/order_totals.sql"', false],
+  ['a printed Python open() example', `echo "open('models/marts/order_totals.sql', 'w')"`, false],
+  ['a printed write_text example', `echo "Path('models/marts/order_totals.sql').write_text('x')"`, false],
+  ['a printed writeFile example', `echo "fs.writeFile('models/marts/order_totals.sql', 'x')"`, false],
+  ['a redirect sign inside quotes', 'echo ">" models/marts/order_totals.sql', false],
+  ['a redirect inside a comment', 'echo ok # > models/marts/order_totals.sql', false],
+  ['a read', 'cat models/marts/order_totals.sql', false],
+] as const) {
+  test(`a Bash call is a write of the model when it changed the file, not by its shell form: ${form}`, async ($, on) => {
+    const at = command.includes('my\\ folder') ? `${ROOT}/models/marts/my folder/order_totals.sql` : MODEL_FILE
+    const { clock } = await start($, on, { mappings: CLEAN, bash: { stdout: '' }, writes: () => (wrote ? { [at]: MODEL_TEXT } : undefined) })
+    await run($, 'order_totals q.sql')
+    await clock.settle()
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(!!(await ui.find({ type: 'Text', text: /· not compiled yet$/ }))).toBe(wrote)
+    expect(!!(await ui.find({ type: 'Text', text: '● Writing order_totals.sql…' }))).toBe(!wrote)
+    await ui.unmount()
+  })
+}
+
+test('a write the command text does not show is found once the model file is known', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, writes: command => (command.includes('$F') ? { [MODEL_FILE]: 'select 2' } : undefined) })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+  await $.tool.call({ tool: 'Bash', command: 'F=models/marts/order_totals; echo select 2 > $F.sql' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(false)
+})
+
+test('the same text written again over the model is not a change', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, writes: command => (command.startsWith('cp') ? { [MODEL_FILE]: MODEL_TEXT } : undefined) })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+  await $.tool.call({ tool: 'Bash', command: 'cp /tmp/same.sql models/marts/order_totals.sql' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+})
+
+test('a shell write and a compile that fails in the same command: the order is not known, so the file is written and not compiled', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, exists: [MODEL_FILE], bash: { stdout: FAILED, isError: true }, writes: command => (command.startsWith('cat') ? { [MODEL_FILE]: MODEL_TEXT } : undefined) })
   await run($, 'order_totals q.sql')
   await clock.settle()
   await $.tool.call({ tool: 'Bash', command: `cat > models/marts/order_totals.sql <<'EOF'\n${MODEL_TEXT}EOF\ndbt compile -s order_totals` })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^✗ dbt failed:/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Writing/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '✓ Wrote models/marts/order_totals.sql · not compiled yet' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /dbt failed|Writing|Created/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -1094,6 +1238,17 @@ test('a failed shell command counts as writing the model only when the file is t
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: '● Writing order_totals.sql…' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a failed shell command that left the model changed is a write of it', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, bash: { stdout: 'cat: /tmp/missing.sql: No such file or directory', isError: true }, writes: () => ({ [MODEL_FILE]: MODEL_TEXT }) })
+  await run($, 'order_totals q.sql')
+  await clock.settle()
+  await $.tool.call({ tool: 'Bash', command: 'cat /tmp/missing.sql > models/marts/order_totals.sql' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: '✓ Wrote models/marts/order_totals.sql · not compiled yet' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1264,7 +1419,7 @@ test('a compile run in another project does not complete or fail this conversion
 })
 
 test('a model of the same name written in another project is not this conversion\'s file', async ($, on) => {
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, writes: () => ({ '/other/models/marts/order_totals.sql': MODEL_TEXT }) })
   await run($, 'order_totals q.sql')
   await clock.settle()
   await $.tool.call({ tool: 'Write', file_path: '/other/models/marts/order_totals.sql', content: MODEL_TEXT })
@@ -1369,7 +1524,7 @@ for (const id of [true, false]) {
 }
 
 test('a relative path of another project is not the conversion\'s file', async ($, on) => {
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, writes: () => ({ '/other/models/marts/order_totals.sql': MODEL_TEXT }) })
   await run($, 'order_totals q.sql')
   await clock.settle()
   await $.tool.call({ tool: 'Write', file_path: '../other/models/marts/order_totals.sql', content: MODEL_TEXT })
@@ -1405,7 +1560,7 @@ test('a run of a parent project does not complete a model of the project nested 
 test('a relative edit from a shell that an earlier call moved into the models folder takes Created back', async ($, on) => {
   const shell = { at: ROOT }
   const state = { out: { stdout: COMPILED } as { stdout: string } }
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out, shell })
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: state.out, shell, writes: command => (command.includes('sed') ? { [MODEL_FILE]: 'select broken as id' } : undefined) })
   await written($, clock)
   await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
   await clock.settle()
@@ -1537,7 +1692,7 @@ test('a shell failure after a good compile is not a compile failure of the model
 })
 
 test('an edit later in the same command leaves the earlier compile without proof for the edited file', async ($, on) => {
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, writes: command => (command.includes('sed') ? { [MODEL_FILE]: 'select broken as id' } : undefined) })
   await written($, clock)
   await $.tool.call({ tool: 'Bash', command: "dbt compile -s order_totals && sed -i 's/1/broken/' models/marts/order_totals.sql" })
   await clock.settle()
@@ -1547,7 +1702,7 @@ test('an edit later in the same command leaves the earlier compile without proof
   await ui.unmount()
 })
 
-for (const select of ['fqn:shop.order_totals', 'shop.order_totals', 'model:order_totals', 'path:models/marts/order_totals.sql', 'shop.order_totals.v1']) {
+for (const select of ['fqn:shop.order_totals', 'shop.order_totals', 'model:order_totals', 'path:models/marts/order_totals.sql', 'shop.order_totals.v1', 'shop.order_totals.v1.5', 'shop.order_totals.vfinal', 'order_totals.v2.1']) {
   test(`the qualified selector ${select} names the model`, async ($, on) => {
     const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, rootProject: true, rootYml: "name: shop\nmodel-paths: ['models']\n" })
     await written($, clock)
@@ -1557,7 +1712,7 @@ for (const select of ['fqn:shop.order_totals', 'shop.order_totals', 'model:order
   })
 }
 
-for (const select of ['external.order_totals', 'fqn:external.order_totals', 'path:other/models/order_totals.sql', 'other/models/order_totals.sql', 'external.marts.order_totals', 'order_totals.sql_x', 'source:shop.order_totals']) {
+for (const select of ['external.order_totals', 'fqn:external.order_totals', 'path:other/models/order_totals.sql', 'other/models/order_totals.sql', 'external.marts.order_totals', 'order_totals.sql_x', 'source:shop.order_totals', 'shop.other_model.v1.5', 'external.order_totals.v1.5']) {
   test(`the selector ${select} names another model than the converted one`, async ($, on) => {
     const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, rootProject: true, rootYml: "name: shop\nmodel-paths: ['models']\n" })
     await written($, clock)
@@ -1570,7 +1725,7 @@ for (const select of ['external.order_totals', 'fqn:external.order_totals', 'pat
 }
 
 test('a write before the compile does not hide a write after it in the same command', async ($, on) => {
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, writes: command => (command.includes('sed') ? { [MODEL_FILE]: 'select broken as id' } : undefined) })
   await run($, 'order_totals q.sql')
   await clock.settle()
   await $.tool.call({ tool: 'Bash', command: "cp /tmp/draft.sql models/marts/order_totals.sql && dbt compile -s order_totals && sed -i 's/1/broken/' models/marts/order_totals.sql" })
@@ -1581,26 +1736,34 @@ test('a write before the compile does not hide a write after it in the same comm
   await ui.unmount()
 })
 
-test('a write before the only compile of the command is proved by that compile', async ($, on) => {
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+test('a write and the only compile in one command: the compile is not taken as proof of the file now there', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: 'select 1' }, bash: { stdout: COMPILED }, writes: () => ({ [MODEL_FILE]: MODEL_TEXT }) })
   await run($, 'order_totals q.sql')
   await clock.settle()
   await $.tool.call({ tool: 'Bash', command: 'cp /tmp/draft.sql models/marts/order_totals.sql && dbt compile -s order_totals' })
   await clock.settle()
-  expect((await paneText($)).created).toBe(true)
+  expect((await paneText($)).created).toBe(false)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /not compiled yet/ })).toBeDefined()
+  await ui.unmount()
 })
 
-for (const [what, bash, check] of [
-  ['passes', { stdout: COMPILED }, (state: { created: boolean; failed: boolean }) => expect(state.created).toBe(true)],
-  ['fails', { stdout: FAILED, isError: true }, (state: { created: boolean; failed: boolean }) => expect(state.failed).toBe(true)],
+for (const [what, bash] of [
+  ['passes', { stdout: COMPILED }],
+  ['fails', { stdout: FAILED, isError: true }],
 ] as const) {
-  test(`a Python heredoc that writes the model, then a dbt compile that ${what}, is read as the compile of that file`, async ($, on) => {
-    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [MODEL_FILE], bash })
+  test(`a Python heredoc that writes the model, then a dbt compile that ${what}, leaves the file written and not compiled`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, exists: [MODEL_FILE], bash, writes: command => (command.startsWith('python3') ? { [MODEL_FILE]: 'select 1' } : undefined) })
     await run($, 'order_totals q.sql')
     await clock.settle()
     await $.tool.call({ tool: 'Bash', command: "python3 - <<'PY'\nopen('models/marts/order_totals.sql', 'w').write('select 1')\nPY\ndbt compile -s order_totals" })
     await clock.settle()
-    check(await paneText($))
+    const state = await paneText($)
+    expect(state.created).toBe(false)
+    expect(state.failed).toBe(false)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /not compiled yet/ })).toBeDefined()
+    await ui.unmount()
   })
 }
 

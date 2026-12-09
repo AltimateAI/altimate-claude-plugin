@@ -2,7 +2,8 @@
 // column lineage dbt_lineage returns (as structured metadata, or parsed from its text for older
 // altimate-code builds), impact_analysis' severity thresholds, and the desktop SVG.
 
-import { BRACKET_NAME, bracketNames, jinjaEnd } from './sql-graph-view'
+import { clusters } from './query-wide'
+import { BRACKET_NAME, OPERAND_TAIL, bracketNames, jinjaEnd } from './sql-graph-view'
 import type {
   ColumnEdge,
   ColumnLineage,
@@ -598,6 +599,9 @@ export function touchedColumns(before: string[], after: string[], columns: strin
   return columns.filter(column => named.has(column.toLowerCase()) || rewritten.has(column.toLowerCase())).sort((a, b) => rank(b) - rank(a))
 }
 
+// After `time zone`, `year to`, `collate` or `escape` the last word is an operand, not an alias.
+const ENDS_IN_OPERAND = new RegExp(String.raw`\b(?<!\.\s*)(?:${OPERAND_TAIL})\s+["\`]?\w+["\`]?$`, 'i')
+
 /**
  * Output name → expressions for every select item in a piece of SQL, across every SELECT scope
  * (CTEs and subqueries included). The scan keeps string literals and Jinja blocks whole (their
@@ -677,7 +681,7 @@ export function selectItems(sql: string, brackets = false): Map<string, string> 
         .trim()
       const name =
         /\bas\s+["`]?([A-Za-z_]\w*)["`]?$/i.exec(bare)?.[1] ??
-        (/\b(?<!\.\s*)(?:(?<=\btime\s+)zone|(?<=\b(?:similar|year|month|day|hour|minute|second)\s+)to|(?<=\S\s+)(?:collate|escape))\s+["`]?\w+["`]?$/i.test(bare) ? undefined : /[\s)]["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]) ??
+        (ENDS_IN_OPERAND.test(bare) ? undefined : /[\s)]["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]) ??
         /^(?:[A-Za-z_]\w*\.)*["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]
       if (!name) continue
       const key = name.toLowerCase()
@@ -703,10 +707,7 @@ export function warehouseEdges(result: any): WarehouseEdge[] {
 
 const escape = (text: string) => text.replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!)
 
-/**
- * The desktop drawing: upstream (two levels) on the left, the model in the middle, downstream (two
- * levels) on the right, one column per level.
- */
+/** The columns of the desktop drawing, left to right: upstream (two levels), the model, downstream (two levels), one column per level that has nodes. */
 export function svgColumns(graph: LineageGraph, id: string, maxPerColumn = 8): GraphNode[][] {
   const focus = graph.nodes[id]
   if (!focus) return []
@@ -724,6 +725,7 @@ export function svgColumns(graph: LineageGraph, id: string, maxPerColumn = 8): G
   return columns.filter(col => col.length > 0)
 }
 
+/** The desktop drawing as SVG: the columns of `svgColumns`, with the lines between the nodes. */
 export function toSvg(graph: LineageGraph, id: string, maxPerColumn = 8): string {
   const focus = graph.nodes[id]
   if (!focus) return '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
@@ -820,7 +822,16 @@ export type Segment = { text: string; node?: string; color?: string; dim?: boole
 
 const label = (node: GraphNode) => (node.type === 'exposure' ? `◆ ${node.label ?? node.name}` : node.name)
 const fullLabel = label
-const cut = (text: string, cap: number) => (text.length > cap ? `${text.slice(0, cap - 1)}…` : text)
+/** `text` cut to at most `cap` UTF-16 units with …, on a whole character: an emoji or a letter with its marks is never split. */
+const cut = (text: string, cap: number) => {
+  if (text.length <= cap) return text
+  let out = ''
+  for (const one of clusters(text)) {
+    if (out.length + one.length > cap - 1) break
+    out += one
+  }
+  return `${out}…`
+}
 const pad = (text: string, width: number) => ' '.repeat(Math.max(0, width - text.length))
 
 /**
@@ -897,13 +908,14 @@ export function upstreamArt(graph: LineageGraph, id: string, expanded = false, w
 }
 
 /**
- * Downstream as the pane draws it: one row per direct child, with what reads that child.
+ * Downstream as the pane draws it: one row per direct child, with what reads that child. A `width` (the room the rows
+ * have) cuts the names that would make a row wider, as upstream does; 0 cuts nothing.
  *
  *   ■ fct_orders ─▶ fct_revenue_daily ─▶ ◆ Exec Revenue
  *                ─▶ mart_cohort_ltv   ─▶ ◆ Cohort LTV
  *                ─▶ 9 more models
  */
-export function downstreamArt(graph: LineageGraph, id: string, expanded = false): Segment[][] {
+export function downstreamArt(graph: LineageGraph, id: string, expanded = false, width = 0): Segment[][] {
   const focus = graph.nodes[id]
   if (!focus) return []
   const kids = (one: string) =>
@@ -912,23 +924,29 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false)
   if (direct.length === 0) return [[{ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true }, { text: ' nothing reads this model', dim: true }]]
   // Drawn in the order the links were found, the order d walks them.
   const shown = expanded ? direct : direct.slice(0, direct.length > 4 ? 3 : 4)
-  const width = Math.max(...shown.map(node => label(node).length))
+  // Names that would make a row wider than the pane are cut with an ellipsis, as upstream's are.
+  const fixed = focus.name.length + 6
+  const widest = (cap: number) => Math.max(...shown.map(node => Math.min(cap, label(node).length)))
+  let cap = widest(Infinity)
+  while (width > 0 && cap > 12 && fixed + widest(cap) > width) cap--
+  const column = widest(cap)
+  const tailCap = width > 0 ? Math.max(12, width - fixed - column - 4) : Infinity
   const indent = ' '.repeat(focus.name.length + 2)
   const rows: Segment[][] = shown.map((child, i) => {
     const row: Segment[] =
       i === 0 ? [{ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true }] : [{ text: indent }]
     row.push(
       { text: ' ─▶ ', dim: true },
-      { text: label(child), node: child.id, color: child.type === 'exposure' ? 'suggestion' : undefined },
+      { text: cut(label(child), cap), node: child.id, color: child.type === 'exposure' ? 'suggestion' : undefined },
     )
     const next = kids(child.id)
     if (next.length > 0) {
-      row.push({ text: pad(label(child), width) }, { text: ' ─▶ ', dim: true })
+      row.push({ text: pad(cut(label(child), cap), column) }, { text: ' ─▶ ', dim: true })
       const exposures = next.filter(node => node.type === 'exposure')
       const models = next.filter(node => FOLLOWABLE.has(node.type))
-      const parts: Segment[][] = exposures.slice(0, 2).map(node => [{ text: label(node), node: node.id, color: 'suggestion' }])
+      const parts: Segment[][] = exposures.slice(0, 2).map(node => [{ text: cut(label(node), tailCap), node: node.id, color: 'suggestion' }])
       if (exposures.length > 2) parts.push([{ text: `+${exposures.length - 2} dashboards`, color: 'suggestion' }])
-      if (models.length === 1) parts.push([{ text: models[0]!.name, node: models[0]!.id }])
+      if (models.length === 1) parts.push([{ text: cut(models[0]!.name, tailCap), node: models[0]!.id }])
       else if (models.length > 1) parts.push([{ text: `${models.length} more models`, dim: true }])
       // Semantic models, metrics and saved queries read the child too.
       const others = next.length - exposures.length - models.length

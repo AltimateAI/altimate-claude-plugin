@@ -6,29 +6,29 @@ import type { EngineInterface } from 'claude-code'
 import type { SqlGraphView } from '../types'
 import { normalize, projectRoot, projectsBelow } from './bash-edits'
 import { compiledScratch, profileTypeCached, runDbtSubcommand } from './dbt-mods'
+import { targetFolder } from './dbt-mods-core'
 import { manifestFile, projectName } from './package-runner'
 import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
-import { bracketNames, type Fold, nameKey } from './sql-graph-view'
+import { bracketNames, type Fold, nameKey, nameParts } from './sql-graph-view'
+import { walkFiles } from './walk-files'
 
 // $.fs.read refuses files over 4 MiB: a larger manifest cannot be read here, and /sql-graph asks altimate-code for that graph instead.
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 type RawNode = ManifestNode & { version?: string | number | null; latest_version?: string | number | null; alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
-type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byRelation: Map<string, RawNode[]>; brackets: boolean; fold: Fold }
-/** How a warehouse reads a name: Snowflake raises an unquoted name to upper case and Postgres lowers it, and on both a quoted name is
- *  exactly as written. Every other adapter compares names in any case, quoted or not. */
-const foldOf = (adapter: string | undefined): Fold => (/^snowflake$/i.test(adapter ?? '') ? 'upper' : /^postgres$/i.test(adapter ?? '') ? 'lower' : null)
+type Loaded = { manifest: string; mtimeMs: number; nodes: RawNode[]; byId: Map<string | undefined, RawNode>; byRelation: Map<string, RawNode[]>; brackets: boolean; fold: Fold }
+/**
+ * How a warehouse reads a name. Snowflake and Oracle raise an unquoted name to upper case and keep a quoted one exactly as written;
+ * Postgres lowers an unquoted name and keeps a quoted one exactly. Redshift folds every name to lower case, a quoted one too
+ * (while `enable_case_sensitive_identifier` is off, its default), so it is read in any case, like the adapters with no rule of their own.
+ */
+const foldOf = (adapter: string | undefined): Fold => (/^(?:snowflake|oracle)$/i.test(adapter ?? '') ? 'upper' : /^postgres$/i.test(adapter ?? '') ? 'lower' : null)
 
 const cache = new Map<string, Loaded>()
 const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path
 // A table's name part by part: a dot inside a quoted part ("a.b") is not a dot between parts (a.b).
 const key = (parts: readonly string[]) => parts.map(part => part.toLowerCase()).join('\u0001')
-/** A table's name part by part, each with whether it was quoted. */
-export const quotedRelationParts = (name: string) =>
-  [...name.matchAll(/"((?:[^"]|"")+)"|`((?:[^`]|``)+)`|\[((?:[^\]]|\]\])+)\]|([^."`[\]\s]+)/g)].flatMap(one =>
-    one[2] !== undefined ? one[2].replace(/``/g, '`').split('.').map(part => ({ part, quoted: true })) : [{ part: one[1]?.replace(/""/g, '"') ?? one[3]?.replace(/\]\]/g, ']') ?? one[4]!, quoted: one[4] === undefined }],
-  )
-export const relationParts = (name: string) => quotedRelationParts(name).map(one => one.part)
+export const relationParts = (name: string) => nameParts(name).map(one => one.part)
 const TABLES = new Set(['model', 'seed', 'snapshot', 'source'])
 
 async function load($: EngineInterface, manifest: string): Promise<Loaded | 'large' | null> {
@@ -54,7 +54,7 @@ async function load($: EngineInterface, manifest: string): Promise<Loaded | 'lar
       byRelation.set(name, [...(byRelation.get(name) ?? []), node])
     }
   }
-  const loaded = { manifest, mtimeMs: stat.mtimeMs, nodes, byRelation, brackets: bracketNames(raw.metadata?.adapter_type), fold: foldOf(raw.metadata?.adapter_type) }
+  const loaded = { manifest, mtimeMs: stat.mtimeMs, nodes, byId: new Map(nodes.map(one => [one.unique_id, one])), byRelation, brackets: bracketNames(raw.metadata?.adapter_type), fold: foldOf(raw.metadata?.adapter_type) }
   cache.set(manifest, loaded)
   return loaded
 }
@@ -96,31 +96,19 @@ function modelNode(loaded: Loaded, model: string, pkg: string | null, file: stri
 /** When the project's own inputs to a compile last changed: its settings and its macros (their files, as far as the first 300 entries go). */
 async function inputsChanged($: EngineInterface, root: string): Promise<number> {
   let newest = (await $.fs.stat(`${root}/dbt_project.yml`).catch(() => null))?.mtimeMs ?? 0
-  let budget = 300
   const yml = String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => ''))
   const inline = /^macro-paths:\s*\[([^\]]*)\]/m.exec(yml)?.[1]?.split(',')
   const block = /^macro-paths:[ \t]*(?:#.*)?\n((?:[ \t]*-[^\n]*\n?)+)/m.exec(yml)?.[1]?.split('\n').map(line => line.replace(/^\s*-\s*/, '').replace(/\s+#.*$/, ''))
   const declared = (inline ?? block)?.map(one => one.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
   const queue = (declared?.length ? declared : ['macros']).map(one => normalize(one.startsWith('/') ? one : `${root}/${one}`))
-  while (queue.length > 0 && budget > 0) {
-    const dir = queue.shift()!
-    for (const entry of await $.fs.list(dir).catch(() => [])) {
-      if (--budget < 0) break
-      const path = `${dir}/${entry.name}`
-      if (entry.kind === 'dir') queue.push(path)
-      else newest = Math.max(newest, (await $.fs.stat(path).catch(() => null))?.mtimeMs ?? 0)
-    }
-  }
+  for (const path of await walkFiles($, queue, { budget: 300 })) newest = Math.max(newest, (await $.fs.stat(path).catch(() => null))?.mtimeMs ?? 0)
   return newest
 }
 
 /** The manifest the project writes: the folder its dbt_project.yml names as target-path, else the usual one. */
 async function manifestOf($: EngineInterface, root: string): Promise<string> {
-  const declared = /^target-path:\s*['"]?([^'"#\n]+?)['"]?\s*(?:#.*)?$/m.exec(String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')))?.[1]?.trim()
-  if (declared) {
-    const custom = normalize(declared.startsWith('/') ? declared : `${root}/${declared}`) + '/manifest.json'
-    if (await $.fs.exists(custom).catch(() => false)) return custom
-  }
+  const custom = `${targetFolder(root, String(await $.fs.read(`${root}/dbt_project.yml`).catch(() => '')))}/manifest.json`
+  if (await $.fs.exists(custom).catch(() => false)) return custom
   return manifestFile($, root)
 }
 
@@ -147,11 +135,10 @@ export async function manifestNodes($: EngineInterface, root: string): Promise<(
 
 /** The ephemeral models a node reads, directly or through other ephemeral ones: dbt writes their SQL into the node's own compiled SQL. */
 function ephemeralParents(loaded: Loaded, node: RawNode): RawNode[] {
-  const byId = new Map(loaded.nodes.map(one => [one.unique_id, one]))
   const found: RawNode[] = []
   const queue = [...(node.depends_on?.nodes ?? [])]
   for (const id of queue) {
-    const parent = byId.get(id)
+    const parent = loaded.byId.get(id)
     if (parent?.config?.materialized !== 'ephemeral' || found.includes(parent)) continue
     found.push(parent)
     queue.push(...(parent.depends_on?.nodes ?? []))
@@ -169,50 +156,53 @@ async function installPath($: EngineInterface, root: string): Promise<string> {
   return normalize(/^(?:\/|[A-Za-z]:)/.test(given) ? given : `${root}/${given}`)
 }
 
-/** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or a file it was built from is newer. `inputs` is when the project's settings and macros last changed. */
-async function compiledOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, node: RawNode, inputs: () => Promise<number>): Promise<string | null> {
+/** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or a file it was built from is newer. `scan` holds what is read from the project once for a whole graph. */
+async function compiledOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, node: RawNode, scan: Scan): Promise<string | null> {
   const relative = node.original_file_path
   if (!relative) return null
   // The model's own file and those of the ephemeral models inlined into it.
   let source = 0
-  const installed = await installPath($, root)
+  const installed = await scan.installed()
   for (const one of [node, ...ephemeralParents(loaded, node)]) if (one.original_file_path) source = Math.max(source, (await $.fs.stat(`${sourceRoot(root, own, installed, one)}/${one.original_file_path}`).catch(() => null))?.mtimeMs ?? 0)
   const file = `${dirname(loaded.manifest)}/compiled/${node.package_name ?? ''}/${relative}`
   const stat = await $.fs.stat(file).catch(() => null)
   if (stat && stat.kind === 'file') {
     if (source > stat.mtimeMs) return null
-    if ((await inputs()) > stat.mtimeMs) return null
+    if ((await scan.inputs()) > stat.mtimeMs) return null
     return String(await $.fs.read(file).catch(() => '')) || null
   }
   const code = node.compiled_code ?? node.compiled_sql
   if (typeof code !== 'string' || !code.trim()) return null
-  return source > loaded.mtimeMs || (await inputs()) > loaded.mtimeMs ? null : code
+  return source > loaded.mtimeMs || (await scan.inputs()) > loaded.mtimeMs ? null : code
 }
 
-/** `inputsChanged` for one graph: the folders are walked once, however many tables the graph reads. */
-function inputsOnce($: EngineInterface, root: string): () => Promise<number> {
+/** What one graph reads from the project more than once, each read once however many tables the graph holds: when its settings and macros last changed, and where packages are installed. */
+type Scan = { inputs: () => Promise<number>; installed: () => Promise<string> }
+
+function scanOf($: EngineInterface, root: string): Scan {
   let walked: Promise<number> | null = null
-  return () => (walked ??= inputsChanged($, root))
+  let folder: Promise<string> | null = null
+  return { inputs: () => (walked ??= inputsChanged($, root)), installed: () => (folder ??= installPath($, root)) }
 }
 
-function catalogOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, inputs: () => Promise<number>): Catalog {
+function catalogOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, scan: Scan): Catalog {
   return {
     find(parts, quoted) {
       // Where case can tell two tables apart, each side is read as the warehouse reads it: a name matching only in another case is another table, left external.
       const hits = (loaded.byRelation.get(key(parts)) ?? []).filter(hit => {
         if (!loaded.fold) return true
-        const written = quotedRelationParts(hit.relation_name ?? '').slice(-parts.length)
+        const written = nameParts(hit.relation_name ?? '').slice(-parts.length)
         return parts.every((part, at) => nameKey(part, quoted?.[at] ?? false, loaded.fold) === nameKey(written[at]!.part, written[at]!.quoted, loaded.fold))
       })
       return hits.length === 1 ? hits[0]! : null
     },
-    compiled: node => compiledOf($, loaded, root, own, node as RawNode, inputs),
+    compiled: node => compiledOf($, loaded, root, own, node as RawNode, scan),
   }
 }
 
-/** `root` is the project the graph was built from. */
+/** `root` is the project the graph was built from. `note` says where the compiled SQL was read when that is not where the plugin compiled it. */
 export type LocalGraph =
-  | { graph: SqlGraphView; root: string; brackets: boolean }
+  | { graph: SqlGraphView; root: string; brackets: boolean; note?: string }
   | { message: string }
   /** The manifest is over 4 MiB: the graph is not built here, and the caller may ask altimate-code. */
   | { tooLarge: true; message: string }
@@ -246,20 +236,23 @@ export async function localGraph($: EngineInterface, model: string, file: string
   }
   let compiled = false
   let sawModel = false
+  // Whether a compile that was started did not finish; otherwise the caller asked for none.
+  let refused = false
   let tooLargeRoot: string | null = null
   for (const root of folders) {
     const pkg = await projectName($, root)
-    const inputs = inputsOnce($, root)
+    const scan = scanOf($, root)
     /** The model in one manifest, with its compiled SQL when that is current. */
     const look = async (manifest: string) => {
       const read = await load($, manifest)
       if (read === 'large') return 'large' as const
       const node = read ? modelNode(read, model, pkg, file) : null
-      return { loaded: read, node, sql: read && node ? await compiledOf($, read, root, pkg, node, inputs) : null }
+      return { loaded: read, node, sql: read && node ? await compiledOf($, read, root, pkg, node, scan) : null }
     }
-    const build = async (seen: Exclude<Awaited<ReturnType<typeof look>>, 'large'>): Promise<LocalGraph> => {
-      const graph = await buildGraph(seen.sql!, model, seen.node!.unique_id, catalogOf($, seen.loaded!, root, pkg, inputs), seen.loaded!.brackets, seen.loaded!.fold)
-      return graph ? { graph, root, brackets: seen.loaded!.brackets } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
+    const build = async (seen: Exclude<Awaited<ReturnType<typeof look>>, 'large'>, note?: string): Promise<LocalGraph> => {
+      // The model is named as the manifest names it, not as it was typed (a path, another case).
+      const graph = await buildGraph(seen.sql!, seen.node!.name ?? model, seen.node!.unique_id, catalogOf($, seen.loaded!, root, pkg, scan), seen.loaded!.brackets, seen.loaded!.fold)
+      return graph ? { graph, root, brackets: seen.loaded!.brackets, ...(note ? { note } : {}) } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
     }
     // The project's own compiled SQL first.
     // Looked for again after a compile: a custom target-path has no manifest before it.
@@ -286,25 +279,35 @@ export async function localGraph($: EngineInterface, model: string, file: string
     }
     // Nothing to read, or it is older than the model's file: one compile of the model and its ancestors, then look again.
     if (options.compile === false) continue
-    if (!(await runDbtSubcommand($, root, 'compile', selectorOf(resolved, pkg, model)).catch(() => false))) continue
+    if (!(await runDbtSubcommand($, root, 'compile', selectorOf(resolved, pkg, model)).catch(() => false))) {
+      refused = true
+      continue
+    }
     compiled = true
     scratch = await compiledScratch($, root).catch(() => null)
-    if (!scratch) continue
-    const after = await look(`${scratch}/manifest.json`)
+    const after = scratch ? await look(`${scratch}/manifest.json`) : null
     if (after === 'large') {
       tooLargeRoot = root
       continue
     }
-    if (after.sql) return build(after)
-    if (after.node) sawModel = true
+    if (after?.sql) return build(after)
+    if (after?.node) sawModel = true
+    // An engine that ignores --target-path (dbt Fusion, dbt Cloud) writes the project's own target folder whatever folder was asked for: the compile worked, and its manifest is there.
+    if (!after?.loaded) {
+      const projects = await look(await manifestOf($, root))
+      if (projects === 'large') {
+        tooLargeRoot = root
+        continue
+      }
+      if (projects.sql) return build(projects, "Compiled SQL read from the project's own target folder: dbt wrote it there.")
+      if (projects.node) sawModel = true
+    }
   }
   if (tooLargeRoot) {
     return { tooLarge: true, message: `The manifest of ${tooLargeRoot} is over 4 MiB, more than /sql-graph can read: ${model} has no graph here.` }
   }
   if (compiled) return { message: `dbt compile ran, but ${model} has no compiled SQL: is it a model of this project?` }
-  return {
-    message: sawModel
-      ? `${model} has no current compiled SQL and dbt compile did not finish: run dbt compile, then /sql-graph ${model}.`
-      : `${model} is not in the project's manifest: run dbt compile, then /sql-graph ${model}.`,
-  }
+  if (!sawModel) return { message: `${model} is not in the project's manifest: run dbt compile, then /sql-graph ${model}.` }
+  const why = refused ? 'dbt compile did not finish (it failed, or another dbt command was running)' : 'dbt compile was not run here'
+  return { message: `${model} has no current compiled SQL and ${why}: run dbt compile, then /sql-graph ${model}.` }
 }

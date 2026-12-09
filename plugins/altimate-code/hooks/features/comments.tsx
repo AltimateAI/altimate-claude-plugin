@@ -11,6 +11,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import type { CommentsState, CommentsThread } from '../../types'
 import { later, runTool } from '../altimate-cli'
+import { appOnly } from '../dbt-mods-core'
 import { mustBePlaced, openTracked } from '../usage'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { BandUi, FeatureContext } from './index'
@@ -107,14 +108,15 @@ export function register(on: On, context: FeatureContext) {
         // Running the command again is how a missing tool is looked for again, after an update.
         await change($, current => ({ ...current, needs: null, note: null }))
         later($, () => open($))
-        return { text: 'Team comments opened in the side pane.' }
+        // On an app the pane opening is the feedback; the terminal keeps its line.
+        return (await appOnly($)) ? {} : { text: 'Comments opened in the side pane.' }
       } catch (error) {
         return { text: `Could not open team comments: ${String(error)}` }
       }
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
@@ -134,9 +136,9 @@ export function register(on: On, context: FeatureContext) {
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
-          <Text bold>Team comments{current.project ? ` · ${current.project}` : ''}</Text>
+          <Text bold>{PANE_TITLE}{current.project ? ` · ${current.project}` : ''}</Text>
           <Text dimColor>
-            {current.loading ? 'Loading…' : current.threads.length === 0 ? 'No open comments' : `${current.threads.length} open thread${current.threads.length === 1 ? '' : 's'}`}
+            {current.loading ? 'Loading…' : current.threads.length === 0 ? 'No open threads' : `${current.threads.length} open thread${current.threads.length === 1 ? '' : 's'}`}
           </Text>
           {current.root === null && <Text dimColor>No dbt project found yet.</Text>}
           {current.error && <Text color="warning">{current.error}</Text>}

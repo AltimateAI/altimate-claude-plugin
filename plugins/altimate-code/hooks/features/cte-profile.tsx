@@ -12,7 +12,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 import type { CteProfileState, CteRow, CteTier } from '../../types'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import { creditsRefusal, later, runTool } from '../altimate-cli'
-import { openTracked } from '../usage'
+import { mustBePlaced, openTracked } from '../usage'
 import { forgetModelFiles, lastRememberedModelFile, NOT_A_MODEL_FILE, nameOfPath, rememberModelFile, readsAtStart, resolveModelFile } from '../model-file'
 import { fileBrackets } from '../sql-graph-source'
 import { setStatusPart } from '../status-line'
@@ -182,7 +182,7 @@ function missingTool(text: string): boolean {
 }
 
 async function openPane($: EngineInterface) {
-  await openTracked($, 'profile_ctes', () => $.ui.open({ id: PANE, title: PANE_TITLE, ...PANE_SIZE, focus: true, closeOnEscape: true }))
+  mustBePlaced(await openTracked($, 'profile_ctes', () => $.ui.open({ id: PANE, title: PANE_TITLE, ...PANE_SIZE, focus: true, closeOnEscape: true })))
 }
 
 /** The model the command names, else the one last read or edited. */
@@ -353,7 +353,7 @@ export function register(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
@@ -372,7 +372,7 @@ export function register(on: On, context: FeatureContext) {
     const id = typeof element === 'string' && element.startsWith(ROW) ? element.slice(ROW.length) : null
     if (id !== null) await setState($, prev => (prev.selected === id || !prev.rows.some(row => rowId(row) === id) ? prev : { ...prev, selected: id, note: null }))
     return next(e)
-  })
+  }).catch(() => undefined)
 }
 
 const ROW = 'cte-row-'

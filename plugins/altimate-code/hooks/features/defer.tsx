@@ -9,7 +9,7 @@ import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallResult } from 'claude-code'
 
 import { later, runTool } from '../altimate-cli'
-import { appOnly } from '../dbt-mods-core'
+import { appOnly, projectDirOf } from '../dbt-mods-core'
 import { isApp } from '../desktop-kit'
 import { parseDbtCommand } from '../dbt-command'
 import { setStatusPart } from '../status-line'
@@ -146,6 +146,9 @@ const valueOfPrevious = (before: string) => {
   const prev = /(?:^|\s)-{1,2}([\w-]+)\s+$/.exec(before)
   return !!prev && !FLAG_ONLY.has(prev[1]!)
 }
+
+// The options of a dbt show that take their value as the next word.
+const VALUED = new Set(['--inline', '--select', '-s', '-m', '--models', '--exclude', '--selector', '--vars', '--args', '--limit', '--target', '-t'])
 
 /**
  * Whether the command's dbt runs in the project: `runsInProject`, with the folders it asks about checked
@@ -285,8 +288,9 @@ export function runsInProject(command: string, root: string, projectDir: string,
   // Only a single dbt invocation, with the project named inside it, is judged: elsewhere in the line it is another command's.
   if (invocations.length !== 1 || !before) return false
   if (named.some(match => match.index < first.start || match.index >= first.end)) return false
-  // Exactly the project: a folder below it may be a separate dbt project with its own settings.
-  return named.every(match => resolvePath(before!, match[1]!.replace(UNQUOTE, '')) === project)
+  // The folder dbt itself works in is the one the shared rule gives (the flag over the variable). Exactly the project: a folder below it may be a separate dbt project with its own settings.
+  const { dir: chosen } = projectDirOf(first.argv, first.env)
+  return chosen !== null && resolvePath(before, chosen) === project
 }
 
 /** The flags the state's override and answer lead to: the state dir only while defer is on. */
@@ -420,14 +424,14 @@ async function announceOn($: EngineInterface, state: DeferState) {
  * without a state folder it runs without defer).
  */
 export async function deferShowArgs($: EngineInterface, root: string, args: string[]): Promise<{ args: string[]; note: string | null; added: string[] }> {
-  const at = args.indexOf('show')
+  // The subcommand is the first `show` that is not the value of an option before it (`--target show show`).
+  const at = args.findIndex((word, i) => word === 'show' && !(i > 0 && VALUED.has(args[i - 1]!)))
   if (at < 0) return { args, note: null, added: [] }
   const state = await ensure($, false).catch(() => null)
   if (!state?.projectDir || state.projectDir.replace(/[\\/]+$/, '') !== root.replace(/[\\/]+$/, '')) return { args, note: null, added: [] }
   const options = effective(state)
   // A word that is the value of an option (inline SQL starting with "--target=prod") is not a flag.
-  const valued = new Set(['--inline', '--select', '-s', '-m', '--models', '--exclude', '--selector', '--vars', '--args', '--limit'])
-  const flagWords = args.filter((word, at) => !(at > 0 && valued.has(args[at - 1]!)))
+  const flagWords = args.filter((word, at) => !(at > 0 && VALUED.has(args[at - 1]!)))
   const has = (names: string[]) => flagWords.some(word => names.some(name => word === name || word.startsWith(`${name}=`)))
   // A replay that keeps a target of its own runs somewhere the notice would not name.
   const ownTarget = has(['--target', '-t']) || flagWords.some(word => /^-t.+/.test(word))
@@ -494,7 +498,7 @@ export function register(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 
   on('command.run', { command: 'target' }, async ($, e, next) => {
     // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
@@ -523,7 +527,7 @@ export function register(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 }
 
 /** After the session started: registers the commands. The project's setting is read when first needed. */

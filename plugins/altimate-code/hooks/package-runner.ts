@@ -22,6 +22,11 @@ export async function projectName($: EngineInterface, root: string): Promise<str
 // The project below a package's folder that installs it, by package folder: found once a session.
 const runners = new Map<string, Promise<string | null>>()
 
+/** Forgets the projects found so far, so a runner installed since is found: a Refresh calls it with the other caches it clears. */
+export function forgetRunners() {
+  runners.clear()
+}
+
 /**
  * A dbt project in a folder below `root`, a level or two down (a package's `integration_tests`), whose
  * packages.yml or dependencies.yml installs `root` itself by a local path (`local: ../`). That is where dbt is run

@@ -21,6 +21,7 @@ import { emptyState, isApp, paneHeader, section } from '../desktop-kit'
 import { nextCheckOf, type CheckLanded } from '../dbt-mods'
 import { setStatusPart } from '../status-line'
 import { mustBePlaced } from '../usage'
+import { walkFiles } from '../walk-files'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
 import type { BandUi, FeatureContext } from './index'
 
@@ -54,7 +55,7 @@ let saidOldReach = false
 let saidOldCoverage = false
 // Columns the pane's Apply asked Claude to write a description for, with the description asked for, so that
 // writing is not offered again (once each, and only that text: a different description written to the same
-// column later is a new one; whatever Apply's turn does not write stays until the session starts again).
+// column later is a new one; whatever Apply's turn does not write stays until the session starts again or ends).
 const applied = new Map<string, string>()
 // How many downstream columns this session's Apply presses asked Claude to copy a description to.
 let copiedThisSession = 0
@@ -367,8 +368,13 @@ function pickColumns({ out, models }: ColumnScan, pick?: VersionPick): ReturnTyp
   // A versioned model is described by one version: the one the caller resolved, else the model's declared latest, else its highest.
   // That version's own list of a column replaces the model's (its description may be none); a column it does not list keeps the model's.
   const chosen = new Map<string, string | null>()
+  // Versions and records by model, indexed once so a pick does not scan every model for every column.
+  const versionsOf = new Map<string, string[]>()
+  for (const one of out) if (one.v !== null) versionsOf.set(one.model, [...(versionsOf.get(one.model) ?? []), one.v])
+  const recOf = new Map<string, (typeof models)[number]>()
+  for (const rec of models) if (!recOf.has(rec.model)) recOf.set(rec.model, rec)
   for (const rec of models) {
-    const seen = new Set([...rec.versions, ...out.filter(one => one.model === rec.model && one.v !== null).map(one => one.v!)])
+    const seen = new Set([...rec.versions, ...(versionsOf.get(rec.model) ?? [])])
     const wanted = pick && sameName(pick.model, rec.model) && pick.version != null ? String(pick.version) : null
     // dbt orders versions as numbers when all are numeric, else as strings.
     const numeric = [...seen].every(v => v.trim() !== '' && Number.isFinite(Number(v)))
@@ -378,7 +384,7 @@ function pickColumns({ out, models }: ColumnScan, pick?: VersionPick): ReturnTyp
   const own = new Set(out.filter(one => one.v !== null && one.v === chosen.get(one.model)).map(one => `${one.model}\0${one.column}`))
   // A column the chosen version's include/exclude rule leaves out is not inherited from the model's list.
   const inherits = (one: (typeof out)[number]) => {
-    const rule = models.find(rec => rec.model === one.model)?.rules.find(r => r.v !== null && r.v === chosen.get(one.model))
+    const rule = recOf.get(one.model)?.rules.find(r => r.v !== null && r.v === chosen.get(one.model))
     if (!rule || (rule.include === null && rule.exclude.length === 0)) return true
     return (rule.include === null || rule.include === 'all' || rule.include.includes(one.column)) && !rule.exclude.includes(one.column)
   }
@@ -485,25 +491,18 @@ async function loadManifest($: EngineInterface, path: string): Promise<LoadedMan
 type SchemaScan = { paths: string[] | null; read: Map<string, { text: string } | null>; parsed: ParseCache }
 const newScan = (): SchemaScan => ({ paths: null, read: new Map(), parsed: new Map() })
 
+/**
+ * The files matching `wanted` under the project's folders, folder by folder. Only folders and matching files count
+ * against the budget: a folder of many SQL files does not hide the schema or doc file beside it.
+ */
+async function walkProjectFiles($: EngineInterface, root: string, folders: string[], wanted: RegExp, limit: number): Promise<string[]> {
+  const queue = folders.map(folder => `${root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
+  return walkFiles($, queue, { budget: limit, counts: entry => entry.kind === 'dir' || wanted.test(entry.name), skipDir: name => /^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(name) })
+}
+
 /** The schema file in the model folders that describes the column, for a model whose manifest has no patch_path or an out-of-date one. */
 async function schemaFileWith($: EngineInterface, project: Project, model: string, column: string, scan: SchemaScan = newScan(), version?: string | number | null): Promise<{ path: string; text: string } | null> {
-  if (!scan.paths) {
-    scan.paths = []
-    const queue = project.models.map(folder => `${project.root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
-    // Only folders and yml files count against the budget: a folder of many SQL files does not hide the schema file beside it.
-    let budget = 400
-    while (queue.length > 0 && budget > 0) {
-      const dir = queue.shift()!
-      for (const entry of await $.fs.list(dir).catch(() => [])) {
-        if (entry.kind !== 'dir' && !/\.ya?ml$/i.test(entry.name)) continue
-        if (--budget < 0) break
-        const path = `${dir}/${entry.name}`
-        if (entry.kind === 'dir') {
-          if (!/^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(entry.name)) queue.push(path)
-        } else scan.paths.push(path)
-      }
-    }
-  }
+  if (!scan.paths) scan.paths = await walkProjectFiles($, project.root, project.models, /\.ya?ml$/i, 400)
   // A file that describes the column wins; else the first that lists it without a description, which says the column has none now.
   let listed: { path: string; text: string } | null = null
   for (const path of scan.paths) {
@@ -527,22 +526,9 @@ function listsColumn(yamlText: string, model: string, column: string, cache?: Pa
 /** The text of the doc blocks the project's .md files define, by name (read only when the manifest does not have the block). */
 async function docFileBlocks($: EngineInterface, root: string, folders: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  const queue = folders.map(folder => `${root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
-  let budget = 300
-  while (queue.length > 0 && budget > 0) {
-    const dir = queue.shift()!
-    for (const entry of await $.fs.list(dir).catch(() => [])) {
-      // Only folders and .md files count against the budget: a folder of many SQL files does not hide the doc file beside it.
-      if (entry.kind !== 'dir' && !/\.md$/i.test(entry.name)) continue
-      if (--budget < 0) break
-      const path = `${dir}/${entry.name}`
-      if (entry.kind === 'dir') {
-        if (!/^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(entry.name)) queue.push(path)
-      } else {
-        const text = String((await $.fs.read(path).catch(() => '')) ?? '')
-        for (const match of text.matchAll(DOC_BLOCK)) out.set(match[1]!, match[2]!.trim())
-      }
-    }
+  for (const path of await walkProjectFiles($, root, folders, /\.md$/i, 300)) {
+    const text = String((await $.fs.read(path).catch(() => '')) ?? '')
+    for (const match of text.matchAll(DOC_BLOCK)) out.set(match[1]!, match[2]!.trim())
   }
   return out
 }
@@ -1362,8 +1348,8 @@ function traceColumn(graph: SqlGraphView, id: string, column: string, brackets: 
   if (analysis.uncertain || analysis.derived || analysis.sets || !analysis.items) return null
   // A table function in FROM or JOIN is not a table the graph's reader lists: the block's other reads would look like all of them.
   if ((brackets ? FUNCTION_READ.names : FUNCTION_READ.plain).test(blanked(at.sql, brackets))) return null
-  const stars = analysis.items.filter(one => one.star !== null)
-  const named = analysis.items.filter(one => one.star === null && sameName(one.name, column))
+  const stars = analysis.items.filter(one => one.star)
+  const named = analysis.items.filter(one => !one.star && sameName(one.name, column))
   // The block's columns are known (the graph leaves them all out when any is not) and name this one once; or they are unknown and
   // the column can only come through an unmodified star of the model's own final select, whose source table's own columns settle it
   // at the end of the trace. A block's own column list (`with c(a, b) as ...`) renames columns the graph does not mark when they
@@ -1404,8 +1390,8 @@ function traceColumn(graph: SqlGraphView, id: string, column: string, brackets: 
     // Only an unqualified star over one table, or a star qualified by one table's name or alias, tells which table passes it on.
     const hit = new Set<(typeof reads)[number]>()
     for (const star of stars) {
-      if (star.star === '') for (const one of reads) hit.add(one)
-      else for (const one of reads) if ((one.alias ? one.alias : one.parts[one.parts.length - 1]!).toLowerCase() === star.star!.split('.').pop()!.toLowerCase()) hit.add(one)
+      const table = star.qualifier?.parts.at(-1)?.toLowerCase()
+      for (const one of reads) if (table === undefined || (one.alias ? one.alias : one.parts[one.parts.length - 1]!).toLowerCase() === table) hit.add(one)
     }
     if (hit.size !== 1) return null
     read = [...hit][0]
@@ -1451,7 +1437,7 @@ async function lineageParent($: EngineInterface, project: Project, node: RawNode
 type Upstream = { model: string; column: string; raw: string; file: string; candidate: DocsCandidate }
 
 /** The columns this one comes from, with the description each has now (the schema file beats the older manifest), and the models that have a column of this name but that the SQL does not settle. */
-async function upstreamOf($: EngineInterface, project: Project, manifest: LoadedManifest, node: RawNode, column: string): Promise<{ found: Upstream[]; unsure: string[] }> {
+async function upstreamOf($: EngineInterface, project: Project, manifest: LoadedManifest, node: RawNode, column: string, scan: SchemaScan): Promise<{ found: Upstream[]; unsure: string[] }> {
   const parents: RawNode[] = []
   for (const id of node.depends_on?.nodes ?? []) {
     const parent = manifest.nodes[id]
@@ -1462,15 +1448,15 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
     const patch = patchFileOf(project, parent)
     const text = patch ? await $.fs.read(patch).catch(() => null) : null
     let yaml = text != null ? String(text) : null
-    let written = yaml != null ? describedColumns(yaml, pickOf(parent)).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
+    let written = yaml != null ? describedColumns(yaml, pickOf(parent), scan.parsed).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
     let file = patch
     if (!written && inProject(project, parent)) {
       // A description added to a schema file after the last compile: the manifest does not know the file yet.
-      const found = await schemaFileWith($, project, parent.name!, wanted, undefined, parent.version)
+      const found = await schemaFileWith($, project, parent.name!, wanted, scan, parent.version)
       if (found) {
         file = found.path
         yaml = found.text
-        written = describedColumns(found.text, pickOf(parent)).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted))
+        written = describedColumns(found.text, pickOf(parent), scan.parsed).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted))
       }
     }
     const known = columnOf(parent, wanted)
@@ -1491,9 +1477,10 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
 
 /** `/propagate model.column`: that column's description and where it can go, for any column, written this session or not. */
 async function propagateColumn($: EngineInterface, arg: string): Promise<string> {
-  const spelled = /^`?([^\s.`]+)\.([^\s`]+?)`?$/.exec(arg.trim())
+  // The argument may be quoted or in backticks; `model.v2.column` names version 2 of a versioned model.
+  const spelled = /^([^\s.]+?)(?:\.v(\d+))?\.([^\s]+)$/.exec(arg.trim().replace(/^(["'`])(.*)\1$/, '$2'))
   if (!spelled) return `Say which column: /propagate model.column, for example /propagate stg_orders.status.`
-  const [, model, column] = spelled as unknown as [string, string, string]
+  const [, model, wantedVersion, column] = spelled as unknown as [string, string, string | undefined, string]
   // Taken before anything is awaited: a request that starts later is the newer one, however long this one's discovery takes.
   const mine = ++propagateSeq
   const heldIn = conversation
@@ -1578,22 +1565,29 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     await showStatus($)
   }
   const models = Object.values(manifest.nodes).filter(node => node.resource_type === 'model' && (!project.package || node.package_name === project.package))
-  const node = newestOf(models.filter(one => one.name === model)) ?? newestOf(models.filter(one => sameName(one.name ?? '', model)))
+  const ofVersion = (one: RawNode) => wantedVersion === undefined || String(one.version) === wantedVersion
+  const node = newestOf(models.filter(one => one.name === model && ofVersion(one))) ?? newestOf(models.filter(one => sameName(one.name ?? '', model) && ofVersion(one)))
+  if (!node && wantedVersion !== undefined && models.some(one => sameName(one.name ?? '', model))) {
+    const have = models.filter(one => sameName(one.name ?? '', model) && one.version != null).map(one => `v${one.version}`)
+    return `${model} has no version ${wantedVersion}${have.length ? `: it has ${have.join(', ')}` : ''}.`
+  }
   if (!node) {
     const near = closest(model, models.map(one => one.name ?? ''))
     return `No model ${model}${near ? `; did you mean ${near}.${column}?` : `: the project has ${models.length} models, e.g. ${models.slice(0, 4).map(one => one.name).join(', ')}.`}`
   }
   const ownName = node.name!
+  // One walk of the schema folders, and each file read and parsed once, for every lookup of this request.
+  const scan = newScan()
   let patch = patchFileOf(project, node)
   let yamlText = patch ? await $.fs.read(patch).catch(() => null) : null
-  let written = yamlText ? describedColumns(yamlText, pickOf(node)).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
+  let written = yamlText ? describedColumns(yamlText, pickOf(node), scan.parsed).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
   if (!written) {
     // A description added to a schema file after the last compile: the manifest does not know the file yet.
-    const found = await schemaFileWith($, project, ownName, column, undefined, node.version)
+    const found = await schemaFileWith($, project, ownName, column, scan, node.version)
     if (found) {
       patch = found.path
       yamlText = found.text
-      written = describedColumns(found.text, pickOf(node)).find(one => sameName(one.model, ownName) && sameName(one.column, column))
+      written = describedColumns(found.text, pickOf(node), scan.parsed).find(one => sameName(one.model, ownName) && sameName(one.column, column))
     }
   }
   const known = columnOf(node, column)
@@ -1607,7 +1601,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const raw = yamlText != null ? (written?.description ?? '') : collapse(known?.description ?? '')
   if (!raw) {
     if (!current()) return `${ownName}.${column2}: a newer /propagate request replaced this one.`
-    const { found: parents, unsure } = await upstreamOf($, project, manifest, node, column2)
+    const { found: parents, unsure } = await upstreamOf($, project, manifest, node, column2, scan)
     const above = parents.filter(one => one.raw)
     for (const one of parents) if (!one.raw) await dropChosen(one.model, one.column)
     await dropChosen(ownName, column2)
@@ -1667,7 +1661,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     return [head, `${UNRATED[0]!.toUpperCase()}${UNRATED.slice(1)}`, ...tail].join('\n')
   }
   if (!rows.length) {
-    const { found: above, unsure } = await upstreamOf($, project, manifest, node, column2)
+    const { found: above, unsure } = await upstreamOf($, project, manifest, node, column2, scan)
     if (!above.length && unsure.length) {
       const doubt = `${label} is the end of its chain, but I can't tell which model ${column2} comes from (${unsure.join(' or ')}), so nothing is offered.`
       for (const name of unsure) await dropChosen(name, column2)
@@ -1751,7 +1745,7 @@ export function register(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
@@ -1847,6 +1841,7 @@ export async function sessionEnd($: EngineInterface, e: Args<'session.end'>) {
   note = null
   shownText.clear()
   chosen.clear()
+  applied.clear()
   conversation++
   latestEdit.clear()
   // A coverage read still running belongs to the conversation that ended (a /clear has no session start).

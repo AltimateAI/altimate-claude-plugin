@@ -62,6 +62,8 @@ type Options = {
   /** The conversation's first launch (`usage().startedAt`) and its prompts so far. */
   conversation?: () => number
   turns?: () => number
+  /** Holds a read of the saved task after it took the text, while the returned promise is pending; undefined lets it through. */
+  holdTaskRead?: () => Promise<void> | undefined
   /** Holds each dbt process until it is released. */
   dbtHold?: () => Promise<void> | undefined
   /** The CLI's whole answer for a call, in place of the usual one. */
@@ -130,10 +132,16 @@ async function start($: any, on: any, options: Options = {}) {
     }
     return { value: [...names].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 1, isLink: false })) }
   })
-  on('fs.read', (_: unknown, e: { path: string }) => {
+  on('fs.read', async (_: unknown, e: { path: string }) => {
     reads.push(e.path)
+    if (e.path === TASK_FILE && options.holdTaskRead) {
+      // The text is taken first, so a write that lands while the read is held is not seen by it.
+      const text = writes.get(e.path)
+      await options.holdTaskRead()
+      if (text !== undefined) return { value: text }
+    }
     if (options.readFails?.().includes(e.path)) throw new Error(`EIO ${e.path}`)
-    if (e.path === MANIFEST) throw new Error('over 4 MiB')
+    if (e.path === MANIFEST && !options.small?.includes(MANIFEST)) throw new Error('over 4 MiB')
     if (e.path in files) return { value: files[e.path] }
     if (writes.has(e.path)) return { value: writes.get(e.path) }
     throw new Error(`ENOENT ${e.path}`)
@@ -457,7 +465,7 @@ test('a plan going up for approval: the models it names, at the model level, wit
     ['model.shop.stg_payments', undefined, MANIFEST],
   ])
   expect(logs.filter(one => one.includes('Before this plan'))).toEqual([])
-  expect(toasts).toContain('◆ Plan touches 2 dbt models: fct_orders (6 downstream), stg_payments (6 downstream)')
+  expect(toasts).toContain('◆ Before this plan · it names 2 dbt models, nothing has changed yet; fct_orders · 6 downstream models · 12 tests · no exposures declared; stg_payments · 6 downstream models · 12 tests · no exposures declared')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: 'fct_orders · 6 downstream models · 12 tests · no exposures declared' })).toBeDefined()
   expect(mcpAsked).toEqual([])
@@ -902,6 +910,18 @@ test('a package repo with a manifest small enough to read: each project\'s chang
   await $.command.run({ command: 'lineage-report', args: 'fct_orders.revenue' } as any)
   expect(tools.filter(one => one.direction).map(one => one.model)).toEqual(['model.shop.fct_orders.v1', 'model.shop.fct_orders.v1'])
 })
+
+for (const [adapter, columns] of [['sqlserver', ['y']], ['postgres', ['order_id']]] as const) {
+  test(`a manifest for ${adapter}: a [bracketed] name is ${adapter === 'sqlserver' ? 'one select item, so the changed column is y' : 'not read as one, so the column found is another'}`, async ($, on) => {
+    const sql = 'select\n  [a(b] as x,\n  order_id as y\nfrom {{ ref("int_orders") }}\n'
+    const manifest = { metadata: { adapter_type: adapter }, nodes: { 'model.shop.fct_orders': { unique_id: 'model.shop.fct_orders', resource_type: 'model', name: 'fct_orders', original_file_path: 'models/fct_orders.sql', depends_on: { nodes: [] }, config: {}, columns: {} } }, sources: {}, exposures: {}, parent_map: {}, child_map: {} }
+    const { turn, tools } = await start($, on, { small: [MANIFEST], extra: { [MANIFEST]: JSON.stringify(manifest), [MODEL]: sql } })
+    await turn('t1', async () => {
+      await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'order_id as y', new_string: 'order_id * 2 as y' })
+    })
+    expect([...new Set(tools.filter(one => one.direction === 'downstream' && one.column).map(one => one.column))]).toEqual(columns)
+  })
+}
 
 test('a task\'s report traces each of two same-named models, the package\'s and integration_tests\', with its own id both ways', async ($, on) => {
   const RUNNER = `${ROOT}/integration_tests`
@@ -1477,6 +1497,38 @@ test('desktop: a compile that finishes after Dismiss does not draw or save the d
   await finish()
   expect(JSON.parse(writes.get(TASK_FILE)!).view).toBeUndefined()
   expect(JSON.parse(writes.get(TASK_FILE)!).manifests[ROOT]).toBeNull()
+  await band.unmount()
+})
+
+test('desktop: a Dismiss that comes after the compile read the saved task is not undone by the compile\'s write', async ($, on) => {
+  let held = false
+  let release = () => {}
+  const gate = new Promise<void>(resolve => (release = resolve))
+  const holdTaskRead = () => {
+    if (!held) return undefined
+    held = false
+    return gate
+  }
+  const { writes, turn, clock } = await start($, on, { openers: { dbt: 0 }, holdTaskRead, impact: args => (args.column ? { column_answer: args.direction === 'upstream' ? PARSE_ONLY_UP : PARSE_ONLY_ANSWER } : {}) })
+  await turn('t1', async () => {
+    await $.tool.call({ tool: 'Edit', file_path: MODEL, old_string: 'sum(amount) as revenue', new_string: 'sum(amount) * 2 as revenue' })
+  })
+  // The summary is saved with its view; the compile then reads it and waits.
+  expect(JSON.parse(writes.get(TASK_FILE)!).view).toBeDefined()
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  held = true
+  const compile = band.press({ key: 'lineage-summary-compile' })
+  await clock.settle()
+  await band.press({ key: 'lineage-summary-dismiss' })
+  await clock.settle()
+  release()
+  await compile
+  await clock.settle()
+  const saved = JSON.parse(writes.get(TASK_FILE)!)
+  expect(saved.view).toBeUndefined()
+  expect(saved.conversation).toBeUndefined()
+  expect(saved.turns).toBeUndefined()
+  expect(saved.manifests[ROOT]).toBeNull()
   await band.unmount()
 })
 

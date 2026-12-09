@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
 import { orderNodes } from './features/sql-graph'
-import { buildGraph } from './sql-graph-local'
-import { cellWidth, fit, collapseBlankLines, blanked, bracketNames, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
+import { analyse, buildGraph } from './sql-graph-local'
+import { cellWidth, fit, collapseBlankLines, blanked, bracketNames, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, jinjaEnd, jinjaSpans, laneRows, nameParts, shortPath, tableLines, withoutJinja, wrapSql } from './sql-graph-view'
 
 const node = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, name: id, type, sql: '', columns: [], ...extra })
 // A model with two refs, four CTEs, a group by and a left join, and the final select.
@@ -430,4 +430,43 @@ test('a config hook holding its own {{ }} does not hide the CTEs after it', () =
   expect(blanked(sql)).toHaveLength(sql.length)
   expect(cteSpan(sql, 'a')).not.toBeNull()
   expect(cteSpan(sql, 'b')).not.toBeNull()
+})
+
+test('separate literals that hold a matching opener and closer are not one Jinja block', () => {
+  for (const [open, close] of [['{{', '}}'], ['{%', '%}'], ['{#', '#}']]) {
+    const sql = `select '${open}' as opening, '${close}' as closing`
+    expect(jinjaSpans(sql)).toEqual([])
+    expect(withoutJinja(sql)).toBe(sql)
+    expect(analyse(sql).items?.map(item => item.name)).toEqual(['opening', 'closing'])
+    expect(blanked(sql)).toHaveLength(sql.length)
+  }
+  // The same in a double-quoted name, and with a real block after them.
+  expect(jinjaSpans('select "{{" as a, "}}" as b')).toEqual([])
+  const real = "select '{{' as a, '}}' as b, {{ ref('x') }} as c"
+  expect(jinjaSpans(real)).toEqual([[real.indexOf('{{ ref'), real.length - ' as c'.length]])
+  // Genuine Jinja inside a string is still Jinja.
+  expect(jinjaSpans("select '{{ var(\"x\") }}' as v")).toHaveLength(1)
+  expect(jinjaSpans("select '{{ var('x') }}' as v")).toHaveLength(1)
+})
+
+test('a } or %} inside a dict literal of a Jinja tag does not end the block early', () => {
+  for (const tag of ["{{ {'a': {'b': 1}} }}", "{{ {'a': 1}.get('a') }}", "{% set d = {'a': {'b': 1}} %}", '{{ {} }}', "{{ {'a': {'b': {}}}['a'] }}", "{{ {'a': 5 % 2} }}"]) {
+    expect(jinjaEnd(tag, 0)).toBe(tag.length)
+    expect(jinjaEnd(`${tag} x`, 0)).toBe(tag.length)
+  }
+  // A closed block and an unclosed one next to each other are still told apart.
+  expect(jinjaEnd("{{ {'a': 1} }} {{ b", 0)).toBe("{{ {'a': 1} }}".length)
+  expect(jinjaEnd('{{ unclosed', 0)).toBe(2)
+  expect(withoutJinja("select {{ {'a': {'b': 1}} }} as x, y from t")).toBe('select   as x, y from t')
+})
+
+test('withoutJinja replaces each block and comment with one space', () => {
+  expect(withoutJinja('select {{ x }}1 {# note #}from t {% if a %}and b{% endif %}')).toBe('select  1  from t  and b ')
+})
+
+test('a name is split into its parts, with whether each was quoted', () => {
+  expect(nameParts('"db"."my.schema".t')).toEqual([{ part: 'db', quoted: true }, { part: 'my.schema', quoted: true }, { part: 't', quoted: false }])
+  expect(nameParts('`proj.data.t`')).toEqual([{ part: 'proj', quoted: true }, { part: 'data', quoted: true }, { part: 't', quoted: true }])
+  expect(nameParts('[a]]b].c')).toEqual([{ part: 'a]b', quoted: true }, { part: 'c', quoted: false }])
+  expect(nameParts('"a""b" . c')).toEqual([{ part: 'a"b', quoted: true }, { part: 'c', quoted: false }])
 })

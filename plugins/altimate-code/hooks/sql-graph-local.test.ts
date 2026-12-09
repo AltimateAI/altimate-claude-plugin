@@ -164,7 +164,7 @@ test('a recursive block sees itself, and a block never reads one defined after i
 })
 
 test('a comment inside a select list or a quoted name with SQL words in it never changes what is read or counted', () => {
-  expect(analyse('select * /* note */ from a').items).toEqual([{ star: '', modified: false, name: '*', expression: null }])
+  expect(analyse('select * /* note */ from a').items).toEqual([{ star: true, modified: false, name: '*', expression: null }])
   expect(analyse('select 1 as x -- from phantom\n from "from phantom"').reads.map(read => read.parts)).toEqual([['from phantom']])
   expect(analyse('select "a, b" as c from t').items!.map(item => item.name)).toEqual(['c'])
 })
@@ -174,6 +174,29 @@ test('every relation of a comma list is read, and a name a nested WITH defines i
   const nested = analyse('select * from (with inner_one as (select 1 as a) select a from inner_one) s')
   expect(nested.reads.map(read => read.parts.join('.'))).not.toContain('inner_one')
   expect(nested.derived).toBe(true)
+})
+
+test('a quoted column-list name that holds a comma or a parenthesis is one name', () => {
+  const ctes = parseStatement('with a ("x,y", z, "p)q") as (select 1, 2, 3) select * from a')!.ctes
+  expect(ctes[0]!.names).toEqual(['x,y', 'z', 'p)q'])
+})
+
+test('a table named "lateral" in quotes is a table; the LATERAL keyword is not', () => {
+  const read = (sql: string) => analyse(sql).reads.map(one => one.parts.join('.'))
+  expect(read('select * from "lateral"')).toEqual(['lateral'])
+  expect(read('select * from a join "Lateral" l on true')).toEqual(['a', 'Lateral'])
+  expect(analyse('select * from a, lateral flatten(input => a.x) f').uncertain).toBe(true)
+  expect(read('select * from a, lateral flatten(input => a.x) f')).toEqual(['a'])
+})
+
+test('as of and at(...) after a table are time travel, not an alias', () => {
+  const alias = (sql: string) => analyse(sql).reads.map(one => [one.parts.join('.'), one.alias])
+  expect(alias("select * from t as of timestamp '2020-01-01'")).toEqual([['t', null]])
+  expect(alias("select * from t at(timestamp => '2020-01-01'::timestamp) x")).toEqual([['t', null]])
+  expect(alias('select * from t before (statement => \'q\') join u as v on true')).toEqual([['t', null], ['u', 'v']])
+  expect(alias('select * from a, t as of timestamp x')).toEqual([['a', null], ['t', null]])
+  // Ordinary aliases, with and without `as`, are kept.
+  expect(alias('select * from t as x, u y')).toEqual([['t', 'x'], ['u', 'y']])
 })
 
 test('a CTE column list names the columns; one that does not match the select list shows none; a union by name shows none', async () => {
@@ -325,9 +348,9 @@ test('a CTE is bound as the warehouse reads names: Postgres keeps a quoted name 
   expect(await bound('with "Foo" as (select 1 as x) select * from Foo', 'lower')).toEqual(['rel:foo'])
   expect(await bound('with Foo as (select 1 as x) select * from "Foo"', 'lower')).toEqual(['rel:Foo'])
   expect(await bound('with "Foo" as (select 1 as x) select * from "Foo"', 'lower')).toEqual(['cte:Foo'])
-  expect(await bound('with Foo as (select 1 as x) select * from foo', 'lower')).toEqual(['cte:Foo'])
-  expect(await bound('with "Foo" as (select 1 as x) select * from Foo', null)).toEqual(['cte:Foo'])
-  expect(await bound('with Foo as (select 1 as x) select * from "Foo"', null)).toEqual(['cte:Foo'])
+  expect(await bound('with Foo as (select 1 as x) select * from foo', 'lower')).toEqual(['cte:foo'])
+  expect(await bound('with "Foo" as (select 1 as x) select * from Foo', null)).toEqual(['cte:foo'])
+  expect(await bound('with Foo as (select 1 as x) select * from "Foo"', null)).toEqual(['cte:foo'])
   // Snowflake raises an unquoted name to upper case: a quoted upper-case CTE is the unquoted one, a quoted lower-case one is not.
   expect(await bound('with "FOO" as (select 1 as x) select * from foo', 'upper')).toEqual(['cte:FOO'])
   expect(await bound('with "foo" as (select 1 as x) select * from foo', 'upper')).toEqual(['rel:FOO'])
@@ -339,10 +362,24 @@ test('a quoted CTE read by a later CTE, or by itself when recursive, is the CTE 
   expect(into(lower, 'cte:b')).toEqual(['cte:Foo'])
   expect(names(lower).filter(id => id.startsWith('rel:'))).toEqual([])
   const upper = await graph('with "foo" as (select 1 as x), b as (select * from "foo") select * from b', 'upper')
-  expect(into(upper, 'cte:b')).toEqual(['cte:foo'])
+  expect(into(upper, 'cte:B')).toEqual(['cte:foo'])
   expect(names(upper).filter(id => id.startsWith('rel:'))).toEqual([])
   const recursive = await graph('with recursive "Foo" as (select 1 as x union all select x + 1 from "Foo" where x < 3) select * from "Foo"', 'lower')
   expect(names(recursive).filter(id => id.startsWith('rel:'))).toEqual([])
+})
+
+test('two CTEs that differ only in quoting are two nodes, and the final select reads the one it names', async () => {
+  const sql = 'with Foo as (select 1 as x), "Foo" as (select 2 as y) select * from "Foo"'
+  const lower = (await buildGraph(sql, 'm', undefined, catalog, false, 'lower'))!
+  expect(lower.nodes.filter(node => node.type === 'cte').map(node => [node.id, node.sql, node.columns.map(column => column.name)])).toEqual([
+    ['cte:foo', 'select 1 as x', ['x']],
+    ['cte:Foo', 'select 2 as y', ['y']],
+  ])
+  expect(into(lower, 'final')).toEqual(['cte:Foo'])
+  // Snowflake: the unquoted name is raised to upper case, a quoted lower-case one is another name.
+  const upper = (await buildGraph('with foo as (select 1 as x), "foo" as (select 2 as y) select * from "foo"', 'm', undefined, catalog, false, 'upper'))!
+  expect(upper.nodes.filter(node => node.type === 'cte').map(node => [node.id, node.sql])).toEqual([['cte:FOO', 'select 1 as x'], ['cte:foo', 'select 2 as y']])
+  expect(into(upper, 'final')).toEqual(['cte:foo'])
 })
 
 test('two relations that differ only in a quoted name\'s case are two nodes on Postgres, one elsewhere', async () => {

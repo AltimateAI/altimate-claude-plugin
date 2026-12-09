@@ -6,6 +6,7 @@ import type { EngineInterface } from 'claude-code'
 import type { DbtFailure, DoctorCheck, ModelContext, QueryResult } from '../types'
 import { isDbtSubcommand, parseDbtCommand, type DbtInvocation } from './dbt-command'
 import { withoutComment } from './lineage-graph'
+import { cellFit, cells } from './query-wide'
 import { normalize } from './package-runner'
 
 const ANSI = /\u001b\[[0-9;]*m/g
@@ -775,6 +776,9 @@ export const sameFailure = (a: DbtFailure, b: DbtFailure): boolean => {
 
 export const isVersioned = (failure: DbtFailure): boolean => failure.kind === 'model' && !failure.id.includes('@') && failure.id.split('.').length >= 4
 
+// A line that starts the next thing in dbt's text: an error block, a failed test, the closing summary.
+const ERROR_BLOCK_END = /^\s*(?:\d\d:\d\d:\d\d\s+)?(?:(?:Compilation|Database|Runtime|Parsing) Error\b|Failure in test\b|Done\.)/
+
 /** The failed nodes a dbt command's own text names: what the run_results.json the command wrote does not hold (another invocation's failures, a parse error that wrote none). */
 export function failuresFromText(output: string): DbtFailure[] {
   const text = stripAnsi(logText(output))
@@ -784,13 +788,16 @@ export function failuresFromText(output: string): DbtFailure[] {
   for (let match = block.exec(text); match; match = block.exec(text)) {
     const kind = match[2] ?? 'project'
     const name = match[3] ?? 'project'
-    const after = text.slice(match.index + match[0].length).split('\n').slice(1, 6)
-    const message = after
-      .map(line => line.replace(/^\s*\d\d:\d\d:\d\d\s+/, '').trim())
-      .filter(Boolean)
-      .join('\n')
+    // The message is the lines under the heading up to five, ending at a blank line or the next heading (another error, a failed test, the summary).
+    const message: string[] = []
+    for (const line of text.slice(match.index + match[0].length).split('\n').slice(1)) {
+      if (message.length === 5 || ERROR_BLOCK_END.test(line)) break
+      const plain = line.replace(/^\s*\d\d:\d\d:\d\d\s+/, '').trim()
+      if (plain) message.push(plain)
+      else if (message.length > 0) break
+    }
     // dbt's error for a profiles.yml it could not read is a project error; its lines quote the file.
-    const failure: DbtFailure = { id: `${kind}.${name}${match[4] ? `@${match[4]}` : ''}`, name, kind, status: 'error', message: `${match[1]} Error\n${unreadable && kind === 'project' ? PROFILES_UNREADABLE : scrubDbt(message, false)}`.slice(0, 2000), path: match[4] ?? null, failures: null }
+    const failure: DbtFailure = { id: `${kind}.${name}${match[4] ? `@${match[4]}` : ''}`, name, kind, status: 'error', message: `${match[1]} Error\n${unreadable && kind === 'project' ? PROFILES_UNREADABLE : scrubDbt(message.join('\n'), false)}`.slice(0, 2000), path: match[4] ?? null, failures: null }
     if (!out.some(one => sameFailure(one, failure))) out.push(failure)
   }
   const failedTest = /^\s*(?:\d\d:\d\d:\d\d\s+)?Failure in test (\S+) \(([^)]+)\)/gm
@@ -1099,11 +1106,9 @@ export function budgetHistory<T extends { bookmarked?: boolean }>(history: T[], 
   return kept
 }
 
-/** A cell as the results table shows it: one line, cut to `width`. */
+/** A cell as the results table shows it: one line, cut to `width` terminal cells. */
 export function cellText(value: unknown, width: number): string {
-  const text = value === null || value === undefined ? 'NULL' : typeof value === 'object' ? JSON.stringify(value) : String(value)
-  const line = text.replace(/\s+/g, ' ')
-  return line.length > width ? `${line.slice(0, Math.max(1, width - 1))}…` : line
+  return cellFit(value, width)
 }
 
 /**
@@ -1113,8 +1118,8 @@ export function cellText(value: unknown, width: number): string {
  */
 export function columnWidths(result: Pick<QueryResult, 'columns' | 'rows'>, columns: number): number[] {
   const MIN = 3
-  const values = result.columns.map((_, i) => Math.min(200, Math.max(MIN, ...result.rows.slice(0, 50).map(row => cellText(row[i], 200).length))))
-  const natural = result.columns.map((name, i) => Math.max(values[i]!, Math.min(200, name.length)))
+  const values = result.columns.map((_, i) => Math.min(200, Math.max(MIN, ...result.rows.slice(0, 50).map(row => cells(cellText(row[i], 200))))))
+  const natural = result.columns.map((name, i) => Math.max(values[i]!, Math.min(200, cells(name))))
   const room = Math.max(columns - (natural.length - 1) * 3, natural.length * MIN)
   // Values too wide for the room: the widest give way to one cap that fits.
   const total = (cap: number) => values.reduce((sum, width) => sum + Math.min(width, cap), 0)

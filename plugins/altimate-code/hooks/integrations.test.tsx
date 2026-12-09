@@ -756,6 +756,8 @@ test("a status line that cannot be drawn is logged and does not stop the rest of
   const hooks: { event: string; matcher: unknown; handler: any }[] = []
   const on: any = (event: string, ...rest: any[]) => {
     hooks.push({ event, matcher: rest.length > 1 ? rest[0] : undefined, handler: rest[rest.length - 1] })
+    // A registration is a promise in the host: the gating hooks end it with a catch.
+    return Promise.resolve()
   }
   register(on, { workspaceMods: true } as any)
   const start = hooks.find(hook => hook.event === 'session.start')!.handler
@@ -1439,6 +1441,18 @@ test('terminal: an expiry shows only when expired or within 30 days, and the sou
   expect(await texts(pane, /expires in (89|90)d/)).toBe(false)
   expect(await texts(pane, /from your environment · saved in your account/)).toBe(true)
   expect(await texts(pane, /GITHUB_TOKEN|synced to workspace/)).toBe(false)
+  await pane.unmount()
+})
+
+test('terminal: a date already past on a connection whose state has not caught up reads expired, not "expires in"', async ($, on) => {
+  const now = Date.parse('2026-12-03T00:00:00Z')
+  const rows = [provider('jira', 'Jira', 'connected', { sync: 'synced', expiresAt: new Date(now - 3 * 86_400_000).toISOString() })]
+  const session = await offerSession($, on, rows, new Map(), false, { name: 'acme', tenant: 'acme', linked: false, signedIn: true }, now)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await session.clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await texts(pane, /Expired · 3d ago/)).toBe(true)
+  expect(await texts(pane, /expires in/)).toBe(false)
   await pane.unmount()
 })
 

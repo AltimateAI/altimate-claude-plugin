@@ -110,23 +110,23 @@ const ANSWER_KEEP_MS = 60_000
 const CWD_WAIT_MS = 80
 
 /** One pass's reading of the session folder: every lookup of the pass spends one budget, and the first that goes unanswered ends the pass's knowledge of it. */
-type Look = { spent: number; lost: boolean }
-const newLook = (): Look => ({ spent: 0, lost: false })
+export type Look = { spent: number; lost: boolean }
+export const newLook = (): Look => ({ spent: 0, lost: false })
 
 /**
  * The session's folder. A folder that times out is no project and no change of project: it answers `fallback`, the folder
  * last known, so nothing the gate holds for that project is touched, and the pass is marked lost: its caller refuses what needs the folder.
  */
-async function sessionDir($: EngineInterface, look: Look, fallback: string | null): Promise<string | null> {
+export async function sessionDir($: EngineInterface, look: Look, fallback: string | null, now: () => number = Date.now): Promise<string | null> {
   if (look.lost) return fallback
   const left = CWD_WAIT_MS - look.spent
   // Read from the process clock, not the engine's: no await is added between the gate's steps that must stay one.
-  const began = Date.now()
+  const began = now()
   // A lookup that does not answer in time loses the pass: the folder is not known, and the last one is not assumed.
   // One that fails outright (a host with no session folder) is the session's root, as before: the gate goes on with it.
   const failed = async () => ({ dir: (await $.session.root().catch(() => fallback)) as string | null })
   const read = left > 0 ? await within($, left, $.session.cwd().then(dir => ({ dir: dir as string | null }), failed)) : null
-  look.spent += Date.now() - began
+  look.spent += now() - began
   if (!read) {
     look.lost = true
     return fallback
@@ -160,7 +160,7 @@ export function register(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 
   on('command.run', { command: 'scan-cost' }, async ($, e, next) => {
     // The engine's own run goes last, whatever the answer: a command answered without it is recorded in the history without its arguments.
@@ -182,6 +182,7 @@ export function register(on: On, context: FeatureContext) {
         await forgetUnsupported($)
       }
       const began = await $.clock.now()
+      const startedAt = generation
       // The wait is short (the user is looking at the screen); the estimate's own budget starts when the wait ends, at the latest.
       const look = newLook()
       const started = await startWhenIdle($, look, { model: target }, began + GATE_WAIT_MS, () => undefined, one => one)
@@ -193,11 +194,19 @@ export function register(on: On, context: FeatureContext) {
         await rememberEstimate($, target, answer.bytes, answer.display)
         return { text: `${target} would scan ${answer.display}${verdict(answer.maxBytes)}` }
       }
-      return { text: answer.kind === 'unsupported' ? onlyBigQuery(answer.adapter) : `No estimate: ${answer.reason}` }
+      if (answer.kind === 'unsupported') {
+        // Kept as the gate keeps it, so the next /scan-cost on this warehouse is answered without starting the adapter.
+        const name = warehouseName(answer.adapter)
+        const here = newLook()
+        const dir = await sessionDir($, here, seenDir)
+        if (!here.lost && (seenDir === null || dir === seenDir) && (await rememberUnsupported($, name, startedAt))) seenDir = dir
+        return { text: onlyBigQuery(name) }
+      }
+      return { text: `No estimate: ${answer.reason}` }
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 }
 
 /** After the session started: the place to register commands. */
@@ -279,7 +288,9 @@ async function gate($: EngineInterface, e: BashCall, mine: { note?: object }): P
     }
     seenDir = dir
   }
-  const all = parseDbtCommand(e.command)
+  // What is estimated is the command as Claude wrote it: the flags the plugin added (defer state, target) are not Claude's own, and do not make it a different command.
+  const written = e.asWritten ?? e.command
+  const all = parseDbtCommand(written)
   const invocations = all.filter(i => i.subcommand !== null && SCANNING.has(i.subcommand))
   if (invocations.length === 0) return null
   // Which project this is cannot be told, so nothing is estimated for it (two estimates could start dbt in one project together) and nothing is let through.
@@ -327,7 +338,7 @@ async function gate($: EngineInterface, e: BashCall, mine: { note?: object }): P
   const taken = new Map<string, Answer>()
   let failed = false
   for (const invocation of invocations) {
-    const target = targetOf(e.command, invocation, all)
+    const target = targetOf(written, invocation, all)
     if (!target.model && target.sql === undefined) {
       lines.push(`cost · no estimate for this selection (${target.why})`)
       continue
@@ -360,11 +371,10 @@ async function gate($: EngineInterface, e: BashCall, mine: { note?: object }): P
     }
     if (answer.kind === 'unsupported') {
       // Nothing can be held on this warehouse, so a hold from before the verdict goes with it.
-      unsupportedSince = await $.clock.now()
-      if (generation !== startedAt) break
-      await update($, costAtom, prev => ({ ...(prev ?? FRESH), unsupportedAdapter: answer.adapter, held: null, allowOnce: false }))
+      const name = warehouseName(answer.adapter)
+      if (!(await rememberUnsupported($, name, startedAt))) break
       await showStatus($, null)
-      lines.push(`cost · no estimate on ${answer.adapter}: ${UNSUPPORTED_WHY}`)
+      lines.push(`cost · ${onlyBigQuery(name)}`)
       over.length = 0
       pending.length = 0
       break
@@ -690,11 +700,23 @@ function shellWords(text: string): string[] {
   return words
 }
 
-type Answer = { kind: 'bytes'; bytes: number; maxBytes: number; display: string } | { kind: 'unsupported'; adapter: string } | { kind: 'none'; reason: string }
+type Answer = { kind: 'bytes'; bytes: number; maxBytes: number; display: string } | { kind: 'unsupported'; adapter?: string } | { kind: 'none'; reason: string }
 
-/** Why a warehouse has no estimate. */
-const onlyBigQuery = (adapter: string) => `Scan cost estimates work with BigQuery only; this project uses ${adapter === 'this warehouse' ? 'another warehouse' : adapter}.`
-const UNSUPPORTED_WHY = 'scans are estimated on BigQuery only'
+/** What a warehouse is called when the estimate does not name its adapter. */
+const warehouseName = (adapter: string | undefined) => adapter ?? 'another warehouse'
+/** The one sentence for a warehouse without a dry run: `/scan-cost` answers with it and the gate puts it in Claude's context. */
+const onlyBigQuery = (name: string) => `Scan cost estimates work with BigQuery only; this project uses ${name}.`
+
+/**
+ * Notes that a warehouse has no dry run, so nothing is held on it and nothing is asked again for ten minutes; a hold from before goes with it.
+ * False, with nothing written, when the project changed since `startedAt`.
+ */
+async function rememberUnsupported($: EngineInterface, name: string, startedAt: number): Promise<boolean> {
+  unsupportedSince = await $.clock.now()
+  if (generation !== startedAt) return false
+  await update($, costAtom, prev => ({ ...(prev ?? FRESH), unsupportedAdapter: name, held: null, allowOnce: false }))
+  return true
+}
 
 /** Asks altimate-code for the scan of a model or SQL; never throws: a failure is `none` with why. */
 async function estimate($: EngineInterface, args: { model?: string; sql?: string }, until: number): Promise<Answer> {
@@ -704,7 +726,7 @@ async function estimate($: EngineInterface, args: { model?: string; sql?: string
     const data = run.metadata as { supported?: unknown; adapter?: unknown; source?: unknown; bytes?: unknown; maxBytes?: unknown; lowerBound?: unknown; display?: unknown; error?: unknown } | null
     // Only BigQuery's dry run is used: `supported: false`, a planner's estimate (`source: "explain"`) and an answer, even a failed one, for any other adapter are all no estimate.
     if (data?.supported === false || (data && (data.source === 'explain' || (typeof data.adapter === 'string' && data.adapter !== ESTIMATED_ADAPTER)))) {
-      return { kind: 'unsupported', adapter: typeof data?.adapter === 'string' ? data.adapter : 'this warehouse' }
+      return typeof data?.adapter === 'string' ? { kind: 'unsupported', adapter: data.adapter } : { kind: 'unsupported' }
     }
     // A dry run that can undercount (a zero, a script) gives no upper bound to hold a command on.
     if (data?.supported === true && data.lowerBound === true) {

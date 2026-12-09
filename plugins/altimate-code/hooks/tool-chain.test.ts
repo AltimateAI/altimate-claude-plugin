@@ -41,6 +41,16 @@ test('a Bash call goes bashRewrite, bashGate, the call, bashAfter; the gate and 
   expect(result.context).toEqual(['own', 'ran'])
 })
 
+test('the gate is also given the command as Claude wrote it, before any rewrite', async () => {
+  let asked: { command: string; asWritten?: string } | null = null
+  const { steps } = recording({
+    bashRewrite: async e => `${e.command} --target dev`,
+    bashGate: async e => ((asked = { command: e.command, asWritten: e.asWritten }), null),
+  })
+  await beforeCall({ tool: 'Bash', command: 'dbt run' } as any, steps)
+  expect(asked).toEqual({ command: 'dbt run --target dev', asWritten: 'dbt run' })
+})
+
 test('a gate that denies stops the call: no after-phase runs', async () => {
   const { seen, steps } = recording({ bashGate: async e => (seen.push(`bashGate:${e.command}`), { deny: 'over the limit' }) })
   const pre = await beforeCall({ tool: 'Bash', command: 'dbt build' } as any, steps)
@@ -115,6 +125,8 @@ test('the plugin registers the chain: one tool.call hook for Bash and the file t
   const hooks: { event: string; matcher: any; handler: any }[] = []
   const on: any = (event: string, ...rest: any[]) => {
     hooks.push({ event, matcher: rest.length > 1 ? rest[0] : undefined, handler: rest[rest.length - 1] })
+    // A registration is chained with `.catch`, as the validator asks of a gating hook.
+    return { catch: () => undefined }
   }
   register(on, {} as any)
   const chains = hooks.filter(hook => hook.event === 'tool.call' && hook.matcher?.tool instanceof RegExp)

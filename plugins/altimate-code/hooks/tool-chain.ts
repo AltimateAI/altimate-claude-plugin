@@ -26,7 +26,11 @@ import {
   featuresReadOrEditAfter,
 } from './features'
 
-export type BashCall = ToolCallInput & { tool: 'Bash'; command: string }
+/**
+ * A Bash call. `asWritten` is set for the gate only: the command as Claude wrote it, before any feature rewrote it, for a
+ * gate that judges what Claude asked for and not the flags the plugin added.
+ */
+export type BashCall = ToolCallInput & { tool: 'Bash'; command: string; asWritten?: string }
 export type FileCall = ToolCallInput & { tool: 'Read' | 'Edit' | 'Write' | 'MultiEdit'; file_path: string }
 /**
  * The file an edit landed in. `before` is its text before the call, read only when a feature asks
@@ -119,7 +123,7 @@ export async function beforeCall(input: ToolCallInput, steps: ChainSteps): Promi
   if (bash) {
     const command = await bounded(steps, 'bashRewrite', bash.command, () => steps.bashRewrite(bash))
     if (command !== bash.command) e = { ...e, command } as ToolCallInput
-    const deny = await bounded(steps, 'bashGate', null, () => steps.bashGate({ ...bash, command }))
+    const deny = await bounded(steps, 'bashGate', null, () => steps.bashGate({ ...bash, command, asWritten: bash.command }))
     if (deny) {
       await bounded<void>(steps, 'bashDropped', undefined, async () => steps.bashDropped?.({ ...bash, command }))
       return { e, deny, before: null }
@@ -173,5 +177,5 @@ export function installToolChain(on: On) {
     if (pre.deny) return pre.deny
     const result = await next(pre.e)
     return afterCall(pre.e, result, pre.before, steps).catch(() => result)
-  })
+  }).catch(() => undefined)
 }

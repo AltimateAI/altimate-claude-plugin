@@ -69,14 +69,10 @@ export function decisionText(d: ReviewDecision): string {
   return `◆ altimate · Your ${what} "${name}" is now ${clip(d.status, 20)}${by}${why}`
 }
 
-/** The one toast for a check: the newest decision, and how many more there are. Undefined for none. */
+/** The one toast for a check: the newest decision. Undefined for none. There is nowhere in the plugin to read the older ones, so they are not counted. */
 export function toastFor(decisions: readonly ReviewDecision[]): string | undefined {
   const [newest] = decisions
-  if (!newest) return undefined
-  const first = decisionText(newest)
-  const more = decisions.length - 1
-  if (!more) return first
-  return `${first} · ${more} more ${more === 1 ? 'decision' : 'decisions'} on your skill and knowledge requests`
+  return newest ? decisionText(newest) : undefined
 }
 
 /** Ask once; toast what is new. Answers whether to keep asking in this session. */
@@ -100,7 +96,7 @@ export async function checkOnce($: EngineInterface, cwd: string): Promise<boolea
   const decisions = answer.decisions ?? []
   const text = toastFor(decisions)
   if (text) $.ui.toast(text, { timeoutMs: 10_000 })
-  // Said (the toast counts the rest): acknowledged, so they are not handed out again. A failed acknowledgement costs a
+  // Said (the newest one; the rest have no place to be read here): acknowledged, so they are not handed out again. A failed acknowledgement costs a
   // repeat after the hold, never a lost decision; it is logged.
   const keys = decisions.map(d => d.key).filter((k): k is string => typeof k === 'string')
   if (keys.length) {

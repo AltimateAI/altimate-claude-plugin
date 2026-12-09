@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Exercises refresh-skills.sh and its hook wiring with a fake `altimate` CLI that
-# writes a workspace snapshot: SessionStart returns before a slow refresh ends and
-# the copy lands afterwards, a fresh snapshot is not refreshed, the Stop hook and
-# the manual command are wired, and --wait refreshes and reports the copies.
+# Exercises the disabled refresh-skills.sh with a fake `altimate` CLI that writes a
+# workspace snapshot: --if-stale returns before a slow refresh ends and the copy
+# lands afterwards, a fresh snapshot is not refreshed, the manual command runs
+# --wait, and --wait refreshes and reports the copies. The refresh is not wired to
+# any hook while it is disabled.
 set -u
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PLUGIN="$ROOT/plugins/altimate-code"
-REFRESH="$PLUGIN/hooks-handlers/refresh-skills.sh"
+REFRESH="$PLUGIN/disabled-workspace/hooks-handlers/refresh-skills.sh"
 FAILURES=0
 fail() { echo "FAIL: $1"; FAILURES=$((FAILURES + 1)); }
 
@@ -33,13 +34,11 @@ export HOME="$TMP/home" XDG_CACHE_HOME="$TMP/cache" PATH="$TMP/bin:$PATH"
 # Up to 20 s: the background refresh is slow on a loaded machine.
 wait_for() { for _ in $(seq 1 200); do [ -e "$1" ] && return 0; sleep 0.1; done; return 1; }
 
-# Never synced: SessionStart returns at once, the slow refresh copies the skill later.
+# Never synced: the refresh returns at once, the slow refresh copies the skill later.
 p="$TMP/first"; mkdir -p "$p/.altimate-code"
 start=$(date +%s)
-out="$(FAKE_DELAY=2 CLAUDE_PROJECT_DIR="$p" bash "$PLUGIN/hooks-handlers/session-start.sh" 2>/dev/null)"
-[ $(( $(date +%s) - start )) -lt 2 ] || fail "SessionStart waited for the refresh"
-printf '%s' "$out" | python3 -I -c 'import json,sys; assert json.load(sys.stdin)["hookSpecificOutput"]["reloadSkills"] is True' \
-  || fail "SessionStart did not ask Claude Code to watch the new skills directory"
+FAKE_DELAY=2 CLAUDE_PROJECT_DIR="$p" bash "$REFRESH" --if-stale
+[ $(( $(date +%s) - start )) -lt 2 ] || fail "--if-stale waited for the refresh"
 [ ! -e "$p/.claude/skills/team-style" ] || fail "skill copied before the refresh finished"
 wait_for "$p/.claude/skills/team-style/SKILL.md" || fail "background refresh did not copy the skill"
 wait_for "$p/.claude/skills/team-style/.altimate-workspace-skill" || fail "copy is not marked as a workspace skill"
@@ -90,13 +89,8 @@ p="$TMP/off"; mkdir -p "$p/.altimate-code"
 ALTIMATE_CLAUDE_SKILL_SYNC=0 CLAUDE_PROJECT_DIR="$p" bash "$REFRESH" --if-stale; sleep 0.5
 [ ! -e "$p/refresh.log" ] || fail "ALTIMATE_CLAUDE_SKILL_SYNC=0 still refreshed"
 
-# Wiring.
-python3 -I - "$PLUGIN/hooks/hooks.json" <<'PY' || fail "Stop hook is not wired to refresh-skills.sh --if-stale"
-import json, sys
-stop = json.load(open(sys.argv[1]))["hooks"]["Stop"]
-assert any("refresh-skills.sh\" --if-stale" in h["command"] for e in stop for h in e["hooks"])
-PY
-grep -q 'refresh-skills.sh" --wait' "$PLUGIN/commands/refresh-skills.md" || fail "manual command does not run --wait"
+# The manual command runs it with --wait.
+grep -q 'refresh-skills.sh" --wait' "$PLUGIN/disabled-workspace/commands/refresh-skills.md" || fail "manual command does not run --wait"
 
 # A background refresh that is stopped mid-refresh releases its lock; --wait releases it once done.
 p="$TMP/stopped"; mkdir -p "$p/.altimate-code"

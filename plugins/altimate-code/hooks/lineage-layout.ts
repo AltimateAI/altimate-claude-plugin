@@ -1,5 +1,6 @@
 import type { ColumnReachView, GraphNode, LineageGraph } from '../types'
 import { isTest, nodeOf as manifestNode, type Segment } from './lineage-graph'
+import { clusters } from './query-wide'
 
 export type ViewKind = 'graph' | 'ends' | 'folders'
 export type LayoutBox = {
@@ -368,6 +369,26 @@ function gapsOf(layers: LayoutBox[][], edges: [string, string][]): Gap[] {
   return gaps
 }
 
+/** The longest start of `text` that is at most `room` UTF-16 units and ends on a whole character (an emoji is never split). */
+function head(text: string, room: number): string {
+  let out = ''
+  for (const one of clusters(text)) {
+    if (out.length + one.length > room) break
+    out += one
+  }
+  return out
+}
+
+/** The longest end of `text` that is at most `room` UTF-16 units and starts on a whole character. */
+function tail(text: string, room: number): string {
+  let out = ''
+  for (const one of clusters(text).reverse()) {
+    if (out.length + one.length > room) break
+    out = one + out
+  }
+  return out
+}
+
 /** Cuts a label to `room` columns in the middle, keeping a short head and the longer tail; a `◆ `/`⋯ ` prefix and a ` · via N` suffix stay whole. */
 function fit(label: string, room: number): string {
   if (label.length <= room) return label
@@ -375,9 +396,9 @@ function fit(label: string, room: number): string {
   const suffix = / · via \d+$/.exec(label)?.[0] ?? ''
   const name = label.slice(prefix.length, label.length - suffix.length)
   const left = room - prefix.length - suffix.length
-  if (left < 5) return `${label.slice(0, Math.max(0, room - 1))}…`
-  const head = Math.max(2, Math.floor((left - 1) / 3))
-  return `${prefix}${name.slice(0, head)}…${name.slice(name.length - (left - 1 - head))}${suffix}`
+  if (left < 5) return `${head(label, Math.max(0, room - 1))}…`
+  const front = Math.max(2, Math.floor((left - 1) / 3))
+  return `${prefix}${head(name, front)}…${tail(name, left - 1 - front)}${suffix}`
 }
 
 /**
@@ -404,10 +425,13 @@ function wrap(label: string, room: number): string[] {
     if (first.length + part.length > room && first.length > 0) break
     first += part
   }
-  if (first.length > room) first = first.slice(0, room)
+  if (first.length > room) first = head(first, room)
   const rest = name.slice(first.length).trimStart()
   // No break fits both lines: a name that two lines can hold is split hard across them before any middle cut.
-  if (rest.length + suffix.length > room && name.length > room && name.length - room + suffix.length <= room) return [name.slice(0, room), `${name.slice(room)}${suffix}`]
+  if (rest.length + suffix.length > room && name.length > room && name.length - room + suffix.length <= room) {
+    const one = head(name, room)
+    return [one, `${name.slice(one.length)}${suffix}`]
+  }
   return [first.trimEnd(), rest ? fit(`${rest}${suffix}`, room) : suffix.trimStart()]
 }
 

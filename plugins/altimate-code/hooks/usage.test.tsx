@@ -1,11 +1,7 @@
-import { expect, mock, test as kitTest } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
-// Only the team-comments tests need the switch that shows the Mods which need a linked Altimate workspace; the others run with the default settings.
-type Body = Parameters<typeof kitTest>[1]
-const test = (name: string, ...rest: [Body] | [{ options?: Readonly<Record<string, string | number | boolean | readonly string[]>> }, Body]) => {
-  const [config, body] = rest.length === 2 ? rest : [{ options: {} }, rest[0]]
-  return kitTest(name, /comment|each panel and command|cannot open|could not place/i.test(name) ? { ...config, options: { ...config.options, workspaceMods: true } } : config, body as any)
-}
+// Tests that exercise the Mods which need a linked Altimate workspace turn the switch on themselves.
+const workspace = { options: { workspaceMods: true } }
 
 import { nothingToReport } from './inert-features'
 
@@ -151,7 +147,7 @@ test('a first session start sends exactly one plugin_session_start with the plug
   expect(argv!.slice(0, 4)).toEqual(['altimate', 'tool', 'report-event', 'plugin_session_start'])
   // No session id: the event cannot be joined to the CLI's other events about this session.
   expect(argv).not.toContain('--session')
-  expect(argv.join(' ')).not.toContain(SESSION)
+  expect(argv!.join(' ')).not.toContain(SESSION)
   expect(flag(argv!, '--plugin-version')).toBe('1.8.2')
   expect(flag(argv!, '--os')).toBe('macos')
   expect(flag(argv!, '--install-id')).toMatch(UUID)
@@ -206,7 +202,7 @@ test('the OS is sent as Claude Code names it, and anything else as unknown; an u
   expect(flag(usage()[0]!, '--plugin-version')).toBe('unknown')
 })
 
-test('each panel and command sends one plugin_feature_used with its name when opened', async ($, on) => {
+test('each panel and command sends one plugin_feature_used with its name when opened', workspace, async ($, on) => {
   const { clock, usage, flag } = await start($, on)
   const commands: [string, string, string][] = [
     ['lineage', MODEL, 'lineage'],
@@ -227,7 +223,7 @@ test('each panel and command sends one plugin_feature_used with its name when op
   }
 })
 
-test('a panel that cannot open sends failed, not opened', async ($, on) => {
+test('a panel that cannot open sends failed, not opened', workspace, async ($, on) => {
   const { clock, usage, flag } = await start($, on, { openFails: true })
   for (const [command, args, feature] of PANELS) {
     const before = usage().length
@@ -343,7 +339,7 @@ test('events sent together on a first run share one install id: the second waits
   expect(store.get('usage.installId')).toBe(ids[0])
 })
 
-test("the comments band's Open button sends comments opened, as /comments does", async ($, on) => {
+test("the comments band's Open button sends comments opened, as /comments does", workspace, async ($, on) => {
   const thread = {
     share_id: 7,
     share_name: 'Finance review',
@@ -367,7 +363,7 @@ test("the comments band's Open button sends comments opened, as /comments does",
   expect(usage().slice(before).map(argv => [flag(argv, '--feature'), flag(argv, '--outcome')])).toEqual([['comments', 'opened']])
 })
 
-test('a pane Claude Code could not place (isPlaced: false) is counted as failed, not opened', async ($, on) => {
+test('a pane Claude Code could not place (isPlaced: false) is counted as failed, not opened', workspace, async ($, on) => {
   const { clock, usage, flag } = await start($, on, { notPlaced: true })
   for (const [command, args, feature] of PANELS) {
     const before = usage().length
@@ -376,7 +372,7 @@ test('a pane Claude Code could not place (isPlaced: false) is counted as failed,
   }
 })
 
-test("the comments band's Open button on a pane that cannot open sends comments failed", async ($, on) => {
+test("the comments band's Open button on a pane that cannot open sends comments failed", workspace, async ($, on) => {
   const thread = {
     share_id: 7,
     share_name: 'Finance review',

@@ -196,19 +196,18 @@ async function explicitFile($: EngineInterface, path: string, at: ReadsAtStart |
 export async function resolveModelFile($: EngineInterface, model: string, given: string | null = null, at?: ReadsAtStart): Promise<string | null> {
   if (/\.sql$/i.test(model)) return explicitFile($, model, at)
   const name = model.toLowerCase()
+  // dbt writes a path from the project's root; a path that names no file falls through to the project's own answer.
+  const path = given && /\.sql$/i.test(given) && !NOT_A_MODEL_FILE.test(given) ? given : null
+  const absolute = !!path && (path.startsWith('/') || /^[a-z]:[\\/]/i.test(path))
+  // An absolute path that is there needs no project to be chosen first.
+  if (path && absolute && (await $.fs.exists(path).catch(() => false))) return path
   const { roots, read, readRoot } = await projectsFor($, name, at)
-  if (given && /\.sql$/i.test(given) && !NOT_A_MODEL_FILE.test(given)) {
-    // dbt writes a path from the project's root; a path that names no file falls through to the project's own answer.
-    const absolute = given.startsWith('/') || /^[a-z]:[\\/]/i.test(given)
-    if (absolute) {
-      if (await $.fs.exists(given).catch(() => false)) return given
-    } else if (insideProject(given)) {
-      // Several projects with a file at that path leave it open which one the tool meant, unless Claude read the model in one of them.
-      const holding: string[] = []
-      for (const root of roots) if (await $.fs.exists(`${root}/${given}`).catch(() => false) && (await projectRoot($, `${root}/${given}`, true).catch(() => null)) === root) holding.push(`${root}/${given}`)
-      const mine = readRoot ? holding.find(path => path.startsWith(`${readRoot}/`)) : undefined
-      if (mine ?? (holding.length === 1 ? holding[0] : undefined)) return (mine ?? holding[0])!
-    }
+  if (path && !absolute && insideProject(path)) {
+    // Several projects with a file at that path leave it open which one the tool meant, unless Claude read the model in one of them.
+    const holding: string[] = []
+    for (const root of roots) if (await $.fs.exists(`${root}/${path}`).catch(() => false) && (await projectRoot($, `${root}/${path}`, true).catch(() => null)) === root) holding.push(`${root}/${path}`)
+    const mine = readRoot ? holding.find(one => one.startsWith(`${readRoot}/`)) : undefined
+    if (mine ?? (holding.length === 1 ? holding[0] : undefined)) return (mine ?? holding[0])!
   }
   // The project Claude read the model in is the one meant: its answer, or else the file it read. Without such a read
   // the projects must agree, and a project that cannot say (or two that each hold a file of the name) leaves it open:

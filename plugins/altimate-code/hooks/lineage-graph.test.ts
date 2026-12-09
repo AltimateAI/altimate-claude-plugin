@@ -111,6 +111,28 @@ test('downstream shows three children with what reads them, the rest folded unti
   expect(text(downstreamArt(graph, 'model.shop.rpt_a'))).toEqual(['■ rpt_a nothing reads this model'])
 })
 
+test('a narrow pane cuts a long downstream name as it cuts an upstream one, and leaves a wide pane alone', () => {
+  const nodes = { 'model.shop.base': model('base', []), 'model.shop.a_very_long_downstream_model_name': model('a_very_long_downstream_model_name', ['base']) }
+  const graph = buildGraph({ nodes, sources: {}, exposures: {} })
+  expect(text(downstreamArt(graph, 'model.shop.base'))).toEqual(['■ base ─▶ a_very_long_downstream_model_name'])
+  expect(text(downstreamArt(graph, 'model.shop.base', false, 100))).toEqual(['■ base ─▶ a_very_long_downstream_model_name'])
+  const narrow = text(downstreamArt(graph, 'model.shop.base', false, 24))
+  expect(narrow).toEqual(['■ base ─▶ a_very_long_d…'])
+  expect(narrow[0]!.length).toBeLessThanOrEqual(24)
+})
+
+test('a cut name never splits an emoji, whichever side it is on', () => {
+  const name = 'orders_😀😀😀😀😀😀😀😀😀😀😀😀'
+  const nodes = { 'model.shop.base': model('base', []), [`model.shop.${name}`]: model(name, ['base']), 'model.shop.top': model('top', [`model.shop.${name}`]) }
+  const graph = buildGraph({ nodes, sources: {}, exposures: {} })
+  for (const rows of [downstreamArt(graph, 'model.shop.base', false, 24), upstreamArt(graph, 'model.shop.top', false, 24)]) {
+    const cutName = rows.flat().find(one => one.node === `model.shop.${name}`)!.text
+    expect(cutName.endsWith('…')).toBe(true)
+    expect(cutName).not.toMatch(/[\ud800-\udbff]…$|^[^\ud800-\udbff]*[\udc00-\udfff]/)
+    expect([...cutName.slice(0, -1)].every(ch => ch === '😀' || /[\w]/.test(ch))).toBe(true)
+  }
+})
+
 test('impact counts over models and snapshots, with impact_analysis\' severity thresholds', () => {
   const graph = buildGraph(MANIFEST)
   expect(impactOf(graph, 'model.shop.fct_orders')).toEqual({

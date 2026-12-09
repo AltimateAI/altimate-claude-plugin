@@ -1,8 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import type { RunRecord } from '../../types'
+import { scalesLinearly } from '../scaling.testkit'
 import { clearRedactions, launcherMoves, setRedactions, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
-import { explainPrompt, fitStore, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, middleCut, nodeLabel, orderedRows, outcomeParts, resultsInvocations, shortCommand, shortWhen, shownCommand, statusMark, summaryLine, toRecord, utf8Length, withRun, wrapCommand, writer } from './runs'
+import { explainPrompt, fitStore, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, middleCut, nodeLabel, orderedRows, maskedEnvironment, movedBefore, outcomeParts, resultsInvocations, shortCommand, shortWhen, shownCommand, statusMark, summaryLine, toRecord, utf8Length, withRun, wrapCommand, writer } from './runs'
 
 const ROOT = '/repo'
 const T0 = Date.parse('2026-11-13T10:00:00.000Z')
@@ -862,9 +863,14 @@ test('a dbt call that starts while another call reads its artifact: the first is
   const gate = new Promise<void>(resolve => (release = resolve))
   let reading: () => void = () => {}
   const reads = new Promise<void>(resolve => (reading = resolve))
+  let readingSecond: () => void = () => {}
+  const secondReads = new Promise<void>(resolve => (readingSecond = resolve))
+  let started = 0
   const { stored } = await start($, on, () => view('inv-x', undefined, 'build', AFTER), {
     duringRead: () => {
-      reading()
+      // The first call's read, then the second's: both wait at the gate.
+      if (++started === 1) reading()
+      else readingSecond()
       return gate
     },
     noProject: true,
@@ -872,7 +878,7 @@ test('a dbt call that starts while another call reads its artifact: the first is
   const first = $.tool.call({ tool: 'Bash', command: 'dbt build -s a', tool_use_id: 'one' })
   await reads
   const second = $.tool.call({ tool: 'Bash', command: 'dbt build -s b', tool_use_id: 'two' })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await secondReads
   release()
   const [one, two]: any[] = await Promise.all([first, second])
   expect(own(one.context)).toEqual([NOT_RECORDED])
@@ -1012,9 +1018,9 @@ test('desktop: the header gives the last run\'s result; Re-run failed is the one
   await $.tool.call({ tool: 'Bash', command: 'uv run dbt build -s orders' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: 'dbt runs' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · 2 passed, 1 failed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · ✗ 1 failed, ✓ 2 passed' })).toBeDefined()
   for (const header of ['Command', 'When', 'Time', 'Result']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '2 passed, 1 failed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✗ 1 failed, ✓ 2 passed' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'just now' })).toBeDefined()
   const retry: any = await ui.find({ key: 'runs-retry' })
   const again: any = await ui.find({ key: 'runs-rerun' })
@@ -1068,7 +1074,7 @@ test('desktop: skipped nodes are counted in the summary and listed grey at the e
   await start($, on, () => view('inv-s', [['model.shop.orders', 'success', null], ['model.shop.downstream', 'skipped', null], ['model.shop.later', 'no-op', null]]))
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · 1 passed, 2 skipped' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · ✓ 1 passed, – 2 skipped' })).toBeDefined()
   await ui.press({ key: 'run-inv-s' })
   expect(await ui.find({ type: 'Text', text: '– 2 skipped' })).toBeDefined()
   expect(await ui.find({ key: 'runs-retry' })).toBeUndefined()
@@ -1091,7 +1097,7 @@ test('desktop: a run with no failure has no Re-run failed; Re-run is the only ac
   await start($, on, () => view('inv-2'))
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · 1 passed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · ✓ 1 passed' })).toBeDefined()
   expect(await ui.find({ key: 'runs-retry' })).toBeUndefined()
   expect(((await ui.find({ key: 'runs-rerun' })) as any).props.variant).toBe('secondary')
   await ui.unmount()
@@ -1289,7 +1295,7 @@ test('a run that only warned reads as a warning in the list on the terminal and 
   expect(await term.find({ type: 'Button', text: /^! dbt build .* 1 of 2 warn/ })).toBeDefined()
   await term.unmount()
   const app = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await app.find({ type: 'Text', text: '1 passed, 1 warn' })).toBeDefined()
+  expect(await app.find({ type: 'Text', text: '✓ 1 passed, ! 1 warn' })).toBeDefined()
   await app.unmount()
 })
 
@@ -1455,8 +1461,8 @@ test('a truncated run says some may warn in the header, the list rows and the li
   await start($, on, () => sent)
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await desktop.find({ type: 'Text', text: `Last: dbt build · ${MAX_ROWS + 1} passed, some may warn` })).toBeDefined()
-  expect(await desktop.find({ type: 'Text', text: `${MAX_ROWS + 1} passed, some may warn` })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: `Last: dbt build · ✓ ${MAX_ROWS + 1} passed, some may warn` })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: `✓ ${MAX_ROWS + 1} passed, some may warn` })).toBeDefined()
   await desktop.unmount()
   const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await terminal.find({ type: 'Button', text: new RegExp(`${MAX_ROWS + 1} of ${MAX_ROWS + 1} passed, some may warn`) })).toBeDefined()
@@ -1468,4 +1474,40 @@ test('a launcher that runs dbt in another folder is seen however its words are q
     expect(launcherMoves(line)).toBe(true)
   }
   for (const line of ['uv run dbt compile --project-dir x', 'pdm run dbt run', 'uv run "dbt" compile', 'dbt run']) expect(launcherMoves(line)).toBe(false)
+})
+
+test('the folder before each of thousands of dbt calls in a line with a cd is told in time linear in its length', async () => {
+  const line = (calls: number) => `cd sub && ${Array.from({ length: calls }, (_, i) => `dbt run -s model_${i}`).join(' && ')}`
+  const starts = (text: string) => [...text.matchAll(/dbt run/g)].map(match => match.index!)
+  const text = line(3)
+  const at = movedBefore(text)
+  expect(starts(text).map(start => at(start, ROOT))).toEqual([`${ROOT}/sub`, `${ROOT}/sub`, `${ROOT}/sub`])
+  await scalesLinearly(calls => {
+    const long = line(calls)
+    const where = movedBefore(long)
+    for (const start of starts(long)) where(start, ROOT)
+  }, 4000)
+})
+
+test('a cd after the dbt call does not move it, and a cd the call is not chained to leaves the folder unknown', () => {
+  expect(resultsInvocations('dbt run -s a && cd sub && dbt run -s b', ROOT).map(one => one.projectDir)).toEqual(['/repo', '/repo/sub'])
+  expect(resultsInvocations('cd sub; dbt run -s a && cd other; dbt run -s b', ROOT).map(one => one.projectDir)).toEqual(['/repo/sub'])
+  expect(resultsInvocations('true && cd sub; dbt run -s a', ROOT)).toEqual([])
+})
+
+test('the environment before dbt is masked behind the words that launch it, with their options', () => {
+  for (const launcher of ['env', 'env -i', 'env -u HOME', 'sudo env', 'sudo -u root env -i', 'exec', 'exec env', 'nice -n 5', 'time -p', 'export']) {
+    expect(maskedEnvironment(`${launcher} MY_VALUE=hunter2 dbt run`)).toBe(`${launcher} MY_VALUE=*** dbt run`)
+  }
+  expect(maskedEnvironment('cd /repo && env -i A=1 B="two words" dbt run')).toBe('cd /repo && env -i A=*** B=*** dbt run')
+  expect(maskedEnvironment('dbt run -s env')).toBe('dbt run -s env')
+})
+
+test('desktop: a run with no results says so in the header and the list', async ($, on) => {
+  await start($, on, () => view('inv-none', []))
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · no results' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'no results' })).toBeDefined()
+  await ui.unmount()
 })

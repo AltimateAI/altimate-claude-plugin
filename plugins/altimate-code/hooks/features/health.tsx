@@ -708,7 +708,7 @@ export function register(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 }
 
 export async function sessionStart($: EngineInterface, e: Args<'session.start'>) {

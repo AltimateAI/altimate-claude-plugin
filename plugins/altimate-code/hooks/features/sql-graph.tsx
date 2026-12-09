@@ -228,7 +228,7 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
       const text = own && (await projectRoot($, own, true).catch(() => null)) === normalize(built.root) ? await $.fs.read(own).catch(() => null) : null
       const spans: Record<string, { start: number; end: number; text: string }> = {}
       if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name, undefined, built.brackets); if (span) spans[node.id] = span }
-      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: null, source: 'local' })
+      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: built.note ?? null, source: 'local' })
       outcome = 'shown'
     }
   } catch (error) {
@@ -245,7 +245,7 @@ export function register(on: On, context: FeatureContext) {
       const asked = e.args.trim()
       const model = asked || (await read($, stateAtom))?.lastModel || ''
       if (!model) return { text: 'Read or edit a dbt model, or run /sql-graph <model>.' }
-      const shownModel = plain(model)
+      const shownModel = modelName(model)
       try {
         mustBePlaced(await openTracked($, 'sql_graph', () => $.ui.open({ id: PANE, title: PANE_TITLE, ...PANE_SIZE, focus: true, closeOnEscape: true })))
       } catch (error) {
@@ -261,7 +261,7 @@ export function register(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
@@ -281,15 +281,15 @@ export function register(on: On, context: FeatureContext) {
     if (shown.loading) {
       return (
         <Box key="sql-graph" flexDirection="column">
-          <Text key="title" bold>{`SQL graph · ${plain(shown.model)}`}</Text>
-          <Text key="hint" dimColor>{`Building the SQL graph for ${plain(shown.model)}…`}</Text>
+          <Text key="title" bold>{`SQL graph · ${modelName(shown.model)}`}</Text>
+          <Text key="hint" dimColor>{`Building the SQL graph for ${modelName(shown.model)}…`}</Text>
         </Box>
       )
     }
     if (!shown.graph) {
       return (
         <Box key="sql-graph" flexDirection="column">
-          <Text key="title" bold>{`SQL graph · ${plain(shown.model)}`}</Text>
+          <Text key="title" bold>{`SQL graph · ${modelName(shown.model)}`}</Text>
           <Text key="hint" dimColor>{plain(shown.message ?? `No SQL graph for ${shown.model}.`)}</Text>
           {retryButton($, { Box, Button }, shown)}
         </Box>
@@ -307,7 +307,7 @@ export function register(on: On, context: FeatureContext) {
     const shown = id === null ? null : (await read($, stateAtom))?.shown
     if (id !== null && shown && shown.selected !== id && shown.graph?.nodes.some(node => node.id === id)) await choose($, shown, id)
     return next(e)
-  })
+  }).catch(() => undefined)
 }
 
 /** The press that asks again. */
@@ -322,6 +322,9 @@ function retryButton($: EngineInterface, ui: { Box: any; Button: any }, shown: N
 
 /** Shown when the local reader met SQL it cannot read with confidence. */
 const INCOMPLETE = 'Some parts of this SQL could not be read; the graph may be incomplete'
+
+/** What the pane calls the model: its name, whether it was typed as a name or as the path of its file (the path stays in the messages that carry it). */
+const modelName = (model: string) => (/\.sql$/i.test(model) ? plain(model).split(/[\\/]/).pop()!.replace(/\.sql$/i, '') : plain(model))
 
 /** The model's file name for the header, else the model. */
 const fileName = (shown: NonNullable<SqlGraphState['shown']>) => (shown.file ? shortPath(shown.file).split('/').pop()! : /\.sql$/i.test(shown.model) ? plain(shown.model).split(/[\\/]/).pop()! : `${plain(shown.model)}.sql`)
@@ -366,7 +369,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const ask = () =>
     later($, async () => {
       const where = span && shown.file ? ` (lines ${span.start}-${span.end} of ${shortPath(shown.file)})` : ''
-      await $.prompt.submit({ text: `In the dbt model ${plain(shown.model)}, look at ${kind === 'CTE' ? 'the CTE' : 'the node'} \`${plain(chosen!.name)}\`${where}:\n\n\`\`\`sql\n${sql || '(no SQL)'}\n\`\`\`\n\nWhat does it do, and can it be simpler or faster?` })
+      await $.prompt.submit({ text: `In the dbt model ${modelName(shown.model)}, look at ${kind === 'CTE' ? 'the CTE' : 'the node'} \`${plain(chosen!.name)}\`${where}:\n\n\`\`\`sql\n${sql || '(no SQL)'}\n\`\`\`\n\nWhat does it do, and can it be simpler or faster?` })
       await showing($, shown.request, { note: `Asked Claude about ${plain(chosen!.name)}.` })
     })
   const lineRange = span ? ` · lines ${span.start}-${span.end} of ${shown.file ? shortPath(shown.file) : ''}` : sql ? ' · formatted SQL' : ''
@@ -431,7 +434,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       </Box>
     )
   }
-  const model = plain(shown.model)
+  const model = modelName(shown.model)
   if (shown.loading) {
     return (
       <Box key="sql-graph" flexDirection="column">
@@ -506,6 +509,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       })}
       {graph.incomplete ? <Text key="incomplete" dimColor>{INCOMPLETE}</Text> : null}
       {shown.source === 'tool' ? <Text key="from-tool" dimColor>{FROM_TOOL}</Text> : null}
+      {shown.note ? <Text key="note" dimColor>{plain(shown.note)}</Text> : null}
     </Box>
   )
 }

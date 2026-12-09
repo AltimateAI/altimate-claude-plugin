@@ -322,6 +322,20 @@ test('a package repo whose integration_tests manifest went away (dbt clean): r f
   await ui.unmount()
 })
 
+test('a package repo: Refresh looks again for the project that installs it, so one set up since is found', async ($, on) => {
+  const looked: string[] = []
+  const { clock } = await start($, on, { packageRepo: true, holdExists: path => void (path === `${ROOT}/integration_tests/dbt_project.yml` && looked.push(path)) })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const before = looked.length
+  expect(before).toBeGreaterThan(0)
+  await ui.press({ key: 'lineage-refresh' })
+  await clock.settle()
+  expect(looked.length).toBeGreaterThan(before)
+  await ui.unmount()
+})
+
 test('a package repo: a model the answer names is followed in the package, so its SQL newer than the borrowed manifest is said', async ($, on) => {
   const { clock } = await start($, on, { packageRepo: true, fileMtime: path => (path === FILE ? 5 : undefined) })
   await $.turn.start({ text: 'how is revenue built?', turnId: 't1' } as any)
@@ -689,6 +703,32 @@ test('reading a model points the pane at it: the manifest graph, then its column
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /5 direct · 1 transitive · 1 test ·/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /← int_orders\.revenue\s+Transformation/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the reading line shows only once a load has run a moment, and is gone when it ends', async ($, on) => {
+  const { clock } = await start($, on, { mcpHang: 'dbt_lineage' })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.advance(100)
+  const reading = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const found = await ui.find({ type: 'Text', text: /reading…/ })
+    await ui.unmount()
+    return found
+  }
+  // The column read is still out, but it has not run long enough to say so.
+  expect(await reading()).toBeUndefined()
+  await clock.advance(500)
+  expect(await reading()).toBeDefined()
+})
+
+test('a load that ends before the delay never shows the reading line', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  await clock.advance(1000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /reading…/ })).toBeUndefined()
   await ui.unmount()
 })
 

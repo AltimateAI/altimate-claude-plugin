@@ -3,7 +3,7 @@
 // names what a table is (a model, a seed, a source). A detail this cannot tell for certain is left out: a block's
 // column count is given only when every column of it is known.
 import type { SqlGraphView } from '../types'
-import { BRACKET_NAME, blanked, type Fold, nameKey } from './sql-graph-view'
+import { BRACKET_NAME, OPERAND_TAIL, blanked, type Fold, nameKey, nameParts } from './sql-graph-view'
 
 type GraphNode = SqlGraphView['nodes'][number]
 type Column = { name: string; expression?: string }
@@ -28,18 +28,21 @@ export interface Catalog {
 
 const KEYWORD = 'where|on|using|group|order|having|limit|union|except|intersect|left|right|full|inner|cross|outer|join|natural|window|qualify|lateral|tablesample|pivot|unpivot|offset|fetch|for|with|select|from|semi|anti|asof'
 
+// What follows a table and is no alias: a clause keyword, or the time-travel forms `as of`, `at (...)` and `before (...)`.
+const ALIAS_STOP = `(?!(?:${KEYWORD}|as|of)\\b|(?:at|before)\\s*\\()`
+
 /** The patterns that read names, built once for each way `[` can be read: a quoted name (T-SQL) or SQL of its own (an array, a subscript). */
 const grammar = (brackets: boolean) => {
   const quoted = brackets ? `|${BRACKET_NAME}` : ''
   const PART = `"(?:[^"]|"")+"|\`(?:[^\`]|\`\`)+\`|${brackets ? `${BRACKET_NAME}|` : ''}[A-Za-z_][\\w$]*`
   const TARGET = `(?:${PART})(?:\\s*\\.\\s*(?:${PART}))*`
-  const READ = new RegExp(`\\b(?:((?:(?:natural|left|right|full|inner|cross|outer|semi|anti|asof)\\s+)*)(join)|(from))\\s+(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'gi')
+  const READ = new RegExp(`\\b(?:((?:(?:natural|left|right|full|inner|cross|outer|semi|anti|asof)\\s+)*)(join)|(from))\\s+(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?${ALIAS_STOP}(${PART}))?`, 'gi')
   return {
     PART,
     TARGET,
     READ,
     READ_AT: new RegExp(READ.source, 'gid'),
-    LIST: new RegExp(`^\\s*,\\s*(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?(?!(?:${KEYWORD})\\b)(${PART}))?`, 'id'),
+    LIST: new RegExp(`^\\s*,\\s*(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?${ALIAS_STOP}(${PART}))?`, 'id'),
     FUNCTION_ITEM: new RegExp(`^\\s*,\\s*${TARGET}\\s*\\(`, 'i'),
     // `from unnest(...)`, `join flatten(...)`: a function in the place of a table.
     FROM_FUNCTION: new RegExp(`\\b(?:from|join)\\s+(${TARGET})\\s*\\(`, 'gi'),
@@ -48,23 +51,24 @@ const grammar = (brackets: boolean) => {
   }
 }
 const GRAMMAR = { names: grammar(true), plain: grammar(false) }
-// A target's own text holds a `[` only as a quoted name, so one pattern splits it either way.
+// A column list holds only names and commas, so one pattern reads its names whichever way `[` is read.
 const PART_ONLY = new RegExp(`(${GRAMMAR.names.PART})`, 'g')
 // A word before `from` that makes it part of an expression, not a table: extract(year from d), trim(both from s), x is distinct from y.
 const EXPRESSION_FROM = new Set(['extract', 'substring', 'trim', 'overlay', 'position'])
 const NOT_ALIAS = new Set(['end', 'null', 'true', 'false', 'over', 'filter', 'then', 'else', 'when', 'case', 'and', 'or', 'not', 'is', 'in', 'like', 'ilike', 'between', 'distinct', 'interval', 'asc', 'desc', 'nulls', 'first', 'last', 'respect', 'ignore'])
-const NEEDS_OPERAND = /(?:[-+*/%|=<>!,(&^~:]|\b(?<!\.\s*)(?:and|or|not|is|in|like|ilike|between|then|else|when|case|distinct|interval|cast|as|over|filter|within|group|by|order|(?<=\btime\s+)zone|(?<=\b(?:similar|year|month|day|hour|minute|second)\s+)to|(?<=\S\s+)(?:collate|escape))\s*)$/i
+const NEEDS_OPERAND = new RegExp(String.raw`(?:[-+*/%|=<>!,(&^~:]|\b(?<!\.\s*)(?:and|or|not|is|in|like|ilike|between|then|else|when|case|distinct|interval|cast|as|over|filter|within|group|by|order|${OPERAND_TAIL})\s*)$`, 'i')
 
+// The parentheses a quoted name holds are hidden while the SQL is scanned; they are the name's own again here.
+const restore = (part: string) => part.replace(/\ue000/g, '(').replace(/\ue001/g, ')')
 const unquote = (part: string) => {
   const inner = part[0] === '"' ? part.slice(1, -1).replace(/""/g, '"') : part[0] === '`' ? part.slice(1, -1).replace(/``/g, '`') : part[0] === '[' ? part.slice(1, -1).replace(/\]\]/g, ']') : part
-  return inner.replace(/\ue000/g, '(').replace(/\ue001/g, ')')
+  return restore(inner)
 }
 const isQuoted = (part: string) => /^["`[]/.test(part)
-// A path in one pair of backticks (BigQuery's `project.dataset.table`) is the parts it holds.
-const partsOf = (target: string) => [...target.matchAll(PART_ONLY)].flatMap(one => (one[1]![0] === '`' ? unquote(one[1]!).split('.') : [unquote(one[1]!)]))
+const partsOf = (target: string) => nameParts(target).map(one => restore(one.part))
 // Which of those parts were written quoted, one flag per part `partsOf` gives.
-const quotedOf = (target: string) => [...target.matchAll(PART_ONLY)].flatMap(one => (one[1]![0] === '`' ? unquote(one[1]!).split('.').map(() => true) : [isQuoted(one[1]!)]))
-const anyQuoted = (target: string) => [...target.matchAll(PART_ONLY)].some(one => isQuoted(one[1]!))
+const quotedOf = (target: string) => nameParts(target).map(one => one.quoted)
+const anyQuoted = (target: string) => nameParts(target).some(one => one.quoted)
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /** The end of the parenthesis that holds `index` (the SQL's end when it is at the top level). */
@@ -135,7 +139,7 @@ export function parseStatement(sql: string, brackets = false): Parsed | null {
       else if (bare[i] === ')') depth--
     }
     if (depth > 0) return null
-    const names = m[2] === undefined ? undefined : m[2].split(',').map(one => unquote(one.trim()))
+    const names = m[2] === undefined ? undefined : [...m[2].matchAll(PART_ONLY)].map(one => unquote(one[1]!))
     ctes.push({ name: unquote(m[1]!), ...(isQuoted(m[1]!) ? { quoted: true } : {}), body: sql.slice(at + m[0].length, i - 1).trim(), end: i, ...(names ? { names } : {}) })
     at = i
     const comma = /^\s*,/.exec(bare.slice(at))
@@ -147,7 +151,7 @@ export function parseStatement(sql: string, brackets = false): Parsed | null {
 }
 
 export type Read = { parts: string[]; quoted?: boolean; quotedParts?: boolean[]; alias: string | null; aliasQuoted?: boolean; join: string | null; depth: number; at: number }
-type Item = { star: string | null; qualifier?: { parts: string[]; quoted: boolean[] }; modified: boolean; name: string; expression: string | null }
+type Item = { star: boolean; qualifier?: { parts: string[]; quoted: boolean[] }; modified: boolean; name: string; expression: string | null }
 export type Analysis = { reads: Read[]; group: string | null; items: Item[] | null; derived: boolean; sets: boolean; uncertain: boolean }
 
 /** The first top-level occurrence of a pattern in blanked SQL, as its index and length. */
@@ -162,18 +166,23 @@ function itemOf(text: string, brackets: boolean): Item {
   const { PART, TARGET } = brackets ? GRAMMAR.names : GRAMMAR.plain
   const t = text.trim()
   const star = new RegExp(`^(?:(${TARGET})\\s*\\.\\s*)?\\*(?:\\s+(?:exclude|except|replace|rename)\\b[\\s\\S]*)?$`, 'i').exec(t)
-  if (star) return { star: star[1] ? partsOf(star[1]).join('.') : '', ...(star[1] ? { qualifier: { parts: partsOf(star[1]), quoted: quotedOf(star[1]) } } : {}), modified: /\s(?:exclude|except|replace|rename)\b/i.test(t), name: '*', expression: null }
+  if (star) {
+    // The qualifier is read once: its parts as written and whether each was quoted.
+    const written = star[1] ? nameParts(star[1]) : null
+    const qualifier = written ? { parts: written.map(one => restore(one.part)), quoted: written.map(one => one.quoted) } : null
+    return { star: true, ...(qualifier ? { qualifier } : {}), modified: /\s(?:exclude|except|replace|rename)\b/i.test(t), name: '*', expression: null }
+  }
   const as = new RegExp(`^([\\s\\S]*\\S)\\s+as\\s+(${PART})$`, 'i').exec(t)
-  if (as) return { star: null, modified: false, name: unquote(as[2]!), expression: flat(as[1]!) }
+  if (as) return { star: false, modified: false, name: unquote(as[2]!), expression: flat(as[1]!) }
   if (new RegExp(`^${TARGET}$`).test(t)) {
     const parts = partsOf(t)
-    return { star: null, modified: false, name: parts[parts.length - 1]!, expression: parts.length > 1 ? parts.join('.') : null }
+    return { star: false, modified: false, name: parts[parts.length - 1]!, expression: parts.length > 1 ? parts.join('.') : null }
   }
   const implicit = new RegExp(`^([\\s\\S]*\\S)\\s+(${PART})$`).exec(t)
   if (implicit && !NOT_ALIAS.has(implicit[2]!.toLowerCase()) && !NEEDS_OPERAND.test(implicit[1]!)) {
-    return { star: null, modified: false, name: unquote(implicit[2]!), expression: flat(implicit[1]!) }
+    return { star: false, modified: false, name: unquote(implicit[2]!), expression: flat(implicit[1]!) }
   }
-  return { star: null, modified: false, name: flat(t), expression: null }
+  return { star: false, modified: false, name: flat(t), expression: null }
 }
 
 /** What a block's SQL reads, how it joins and groups, and its select list (null when it has none to read). */
@@ -242,7 +251,8 @@ export function analyse(source: string, brackets = false): Analysis {
   // `lateral flatten(...)`, `lateral view`: a function or lateral item is not a table; it is dropped and the graph says it may be incomplete.
   let lateral = false
   for (let i = reads.length - 1; i >= 0; i--) {
-    if (reads[i]!.parts.length === 1 && reads[i]!.parts[0]!.toLowerCase() === 'lateral') {
+    // A table written in quotes is a table, whatever it is called.
+    if (reads[i]!.parts.length === 1 && !reads[i]!.quoted && reads[i]!.parts[0]!.toLowerCase() === 'lateral') {
       reads.splice(i, 1)
       lateral = true
     }
@@ -298,6 +308,8 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
   const parsed = parseStatement(sql, brackets)
   if (!parsed) return null
   const cteKey = (cte: { name: string; quoted?: boolean }) => nameKey(cte.name, cte.quoted ?? false, fold)
+  // A block's node is known by the name the warehouse reads it by, so two blocks that differ only in quoting stay two nodes.
+  const cteId = (cte: { name: string; quoted?: boolean }) => `cte:${cteKey(cte)}`
   // Two blocks that read as one name cannot be told apart here: nothing is shown rather than a wrong graph.
   if (new Set(parsed.ctes.map(cteKey)).size !== parsed.ctes.length) return null
   const memo = new Map<string, Promise<Column[] | null>>()
@@ -354,9 +366,9 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
       }
       const out: Column[] = []
       for (const item of analysis.items) {
-        if (item.star !== null) {
+        if (item.star) {
           if (item.modified || analysis.derived || analysis.sets) return null
-          const picked = item.star === '' ? order : order.filter(one => starsRead(item.qualifier!, one.read))
+          const picked = item.qualifier ? order.filter(one => starsRead(item.qualifier!, one.read)) : order
           if (picked.length === 0 || picked.some(one => !one.columns)) return null
           for (const one of picked) for (const column of one.columns!) out.push({ name: column.name, expression: `${one.label}.${column.name}` })
         } else out.push({ name: item.name, ...(item.expression ? { expression: item.expression } : {}) })
@@ -400,7 +412,7 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
       let source: string
       let label: string
       if (bound) {
-        source = `cte:${bound.name}`
+        source = cteId(bound)
         label = bound.name
       } else {
         const found = catalog.find(read.parts, read.quotedParts)
@@ -425,11 +437,11 @@ export async function buildGraph(sql: string, model: string, nodeId: string | un
 
   const defined = new Set<string>()
   for (const block of done.blocks) {
-    add({ id: `cte:${block.name}`, name: block.name, type: 'cte', sql: block.body, columns: block.columns ?? [] })
+    add({ id: cteId(block), name: block.name, type: 'cte', sql: block.body, columns: block.columns ?? [] })
     // A block sees the blocks before it (a recursive one sees itself).
     const seen = new Set(defined)
     if (parsed.recursive) seen.add(cteKey(block))
-    await wire(`cte:${block.name}`, block.analysis, seen)
+    await wire(cteId(block), block.analysis, seen)
     defined.add(cteKey(block))
   }
   add({ id: 'final', name: model, type: 'model', ...(nodeId ? { nodeId } : {}), sql: parsed.final, columns: done.final ?? [] })

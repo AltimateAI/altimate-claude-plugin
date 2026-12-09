@@ -333,6 +333,20 @@ describe('a column looked up by name', () => {
     expect(reportData([CHANGE], [TRACE], TASK).lookup).toBeNull()
   })
 
+  test('strings with an escaped quote and dollar-quoted bodies hide their words from the keyword and star scan, as in the other scanners', () => {
+    expect(outputColumnCount("select 'a\\' with b' as x, c from t")).toBe(2)
+    expect(outputColumnCount('select $$ with * $$ as x, c from t')).toBe(2)
+    expect(outputColumnCount('select $q$ from (select 1) $q$ as x, c from t')).toBe(2)
+    expect(outputColumnCount("select 'it''s a with' as x, c from t")).toBe(2)
+  })
+
+  test('a Jinja block that holds a dict literal is one block of the select list, and an unclosed opener in the list cannot be counted', () => {
+    expect(outputColumnCount("{{ {'a': {'b': 1}} }}\nselect a, b from t")).toBe(2)
+    expect(outputColumnCount("select a, {{ {'a': {'b': 1}}['a'] }} as b from t")).toBeNull()
+    expect(outputColumnCount('select a, {{ unclosed from t')).toBeNull()
+    expect(outputColumnCount("select '{{' as opening, '}}' as closing from t")).toBe(2)
+  })
+
   test('a Jinja opener inside a string or a comment of the select list is text', () => {
     expect(outputColumnCount("select '{{' as marker, a from t")).toBe(2)
     expect(outputColumnCount('select a, -- {{ note\n b from t')).toBe(2)

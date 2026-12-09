@@ -116,49 +116,87 @@ const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'whi
  */
 function moved(text: string, from: string): string | null {
   if (!mayMove(text)) return from
-  let dir = from
-  let pending = false
-  let previous: 'start' | 'cd' | 'other' = 'start'
   const parts = text.split(/(&&|;|\n)/)
-  // A line may continue after `&&`: the separator before the next statement is then still `&&`.
-  let carried = ''
-  for (let at = 0; at < parts.length; at += 2) {
-    const statement = parts[at]!.trim()
-    const separator = carried || (at === 0 ? '' : parts[at - 1]!)
-    if (statement === '') {
-      if (separator === '&&') carried = '&&'
-      continue
-    }
-    carried = ''
-    if (separator !== '&&' && pending) return null
-    const words = statement.split(/\s+/)
-    const first = words[0]!
-    if (first === 'cd' || first === 'pushd' || first === 'popd') {
-      const target = words[1]
-      if (first !== 'cd' || words.length !== 2 || SHELL_SYNTAX.test(statement) || target!.startsWith('-')) return null
-      dir = normalize(target!.startsWith('/') ? target! : `${dir}/${target}`)
-      if (separator === '&&' && previous === 'other') pending = true
-      previous = 'cd'
-    } else {
-      if (SHELL_SYNTAX.test(statement) || KEYWORDS.has(first) || words.some(word => MOVERS.has(word))) return null
-      previous = 'other'
-    }
-  }
-  // The invocation follows the last separator: after a `;` it is outside the `&&` chain a conditional `cd` is in.
-  if (pending && parts.length > 1 && parts[parts.length - 2] !== '&&') return null
-  return dir
+  let walk: Walk | null = { dir: from, pending: false, previous: 'start', carried: '' }
+  for (let at = 0; walk && at < parts.length; at += 2) walk = advance(walk, parts[at]!, at === 0 ? '' : parts[at - 1]!)
+  return walk && settled(walk, parts.length > 1 ? parts[parts.length - 2]! : '')
 }
+
+/** What `moved` has worked out after some statements: the folder, whether a `cd` that may be skipped is waiting on its `&&` chain, and the last statement's kind. */
+type Walk = { dir: string; pending: boolean; previous: 'start' | 'cd' | 'other'; carried: string }
+
+/** The walk after one more statement, which follows `before` (the separator in front of it); null when the folder can no longer be told. */
+function advance(walk: Walk, statement: string, before: string): Walk | null {
+  const text = statement.trim()
+  // A line may continue after `&&`: the separator before the next statement is then still `&&`.
+  const separator = walk.carried || before
+  if (text === '') return separator === '&&' ? { ...walk, carried: '&&' } : walk
+  if (separator !== '&&' && walk.pending) return null
+  const first = /^\S*/.exec(text)![0]
+  if (first === 'cd' || first === 'pushd' || first === 'popd') {
+    const words = text.split(/\s+/)
+    const target = words[1]
+    if (first !== 'cd' || words.length !== 2 || SHELL_SYNTAX.test(text) || target!.startsWith('-')) return null
+    return { dir: normalize(target!.startsWith('/') ? target! : `${walk.dir}/${target}`), pending: walk.pending || (separator === '&&' && walk.previous === 'other'), previous: 'cd', carried: '' }
+  }
+  if (SHELL_SYNTAX.test(text) || KEYWORDS.has(first) || text.split(/\s+/).some(word => MOVERS.has(word))) return null
+  return { ...walk, previous: 'other', carried: '' }
+}
+
+/** The folder of a finished walk. The invocation follows the last separator: after a `;` it is outside the `&&` chain a conditional `cd` is in. */
+const settled = (walk: Walk, lastSeparator: string): string | null => (walk.pending && lastSeparator !== '' && lastSeparator !== '&&' ? null : walk.dir)
 
 /**
  * `moved(command.slice(0, end), from)` for many `end`s of one command, without reading the text before each from its start.
- * Text that holds no mover cannot have moved the folder (the first thing `moved` checks), and that is told once for the whole
- * command: a prefix differs only where it stops inside a word that would be a mover when whole, so a stop right after one is read the long way.
+ * The statements before the one an `end` falls in are walked once, kept for the next `end`, and a prefix has a mover when an
+ * earlier statement or its own statement has one; only the statement the `end` stops in is read again.
  */
-function movedBefore(command: string): (end: number, from: string) => string | null {
-  const free = !MOVES.test(command) && !MOVES.test(command.replace(/[\\'"]/g, ''))
+export function movedBefore(command: string): (end: number, from: string) => string | null {
+  const parts = command.split(/(&&|;|\n)/)
+  // Where each statement (the even parts) begins.
+  const starts: number[] = []
+  for (let at = 0, offset = 0; at < parts.length; at++) {
+    if (at % 2 === 0) starts.push(offset)
+    offset += parts[at]!.length
+  }
+  const statementOf = (end: number) => {
+    let low = 0
+    let high = starts.length - 1
+    while (low < high) {
+      const mid = (low + high + 1) >> 1
+      if (starts[mid]! <= end) low = mid
+      else high = mid - 1
+    }
+    return low
+  }
+  // The text of a statement with the separator character before it: the context a mover is read in.
+  const windowOf = (statement: number, end: number) => command.slice(Math.max(0, starts[statement]! - 1), end)
+  // Whether the statements before each one hold a mover.
+  const earlier: boolean[] = [false]
+  const movesBefore = (statement: number) => {
+    while (earlier.length <= statement) earlier.push(earlier[earlier.length - 1]! || mayMove(windowOf(earlier.length - 1, starts[earlier.length]!)))
+    return earlier[statement]!
+  }
+  // The walk before each statement, by the folder it starts from; null from the statement that made it unknown on.
+  const walks = new Map<string, (Walk | null)[]>()
+  const walkBefore = (from: string, statement: number) => {
+    const known = walks.get(from) ?? [{ dir: from, pending: false, previous: 'start' as const, carried: '' }]
+    walks.set(from, known)
+    while (known.length <= statement) {
+      const last = known[known.length - 1]
+      known.push(last ? advance(last, parts[(known.length - 1) * 2]!, known.length === 1 ? '' : parts[(known.length - 1) * 2 - 1]!) : null)
+    }
+    return known[statement]!
+  }
+  // A command with no mover at all cannot have moved the folder at any `end`, except one that stops right after a word that is a mover when whole.
+  const free = !mayMove(command)
   return (end, from) => {
     if (free && !/(?:cd|pushd|popd|builtin|command|eval|source)$/.test(command.slice(Math.max(0, end - 32), end).replace(/[\\'"]/g, ''))) return from
-    return moved(command.slice(0, end), from)
+    const statement = statementOf(end)
+    if (!movesBefore(statement) && !mayMove(windowOf(statement, end))) return from
+    const walk = walkBefore(from, statement)
+    const next = walk && advance(walk, command.slice(starts[statement], end), statement === 0 ? '' : parts[statement * 2 - 1]!)
+    return next && settled(next, statement > 0 ? parts[statement * 2 - 1]! : '')
   }
 }
 
@@ -461,17 +499,45 @@ export function nodeLabel(row: RunRow, models: readonly string[], max: number): 
   return middleCut(parts?.test && parts.model ? `${parts.test} · ${parts.model}` : name, max)
 }
 
+// The words that run another command and may take assignments or options before it, with the options of each that take a value.
+const LAUNCHER_VALUED: Record<string, RegExp> = {
+  env: /^(?:-[uCS]|--(?:unset|chdir|split-string))$/,
+  sudo: /^(?:-[ughpCDrtTU]|--(?:user|group|host|prompt|chdir|role|type|other-user|close-from))$/,
+  nice: /^(?:-n|--adjustment)$/,
+  exec: /^-a$/,
+  time: /^(?:-[fo]|--(?:format|output))$/,
+  command: /^$/,
+  nohup: /^$/,
+}
+
+/** The launcher words at the start of `rest` (`sudo -u root env -i`) with their options and the values of those; null when it starts with none. */
+function launcherRun(rest: string): string | null {
+  let at = 0
+  for (;;) {
+    const word = /^(\S+)\s+/.exec(rest.slice(at))
+    if (!word || !LAUNCHER_VALUED[word[1]!]) break
+    const valued = LAUNCHER_VALUED[word[1]!]!
+    at += word[0].length
+    for (let option = /^(-\S*)\s+/.exec(rest.slice(at)); option; option = /^(-\S*)\s+/.exec(rest.slice(at))) {
+      at += option[0].length
+      if (option[1] === '--') break
+      if (valued.test(option[1]!)) at += /^\S+\s+/.exec(rest.slice(at))?.[0].length ?? 0
+    }
+  }
+  return at > 0 ? rest.slice(0, at) : null
+}
+
 /** A command with the value of each environment assignment before dbt masked: a stored line may hold a secret under a name no one can tell. */
 export function maskedEnvironment(line: string): string {
   let rest = line.trim()
   let out = ''
   for (;;) {
-    const lead = rest.match(/^(?:cd\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\;&])+\s*(?:&&|;)\s*|env\s+|export\s+|time\s+(?:-p\s+)?)/)
+    const lead = rest.match(/^(?:cd\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\;&])+\s*(?:&&|;)\s*|export\s+)/)?.[0] ?? launcherRun(rest)
     const set = lead ? null : rest.match(/^([A-Za-z_][A-Za-z0-9_]*)=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\;&])*(\s*(?:&&|;)\s*|\s+|$)/)
-    const hit = lead ?? set
+    const hit = lead ?? set?.[0]
     if (!hit) return out + rest
-    out += set ? `${set[1]}=***${set[2]}` : hit[0]
-    rest = rest.slice(hit[0].length)
+    out += set ? `${set[1]}=***${set[2]}` : hit
+    rest = rest.slice(hit.length)
   }
 }
 
@@ -740,7 +806,7 @@ export function register(on: On, context: FeatureContext) {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 
   // The arrow keys move the focus ring over the result rows: the row it lands on is the selected one.
   on('ui.focus', { requestId: PANE }, async ($, e, next) => {
@@ -749,7 +815,7 @@ export function register(on: On, context: FeatureContext) {
     const state = index === null ? null : await read($, runsAtom)
     if (index !== null && state?.open && (state.selected ?? 0) !== index) await update($, runsAtom, prev => (prev ? { ...prev, selected: index, note: null } : prev))
     return next(e)
-  })
+  }).catch(() => undefined)
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
@@ -767,7 +833,7 @@ export function register(on: On, context: FeatureContext) {
       const target = open ?? runs[0]
       const failedRows = target ? target.rows.filter(row => isFailure(row.status)) : []
       const latest = !!target && runs.find(one => one.project === target.project)?.id === target.id
-      const outcome = (run: RunRecord) => `${run.passed - warnedOf(run)} passed${run.cut ? `, ${MAY_WARN}` : ''}${run.failed > 0 ? `, ${run.failed} failed` : ''}${warnedOf(run) > 0 ? `, ${warnedOf(run)} warn` : ''}${run.skipped > 0 ? `, ${run.skipped} skipped` : ''}`
+      const outcome = (run: RunRecord) => outcomeParts(run).map(part => part.text).join(', ')
       const tone = (run: RunRecord) => (run.failed > 0 ? ('error' as const) : warnedOf(run) > 0 ? ('warning' as const) : run.cut ? undefined : ('success' as const))
       const actions = target
         ? [

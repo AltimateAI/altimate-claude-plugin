@@ -12,7 +12,7 @@ import { clearStatusParts, plainStatusLine, readStatusParts, setStatusPart } fro
 import { registerTaskImpact, startTaskImpact, taskBand } from './task-impact'
 import { installToolChain } from './tool-chain'
 import { mustBePlaced, sessionStarted } from './usage'
-import { workspaceModsShown } from './workspace-mods'
+import { integrationsBandOn, workspaceModsShown } from './workspace-mods'
 
 const PANE = 'altimate-integrations'
 const PANE_TITLE = 'Altimate integrations'
@@ -590,8 +590,11 @@ function expiryText(one: Provider, now: number): string | null {
   if (!one.expiresAt) return null
   const when = span(one.expiresAt, now)
   if (!when) return null
-  if (one.state === 'expired') return Date.parse(one.expiresAt) > now ? 'Expired · update now' : `Expired · ${when} ago`
-  return Date.parse(one.expiresAt) - now > 30 * 24 * 3_600_000 ? null : `expires in ${when}`
+  const left = Date.parse(one.expiresAt) - now
+  if (one.state === 'expired') return left > 0 ? 'Expired · update now' : `Expired · ${when} ago`
+  // The state can lag the date: a date already past is not "expires in".
+  if (left <= 0) return `Expired · ${when} ago`
+  return left > 30 * 24 * 3_600_000 ? null : `expires in ${when}`
 }
 
 function firstLine(text: string): string | null {
@@ -675,7 +678,7 @@ async function startScansOnAttach($: EngineInterface, surface: string | null | u
 
 export const register: Register = (on, options) => {
   const workspaceMods = workspaceModsShown(options)
-  const bandSetting = options.integrationsBand !== false && options.integrationsBand !== 'false'
+  const bandSetting = integrationsBandOn(options)
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     if (workspaceMods) {
@@ -750,7 +753,7 @@ export const register: Register = (on, options) => {
     } finally {
       await next(e).catch(() => undefined)
     }
-  })
+  }).catch(() => undefined)
 
   // Plain facts (what is connected, found, to copy) are drawn here, dim and unmarked; only a problem is pinned.
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
@@ -866,7 +869,7 @@ export const register: Register = (on, options) => {
     // Only a dismissal that still holds: one for a provider found elsewhere or with another account is a new offer.
     const turnedDown = await readDismissed($)
     const stillTurnedDown = (current?.providers ?? []).filter(one => turnedDown[one.id] === offerKey(one))
-    const offering = (await readOffer($)) ?? options.integrationsBand !== false
+    const offering = (await readOffer($)) ?? bandSetting
     const running = await read($, busy)
     const note = await read($, message)
     const open = await read($, expanded)
@@ -1002,46 +1005,59 @@ export const register: Register = (on, options) => {
   installToolChain(on)
 }
 
+// What a row offers is decided once, here, for the terminal and the desktop pane. Each view words, orders and weights the steps its own way.
+type RowStep = 'connect' | 'keep' | 'add' | 'update' | 'share' | 'allow' | 'disconnect'
+
+/** The suffix of a step's button key, kept the same in both views. */
+const STEP_KEY: Record<RowStep, string> = { connect: 'use', keep: 'local', add: 'add', update: 'update', share: 'sync', allow: 'allow', disconnect: 'off' }
+
+/** What a credential found on this machine can do: use it (not while signed out) or keep it local. Nothing when none was found. */
+function foundSteps(one: Provider, signedOut: boolean): RowStep[] {
+  if (one.state !== 'detected' && !one.found) return []
+  return signedOut ? ['keep'] : ['connect', 'keep']
+}
+
+/** What a connection can do. The connection this tool made can be replaced even when the row shows a newer one made by hand and still valid. */
+function connectionSteps(one: Provider, signedOut: boolean): RowStep[] {
+  const steps: RowStep[] = []
+  if (one.state === 'expired' || one.state === 'rejected' || (one.state === 'connected' && one.sync === 'synced')) steps.push('update')
+  if (one.state === 'connected' || one.state === 'expired' || one.state === 'rejected') {
+    // A local credential that is not blocked only waits for a share; a blocked one is unblocked and shared in the same click.
+    // One saved in the workspace has no local copy to keep: Update offers Keep local, which moves it here.
+    if (!signedOut && one.state === 'connected' && one.sync === 'local') steps.push('share')
+    if (one.sync === 'blocked' && !signedOut) steps.push('allow')
+    steps.push('disconnect')
+  }
+  return steps
+}
+
 // One row of buttons per provider, chosen by its state. Credentials are added
 // or updated in the row's form; signed out, nothing offers to sync.
 function actionsFor($: EngineInterface, one: Provider, Button: any, signedOut: boolean) {
-  const buttons = []
-  const addCredentials = () => (
-    <Button key={`${one.id}-add`} label="Add credentials" onPress={() => later($, () => openForm($, one.id, 'connect'))} />
-  )
-  if (one.state === 'detected' || one.found) {
-    buttons.push(
-      ...(signedOut ? [] : [<Button key={`${one.id}-use`} label="Connect" onPress={() => connectFound($, [one], false)} />]),
-      <Button key={`${one.id}-local`} label="Keep on this machine" onPress={() => connectFound($, [one], true)} />,
-      addCredentials(),
-    )
+  const button = (step: RowStep) => {
+    const key = `${one.id}-${STEP_KEY[step]}`
+    switch (step) {
+      case 'connect':
+        return <Button key={key} label="Connect" onPress={() => connectFound($, [one], false)} />
+      case 'keep':
+        return <Button key={key} label="Keep on this machine" onPress={() => connectFound($, [one], true)} />
+      case 'add':
+        return <Button key={key} label="Add credentials" onPress={() => later($, () => openForm($, one.id, 'connect'))} />
+      case 'update':
+        return <Button key={key} label="Update" onPress={() => later($, () => openForm($, one.id, 'update'))} />
+      case 'share':
+        return <Button key={key} label="Sync" onPress={() => later($, () => act($, one.id, 'Syncing…', ['sync', one.id, '--json']))} />
+      case 'allow':
+        return <Button key={key} label="Allow sync" onPress={() => later($, () => act($, one.id, 'Syncing…', ['unblock', one.id, '--json'], ['sync', one.id, '--json']))} />
+      case 'disconnect':
+        return <Button key={key} label="Disconnect" onPress={() => later($, () => act($, one.id, 'Disconnecting…', ['disconnect', one.id, '--json']))} />
+    }
   }
-  if (one.state === 'available' || one.state === 'not_found') buttons.push(addCredentials())
+  const found = foundSteps(one, signedOut)
+  const steps: RowStep[] = found.length > 0 ? [...found, 'add'] : one.state === 'available' || one.state === 'not_found' ? ['add'] : []
   // A connection made by hand in the web app is managed there: from here it can only be replaced by adding credentials.
-  if (one.managed === false && one.state !== 'detected') return one.found ? buttons : [addCredentials()]
-  // The connection this tool made can be replaced even when the row shows a newer one made by hand and still valid.
-  if (one.state === 'expired' || one.state === 'rejected' || (one.state === 'connected' && one.sync === 'synced')) {
-    buttons.push(<Button key={`${one.id}-update`} label="Update" onPress={() => later($, () => openForm($, one.id, 'update'))} />)
-  }
-  if (one.state === 'connected' || one.state === 'expired' || one.state === 'rejected') {
-    // A local credential that is not blocked only waits for a sync; a blocked one
-    // is unblocked and synced in the same click. One saved in the workspace has no
-    // local copy to keep: Update (above) offers Keep local, which moves it here.
-    if (!signedOut && one.state === 'connected' && one.sync === 'local') {
-      buttons.push(<Button key={`${one.id}-sync`} label="Sync" onPress={() => later($, () => act($, one.id, 'Syncing…', ['sync', one.id, '--json']))} />)
-    }
-    if (one.sync === 'blocked') {
-      if (!signedOut) buttons.push(
-        <Button
-          key={`${one.id}-allow`}
-          label="Allow sync"
-          onPress={() => later($, () => act($, one.id, 'Syncing…', ['unblock', one.id, '--json'], ['sync', one.id, '--json']))}
-        />,
-      )
-    }
-    buttons.push(<Button key={`${one.id}-off`} label="Disconnect" onPress={() => later($, () => act($, one.id, 'Disconnecting…', ['disconnect', one.id, '--json']))} />)
-  }
-  return buttons
+  if (one.managed === false && one.state !== 'detected') return (found.length > 0 ? steps : (['add'] as RowStep[])).map(button)
+  return [...steps, ...connectionSteps(one, signedOut)].map(button)
 }
 
 type FormProps = {
@@ -1221,46 +1237,37 @@ async function confirmDisconnect($: EngineInterface, one: Provider) {
 
 type RowAction = { key: string; label: string; variant?: 'primary' | 'secondary'; plain?: boolean; onPress: () => void }
 
-/** The actions of one row, as the terminal's row offers them, with the desktop's weights. */
+/** The actions of one row: the same steps as the terminal's row, with the desktop's wording and weights. */
 function rowActions($: EngineInterface, one: Provider, signedOut: boolean, kind: 'attention' | 'connected' | 'available'): RowAction[] {
-  const list: RowAction[] = []
-  const isFound = one.state === 'detected' || !!one.found
-  const addCredentials = (plain: boolean): RowAction => ({
-    key: `${one.id}-add`,
-    label: 'Add credentials',
-    ...(plain ? { plain: true } : { variant: 'secondary' as const }),
-    onPress: () => later($, () => openForm($, one.id, 'connect')),
-  })
+  const action = (step: RowStep, plain = false): RowAction => {
+    const key = `${one.id}-${STEP_KEY[step]}`
+    switch (step) {
+      case 'connect':
+        return { key, label: 'Connect', variant: 'primary', onPress: () => connectFound($, [one], false) }
+      case 'keep':
+        return { key, label: 'Keep on this machine', variant: 'secondary', onPress: () => connectFound($, [one], true) }
+      case 'add':
+        return { key, label: 'Add credentials', ...(plain ? { plain: true } : { variant: 'secondary' as const }), onPress: () => later($, () => openForm($, one.id, 'connect')) }
+      case 'update': {
+        const lapsed = one.state === 'expired' || one.state === 'rejected'
+        return { key, label: lapsed ? 'Reconnect' : 'Update', variant: lapsed ? 'primary' : 'secondary', onPress: () => later($, () => openForm($, one.id, 'update')) }
+      }
+      case 'share':
+        return { key, label: 'Share', variant: 'secondary', onPress: () => later($, () => act($, one.id, 'Sharing…', ['sync', one.id, '--json'])) }
+      case 'allow':
+        return { key, label: 'Allow sharing', variant: 'secondary', onPress: () => later($, () => act($, one.id, 'Sharing…', ['unblock', one.id, '--json'], ['sync', one.id, '--json'])) }
+      case 'disconnect':
+        return { key, label: 'Disconnect', plain: true, onPress: () => later($, () => confirmDisconnect($, one)) }
+    }
+  }
   if (kind === 'available') {
-    if (isFound) {
-      if (!signedOut) list.push({ key: `${one.id}-use`, label: 'Connect', variant: 'primary', onPress: () => connectFound($, [one], false) })
-      list.push({ key: `${one.id}-local`, label: 'Keep on this machine', variant: 'secondary', onPress: () => connectFound($, [one], true) })
-      if (!listedAbove(one)) list.push(addCredentials(true))
-    } else list.push(addCredentials(false))
-    return list
+    const found = foundSteps(one, signedOut)
+    if (found.length === 0) return [action('add')]
+    return [...found.map(step => action(step)), ...(listedAbove(one) ? [] : [action('add', true)])]
   }
   // A connection made by hand in the web app is managed there: from here it can only be replaced by adding credentials.
-  if (one.managed === false) return [addCredentials(false)]
-  if (one.state === 'expired' || one.state === 'rejected') {
-    list.push({ key: `${one.id}-update`, label: 'Reconnect', variant: 'primary', onPress: () => later($, () => openForm($, one.id, 'update')) })
-  } else if (one.state === 'connected' && one.sync === 'synced') {
-    list.push({ key: `${one.id}-update`, label: 'Update', variant: 'secondary', onPress: () => later($, () => openForm($, one.id, 'update')) })
-  }
-  if (one.state === 'connected' || one.state === 'expired' || one.state === 'rejected') {
-    if (!signedOut && one.state === 'connected' && one.sync === 'local') {
-      list.push({ key: `${one.id}-sync`, label: 'Share', variant: 'secondary', onPress: () => later($, () => act($, one.id, 'Sharing…', ['sync', one.id, '--json'])) })
-    }
-    if (one.sync === 'blocked' && !signedOut) {
-      list.push({
-        key: `${one.id}-allow`,
-        label: 'Allow sharing',
-        variant: 'secondary',
-        onPress: () => later($, () => act($, one.id, 'Sharing…', ['unblock', one.id, '--json'], ['sync', one.id, '--json'])),
-      })
-    }
-    list.push({ key: `${one.id}-off`, label: 'Disconnect', plain: true, onPress: () => later($, () => confirmDisconnect($, one)) })
-  }
-  return list
+  if (one.managed === false) return [action('add')]
+  return connectionSteps(one, signedOut).map(step => action(step))
 }
 
 /** A connection that is also offered a found credential sits in Available as well as above: its form, Details and Add credentials belong to the row above. */
