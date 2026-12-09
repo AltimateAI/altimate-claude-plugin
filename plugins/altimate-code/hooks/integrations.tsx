@@ -10835,8 +10835,9 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
     // an Edit. Nothing is read or run before it: a slow lookup never holds the command or the gates after this hook.
     let bash: BashStart | null = null
     if (e.tool === 'Bash' && 'command' in e && !(e as { agentId?: string }).agentId && WRITES.test(String(e.command))) {
+      const command = String(e.command)
       const nowMs = await $.clock.now()
-      bash = { command: String(e.command), startedAt: nowMs - MTIME_SLACK_MS }
+      bash = { command, startedAt: nowMs - MTIME_SLACK_MS }
     }
     // The model file it names: the pane moves to it as the command starts, in the background.
     if (bash && /\.sql\b/i.test(bash.command)) {
