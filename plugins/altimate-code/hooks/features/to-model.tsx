@@ -944,7 +944,8 @@ async function manifestReaches($: EngineInterface, at: SelectorTarget, name: str
   // A version-qualified selector seeds only that version's node. A bare name of a versioned model is every version: dbt
   // matches it against the model's name with the version left off.
   const label = versionLabel(dotted, at.fqn.at(-1)!)
-  const seeds = all.filter(node => (label === undefined || String(node.version) === label) && (pkg ? matchesPart(pkg[1]!, node.package_name ?? '') : parts.length > 1 && node.resource_type !== 'test' && matchesPart(parts[0]!, node.package_name ?? '') && (parts.length === 2 ? matchesPart(parts[1]!, node.name ?? '') : sameParts(parts, node.fqn ?? []))))
+  // A version label is matched like the other parts of the name, so a wildcard version (`v*`, `v[12]`) is dbt's glob, not text.
+  const seeds = all.filter(node => (label === undefined || matchesPart(`v${label}`, `v${String(node.version)}`)) && (pkg ? matchesPart(pkg[1]!, node.package_name ?? '') : parts.length > 1 && node.resource_type !== 'test' && matchesPart(parts[0]!, node.package_name ?? '') && (parts.length === 2 ? matchesPart(parts[1]!, node.name ?? '') : sameParts(parts, node.fqn ?? []))))
   const own = all.find(node => node.resource_type === 'model' && node.package_name === at.fqn![0] && node.name === name)
   if (seeds.length === 0 || !own) return false
   const parents = new Map<string, string[]>()

@@ -1116,7 +1116,7 @@ const versionedManifest = () =>
     sources: {},
   })
 
-for (const [select, credited] of [['external.order_totals.v2+', false], ['external.order_totals.v1+', true], ['external.order_totals+', true]] as const) {
+for (const [select, credited] of [['external.order_totals.v2+', false], ['external.order_totals.v1+', true], ['external.order_totals+', true], ['external.order_totals.v*+', true], ['external.order_totals.v[1]+', true], ['external.order_totals.v[2-9]+', false]] as const) {
   test(`a build of another package's versioned model (${select}) ${credited ? 'completes' : 'does not complete'} a local model that reads ${credited ? 'the selected version' : 'only another version'}`, async ($, on) => {
     const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT, [MANIFEST_FILE]: versionedManifest() }, bash: { stdout: OK_LINE }, ...OWN_PACKAGE })
     await written($, clock)
