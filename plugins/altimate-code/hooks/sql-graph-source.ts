@@ -272,6 +272,8 @@ export async function localGraph($: EngineInterface, model: string, file: string
     if (own.node) sawModel = true
     // Then what this session's last compile of a model wrote in the plugin's own folder: never the project's target folder.
     let scratch = await compiledScratch($, root).catch(() => null)
+    // The model as the scratch manifest resolved it: it names the model when the project's own manifest has no node for it.
+    let resolved = own.node
     if (scratch) {
       const there = await look(`${scratch}/manifest.json`)
       if (there === 'large') {
@@ -280,10 +282,11 @@ export async function localGraph($: EngineInterface, model: string, file: string
       }
       if (there.sql) return build(there)
       if (there.node) sawModel = true
+      resolved = resolved ?? there.node
     }
     // Nothing to read, or it is older than the model's file: one compile of the model and its ancestors, then look again.
     if (options.compile === false) continue
-    if (!(await runDbtSubcommand($, root, 'compile', selectorOf(own.node, pkg, model)).catch(() => false))) continue
+    if (!(await runDbtSubcommand($, root, 'compile', selectorOf(resolved, pkg, model)).catch(() => false))) continue
     compiled = true
     scratch = await compiledScratch($, root).catch(() => null)
     if (!scratch) continue

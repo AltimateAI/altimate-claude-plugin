@@ -1966,9 +1966,27 @@ test('the /sql-graph compile selects the model and its ancestors, at the session
   await clock.settle()
   const compiles = runs.filter(argv => argv[1] === 'compile')
   expect(compiles).toEqual([
-    [DBT, 'compile', '--select', '+orders', '--target-path', `${ROOT}/target/.altimate-plugin`, '--log-format', 'text'],
-    [DBT, 'compile', '--select', '+orders', '--target', 'prod', '--target-path', `${ROOT}/target/.altimate-plugin`, '--log-format', 'text'],
+    [DBT, 'compile', '--select', '+orders', '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/default`, '--log-format', 'text'],
+    [DBT, 'compile', '--select', '+orders', '--target', 'prod', '--target-path', `${ROOT}/target/.altimate-plugin/sql-graph/t-prod`, '--log-format', 'text'],
   ])
+})
+
+test('the /sql-graph compile of each target runs in its own folder, whatever the target\'s name', async ($, on) => {
+  const { clock, runs } = await start($, on, { deferAnswer: { enabled: false, defaultTarget: 'dev', targets: ['dev', 'prod', 'qa.eu-1', 'qa_eu-1'] } })
+  const folder = (target: string) => `${ROOT}/target/.altimate-plugin/sql-graph/${target}`
+  for (const [target, model] of [['prod', 'orders'], ['dev', 'fct_orders'], ['qa.eu-1', 'orders'], ['qa_eu-1', 'orders']] as const) {
+    await $.command.run({ command: 'target', args: target })
+    await $.command.run({ command: 'sql-graph', args: model })
+    await clock.settle()
+  }
+  const compiles = runs.filter(argv => argv[1] === 'compile')
+  const pathOf = (argv: string[]) => argv[argv.indexOf('--target-path') + 1]!
+  expect(compiles.map(argv => argv[argv.indexOf('--target') + 1])).toEqual(['prod', 'dev', 'qa.eu-1', 'qa_eu-1'])
+  expect(pathOf(compiles[0]!)).toBe(folder('t-prod'))
+  expect(pathOf(compiles[1]!)).toBe(folder('t-dev'))
+  // A name with characters outside [A-Za-z0-9_-] gets a safe folder name that no other target's shares.
+  expect(pathOf(compiles[2]!).slice(folder('').length)).toMatch(/^t-qa_eu-1-[a-z0-9]+$/)
+  expect(new Set(compiles.map(pathOf)).size).toBe(4)
 })
 
 test('the /sql-graph compile writes only to the plugin\'s own folder: the project\'s manifest and its compiled SQL stay as they were', async ($, on) => {
@@ -1977,7 +1995,7 @@ test('the /sql-graph compile writes only to the plugin\'s own folder: the projec
   await $.command.run({ command: 'sql-graph', args: 'orders' })
   await clock.settle()
   const at = runs.findIndex(argv => argv[1] === 'compile')
-  expect(runs[at]![runs[at]!.indexOf('--target-path') + 1]).toBe(`${ROOT}/target/.altimate-plugin`)
+  expect(runs[at]![runs[at]!.indexOf('--target-path') + 1]).toBe(`${ROOT}/target/.altimate-plugin/sql-graph/default`)
   expect(envs[at]!.DBT_TARGET_PATH).toBe(`${ROOT}/target/.altimate-plugin`)
   expect(files['target/manifest.json']).toBe(before)
   expect(mtimes['target/manifest.json']).toBe(1_000)

@@ -23,7 +23,7 @@ const COMPILED = `with paid as (
 select order_id, amount from paid`
 const MODELS: [string, string][] = [['fct_orders', 'models/fct_orders.sql'], ['orders', 'models/orders.sql'], ['v', 'models/v.sql'], ['x', 'models/x.sql'], ['d', 'models/d.sql'], ['n', 'models/n.sql'], ['p', 'models/p.sql'], ['dim_a', 'models/marts/dim_a.sql']]
 
-type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' | 'credits'; uncompiled?: boolean; profile?: boolean }
+type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' | 'credits'; uncompiled?: boolean; profile?: boolean; scratchNodes?: Record<string, unknown>; targets?: string[] }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
@@ -111,12 +111,14 @@ async function start($: any, on: any, options: Options = {}) {
   on('process.run', async (_: unknown, e: { argv: readonly string[] }) => {
     if (e.argv.some(one => /^https:/.test(one))) return (opened.push([...e.argv]), { value: { exitCode: 0, stdout: '', stderr: '' } })
     if (e.argv[1] === '-c' && e.argv[2] === PROFILE_TYPE) return (profileRuns.push([...e.argv]), { value: { exitCode: 0, stdout: '{"status":"ok","profile":"shop","target":"dev","type":"sqlserver"}', stderr: '' } })
+    if (e.argv.includes('dbt_defer_state') && options.targets) return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'success', output: '', metadata: { success: true, mode: 'local', enabled: false, defaultTarget: 'dev', targets: options.targets } }), stderr: '' } }
     if (e.argv.includes('compile') && options.uncompiled) {
       compiles.push([...e.argv])
       // dbt writes its manifest, with the compiled SQL of the selected models, to the folder --target-path names.
       const at = e.argv.indexOf('--target-path')
       if (at >= 0) {
         const nodes = Object.fromEntries(Object.entries(JSON.parse(manifest).nodes as Record<string, any>).map(([id, node]) => [id, node.original_file_path ? { ...node, compiled_code: options.compiled ?? COMPILED } : node]))
+        Object.assign(nodes, options.scratchNodes)
         written[`${e.argv[at + 1]}/manifest.json`] = { content: JSON.stringify({ nodes, sources: {} }), mtimeMs: 3000 }
       }
       return { value: { exitCode: 0, stdout: '', stderr: '' } }
@@ -998,7 +1000,7 @@ test('terminal: the window over a CTE read from the model file names the rows by
   await ui.unmount()
 })
 
-const SCRATCH = `${ROOT}/target/.altimate-plugin`
+const SCRATCH = `${ROOT}/target/.altimate-plugin/sql-graph/default`
 
 test('the compile of a model with no compiled SQL runs into the plugin\'s own folder, never the project\'s target, and the graph reads it', async ($, on) => {
   const { clock, compiles, written, reads } = await start($, on, { uncompiled: true })
@@ -1035,6 +1037,37 @@ test('the compile selects the manifest\'s name for the model, whatever case was 
   await $.command.run({ command: 'sql-graph', args: 'Orders', ...composer } as any)
   await clock.settle()
   expect(selected(compiles)).toEqual(['+orders'])
+})
+
+test('a model only the plugin\'s own compile knows is compiled by the name that compile resolved, not the typed one', async ($, on) => {
+  const ledger = { 'model.shop.ledger': { unique_id: 'model.shop.ledger', name: 'ledger', version: 2, resource_type: 'model', package_name: 'shop', original_file_path: 'models/ledger.sql' } }
+  const { clock, compiles } = await start($, on, { uncompiled: true, scratchNodes: ledger })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  await $.command.run({ command: 'sql-graph', args: 'Ledger', ...composer } as any)
+  await clock.settle()
+  expect(selected(compiles)).toEqual(['+fct_orders', '+ledger.v2'])
+})
+
+test('a compile is read back only from the folder of the session target it ran for', async ($, on) => {
+  const { clock, compiles, reads } = await start($, on, { uncompiled: true, targets: ['dev', 'prod'] })
+  const folder = (target: string) => `${SCRATCH.replace(/default$/, '')}t-${target}`
+  const graph = async (target: string, model: string) => {
+    await $.command.run({ command: 'target', args: target, ...composer } as any)
+    reads.length = 0
+    await $.command.run({ command: 'sql-graph', args: model, ...composer } as any)
+    await clock.settle()
+    return reads.filter(path => path.includes('/.altimate-plugin/'))
+  }
+  await graph('prod', 'orders')
+  await graph('dev', 'fct_orders')
+  expect(compiles.map(argv => argv[argv.indexOf('--target-path') + 1])).toEqual([folder('prod'), folder('dev')])
+  // Back at prod, only the prod folder answers: no new compile, and the dev folder is never read.
+  const prod = await graph('prod', 'fct_orders')
+  expect(prod.every(path => path.startsWith(folder('prod')))).toBe(true)
+  const dev = await graph('dev', 'orders')
+  expect(dev.every(path => path.startsWith(folder('dev')))).toBe(true)
+  expect(compiles).toHaveLength(2)
 })
 
 test('the compile selects a versioned model with its version', async ($, on) => {

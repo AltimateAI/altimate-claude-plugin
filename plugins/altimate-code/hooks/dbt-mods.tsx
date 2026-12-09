@@ -1927,31 +1927,41 @@ export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'p
   }
 }
 
-// The projects whose last /sql-graph compile ran in the plugin's own folder, and at which target: that folder holds
-// the compiled SQL of the model and its ancestors only for that target.
-const scratchCompiled = new Map<string, string>()
+// The folders a /sql-graph compile has written in this session. Each target has its own folder, so the compiled SQL
+// in one was compiled for that target only.
+const scratchCompiled = new Set<string>()
 
-/** The plugin's own folder holding the last model compile of the project at `root` for the session's current target; null when there was none (or at another target). */
+/** The plugin's own folder for the model compiles at `target`: one per target, whatever characters its name has. */
+async function graphScratchOf($: EngineInterface, root: string, target: string | null): Promise<string> {
+  const name = (target ?? '').replace(/[^A-Za-z0-9_-]/g, '_')
+  // A name that sanitizing changes gets a hash of the original, so two targets never share a folder.
+  const tag = target === null || target === '' ? 'default' : name === target ? `t-${name}` : `t-${name}-${[...target].reduce((sum, ch) => (Math.imul(sum, 31) + ch.charCodeAt(0)) >>> 0, 7).toString(36)}`
+  return `${await scratchOf($, root)}/sql-graph/${tag}`
+}
+
+/** The plugin's own folder holding this session's model compile of the project at `root` for the session's current target; null when there was none for it. */
 export async function compiledScratch($: EngineInterface, root: string): Promise<string | null> {
   // No model compile has run in this session: nothing to look up.
   if (scratchCompiled.size === 0) return null
   const place = await doctorPlaceOf($, root)
-  return scratchCompiled.get(place) === ((await sessionTarget($, place)) ?? '') ? scratchOf($, place) : null
+  const folder = await graphScratchOf($, place, (await sessionTarget($, place)) ?? null)
+  return scratchCompiled.has(folder) ? folder : null
 }
 
 async function runDbtSubcommandNow($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string): Promise<boolean> {
   const place = await doctorPlaceOf($, root)
   // A model's graph reads the compiled SQL of its ancestors too: they are compiled with it, at the session's target when /target chose one.
-  const target = model ? await sessionTarget($, place) : null
+  const target = model ? ((await sessionTarget($, place)) ?? null) : null
+  const folder = model ? await graphScratchOf($, place, target) : null
   // A model's compile writes to the plugin's own folder: a selective compile would otherwise replace the project's manifest, and with it the compiled SQL of every model outside the selection.
-  const args = [sub, ...(model ? ['--select', `+${model}`] : []), ...(target ? ['--target', target] : []), ...(model ? ['--target-path', await scratchOf($, place)] : []), '--log-format', 'text']
+  const args = [sub, ...(model ? ['--select', `+${model}`] : []), ...(target ? ['--target', target] : []), ...(model ? ['--target-path', folder!] : []), '--log-format', 'text']
   const run = await runDbt($, place, args, 300_000, undefined, !!model).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
   if (run.exitCode !== 0) {
     const reason = dbtTail({ stdout: run.stdout || run.stderr, stderr: '' }, 3, true, ' ').slice(0, 200)
     $.ui.toast(`✖ dbt ${sub} failed · ${reason}`, { timeoutMs: 10000 })
     return false
   }
-  if (model) scratchCompiled.set(place, target ?? '')
+  if (folder) scratchCompiled.add(folder)
   infoToast($, `✓ dbt ${sub} finished${model ? ` · ${model} and its ancestors, target ${target ?? 'profile default'}` : ''}`, 6000)
   return true
 }
