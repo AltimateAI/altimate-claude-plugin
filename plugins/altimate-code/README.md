@@ -93,7 +93,7 @@ Set `ALTIMATE_ROUTE_GUARD=1` to enable a PreToolUse hook that denies Bash comman
 
 ## Permission prompts and `--yolo`
 
-When Claude hands a long job to altimate-code (`altimate run`, through `/altimate-code:altimate` or the `altimate-code` skill), the run is headless: nobody is there to answer altimate-code's permission prompts. By default the plugin runs it **without** `--yolo`, so any step that needs your approval, such as editing a file, running a shell command or writing to the warehouse, is refused and the result says what was refused. Read-only work needs no approval.
+When Claude hands a long job to altimate-code (`altimate run`, through `/altimate-code:altimate` or the `altimate-code` skill), the run is headless: nobody is there to answer altimate-code's permission prompts. By default the plugin runs it **without** `--yolo`, so any step altimate-code asks permission for is refused, and the result says what was refused. That includes every shell command, even a read-only one such as `ls`, file edits and warehouse writes, so a job that needs them, such as a dbt build, stops short unless you choose `--yolo` for that run.
 
 You can choose `--yolo` for one run by asking for it in that request. Claude explains what it does and waits for your yes before it runs; the choice is not remembered, so the next run is back to the default.
 
@@ -272,7 +272,7 @@ Altimate's privacy policy: **[altimate.ai/privacy](https://www.altimate.ai/priva
 | Empty result | The task may be too ambiguous — restate with the target table, expected columns, or time window. |
 | `UNKNOWN_USER` / `Database does not exist` mid-run | The CLI connects but your warehouse credentials don't match this project — reconfigure warehouse auth in the `altimate` TUI (`altimate-code` on npm installs older than v0.7.1) or `profiles.yml`. |
 | `Not signed in to Altimate` | Run `altimate auth login -p altimate-backend --method "Altimate LLM Gateway"` (`altimate-code` on npm installs older than v0.7.1). |
-| Answers ignore your workspace's skills or knowledge | Run `altimate workspace status` in the project. If it isn't linked, ask Claude to link it, or run `altimate link` in a terminal. If it is linked, check that your CLI has `tool run --workspace-tools` (`altimate upgrade`). |
+| Answers ignore your workspace's skills or knowledge | Run `altimate workspace status` in the project. If it isn't linked, ask Claude to link it, or run `altimate link` in a terminal. If it is linked, check that your CLI has `tool run --workspace-tools` (`altimate upgrade 0.12.14`). |
 | `Altimate account or workspace changed` | The sign-in or link changed since Claude read the workspace. Claude re-reads `workspace_context` and retries once; if it repeats, ask Claude to check `altimate workspace status`. |
 | Workspace engine `needs_engine` | Let Claude run `altimate workspace-client engine-install`, or run it yourself. |
 | Plugin installed but never delegates | Confirm it's enabled: `claude plugin enable altimate-code@altimate-claude-plugin`. |
