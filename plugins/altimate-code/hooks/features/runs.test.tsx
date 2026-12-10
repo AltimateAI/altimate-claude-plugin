@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { RunRecord } from '../../types'
 import { scalesLinearly } from '../scaling.testkit'
 import { clearRedactions, launcherMoves, setRedactions, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
-import { explainPrompt, fitStore, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, middleCut, nodeLabel, orderedRows, maskedEnvironment, movedBefore, outcomeParts, resultsInvocations, shortCommand, shortWhen, shownCommand, statusMark, summaryLine, toRecord, utf8Length, withRun, wrapCommand, writer } from './runs'
+import { explainPrompt, fitStore, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, middleCut, nodeLabel, dbtInvocations, orderedRows, movedBefore, outcomeParts, resultsInvocations, shortCommand, shortWhen, shownCommand, statusMark, summaryLine, toRecord, utf8Length, withRun, wrapCommand, writer } from './runs'
 
 const ROOT = '/repo'
 const T0 = Date.parse('2026-11-13T10:00:00.000Z')
@@ -1423,46 +1423,48 @@ test('a value that starts another held value leaves no tail of the longer one in
   }
 })
 
-test('a secret in an environment assignment before dbt is not sent by Explain after a restart, whatever the variable is named', () => {
+const ROWS = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
+/** The command Explain's prompt names, whatever the line held before it. */
+const namedCommand = (line: string) => /^The dbt command(?: `([^`]*)`)? had /.exec(explainPrompt(line, ROWS))?.[1] ?? null
+
+test('Explain names the dbt invocation and none of the line before it, so a value there is not sent after a restart', () => {
   const value = 'synthetic-env-value-1234'
-  const rows = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
   setRedactions('/profile', [value])
   const run = toRecord(view('inv-env', [['model.shop.orders', 'error', 'boom']]) as any, { commandLine: `cd '/shop' && VALUE=${value} OTHER="a b ${value}" dbt build`, retryLine: '' }, true)!
   // A fresh process: nothing is held to cut the value out with.
   clearRedactions()
-  const prompt = explainPrompt(run.commandLine, rows)
+  const prompt = explainPrompt(run.commandLine, ROWS)
   expect(prompt).not.toContain(value)
-  expect(prompt).toContain("cd '/shop' && VALUE=*** OTHER=*** dbt build")
+  expect(prompt).not.toContain('/shop')
+  expect(namedCommand(run.commandLine)).toBe('dbt build')
   expect(run.commandLine).toContain(`VALUE=${value}`)
 })
 
-test('environment values are masked after a cd into a folder whose quoted name holds a quote, and after env and export', () => {
+test('Explain names the dbt invocation alone after a cd, env, export or time, whatever the folder is called', () => {
   const value = 'synthetic-env-value-5678'
   clearRedactions()
-  const rows = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
-  for (const line of [`cd '/repo/John'\\''s project' && VALUE=${value} dbt build`, `cd /a\\ b; VALUE=${value} dbt build`, `env VALUE=${value} dbt build`, `export VALUE=${value} && dbt build`, `time VALUE=${value} dbt build`, `time -p VALUE=${value} dbt build`]) {
-    expect(explainPrompt(line, rows)).not.toContain(value)
+  for (const line of [`cd '/repo/John'\\''s project' && VALUE=${value} dbt build`, `cd /a\\ b; VALUE=${value} dbt build`, `env VALUE=${value} dbt build`, `export VALUE=${value} && dbt build`, `time VALUE=${value} dbt build`, `time -p VALUE=${value} dbt build`, `true && env VALUE=${value} dbt build`, `false || VALUE=${value} dbt build`]) {
+    expect(explainPrompt(line, ROWS)).not.toContain(value)
+    expect(namedCommand(line)).toBe('dbt build')
   }
 })
 
-test('Explain leaves out an environment value after a launcher option whose value is quoted, double-quoted or escaped', () => {
+test('Explain names no command when the line has no dbt invocation it can read, and sends no value of the line', () => {
   const value = 'sentinel-launcher-secret-9f3a'
   clearRedactions()
-  const rows = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
   for (const line of [
     `env -C '/work/with spaces' MY_SECRET=${value} dbt build`,
-    `env -C "/work/with spaces" MY_SECRET=${value} dbt build`,
-    `env -C /work/with\\ spaces MY_SECRET=${value} dbt build`,
-    `sudo -u "a b" env X=1 MY_SECRET=${value} dbt run`,
     `sudo -u 'a b' -g "c d" env MY_SECRET=${value} dbt run`,
-    `env -u 'odd name' -S "x y" MY_SECRET=${value} dbt run`,
     `time -o '/tmp/a b' MY_SECRET=${value} dbt run`,
+    `bash -c 'MY_SECRET=${value} dbt run'`,
+    'echo hi',
+    '',
   ]) {
-    const prompt = explainPrompt(line, rows)
+    const prompt = explainPrompt(line, ROWS)
     expect(prompt).not.toContain(value)
-    expect(prompt).toContain('MY_SECRET=***')
+    expect(namedCommand(line)).toBeNull()
+    expect(prompt.startsWith('The dbt command had 1 failure:')).toBe(true)
   }
-  expect(maskedEnvironment(`env -C '/work/with spaces' MY_SECRET=${value} dbt build`)).toBe("env -C '/work/with spaces' MY_SECRET=*** dbt build")
 })
 
 test('a run longer than the rows the CLI sends does not read as a clean pass when warnings could be among the rest', () => {
@@ -1515,50 +1517,59 @@ test('a cd after the dbt call does not move it, and a cd the call is not chained
   expect(resultsInvocations('true && cd sub; dbt run -s a', ROOT)).toEqual([])
 })
 
-test('the environment before dbt is masked behind the words that launch it, with their options', () => {
-  for (const launcher of ['env', 'env -i', 'env -u HOME', 'sudo env', 'sudo -u root env -i', 'exec', 'exec env', 'nice -n 5', 'time -p', 'export']) {
-    expect(maskedEnvironment(`${launcher} MY_VALUE=hunter2 dbt run`)).toBe(`${launcher} MY_VALUE=*** dbt run`)
+test('Explain names each dbt invocation from its dbt word to its end, joined with &&, and nothing before any of them', () => {
+  const value = 'hunter2'
+  const named: [string, string][] = [
+    [`cd /repo && A=1 B="two words" ${value}=x dbt run -s a`, 'dbt run -s a'],
+    [`export MY_VALUE=${value} && dbt build`, 'dbt build'],
+    [`VALUE=${value} .venv/bin/dbt run --target prod`, '.venv/bin/dbt run --target prod'],
+    [`A=${value} uv run dbt build -s x --vars "a: 1" | tee out`, 'dbt build -s x --vars "a: 1"'],
+    [`A="x dbt y ${value}" dbt run`, 'dbt run'],
+    [`true; MY_VALUE=${value} dbt run`, 'dbt run'],
+    [`dbt run -s a | cat; MY_VALUE=${value} dbt test`, 'dbt run -s a && dbt test'],
+    [`dbt run --vars '{a: 1}' -s env; MY_VALUE=${value} dbt test || D=3 dbt build`, "dbt run --vars '{a: 1}' -s env && dbt test && dbt build"],
+    [`cd /a && X=${value} dbt run && cd /b && Y=${value} dbt test`, 'dbt run && dbt test'],
+  ]
+  for (const [line, want] of named) {
+    expect(namedCommand(line)).toBe(want)
+    expect(explainPrompt(line, [])).not.toContain(value)
   }
-  expect(maskedEnvironment('cd /repo && env -i A=1 B="two words" dbt run')).toBe('cd /repo && env -i A=*** B=*** dbt run')
-  expect(maskedEnvironment('dbt run -s env')).toBe('dbt run -s env')
+  expect(dbtInvocations('dbt run -s env')).toBe('dbt run -s env')
 })
 
-test('an assignment is masked in a split string, behind a duration or a runner, and in a nested shell', () => {
-  const masked: [string, string][] = [
-    [`env -S 'MY_VALUE=hunter2 dbt run'`, `env -S 'MY_VALUE=*** dbt run'`],
-    [`env -S "MY_VALUE=hunter2 dbt run"`, `env -S "MY_VALUE=*** dbt run"`],
-    [`env --split-string='MY_VALUE=hunter2 dbt run'`, `env --split-string='MY_VALUE=*** dbt run'`],
-    [`env --split-string 'A=1 MY_VALUE=hunter2 dbt run'`, `env --split-string 'A=*** MY_VALUE=*** dbt run'`],
-    [`timeout 60 env MY_VALUE=hunter2 dbt run`, `timeout 60 env MY_VALUE=*** dbt run`],
-    [`timeout -s KILL 60 MY_VALUE=hunter2 dbt run`, `timeout -s KILL 60 MY_VALUE=*** dbt run`],
-    [`uv run env MY_VALUE=hunter2 dbt run`, `uv run env MY_VALUE=*** dbt run`],
-    [`poetry run env MY_VALUE=hunter2 dbt run`, `poetry run env MY_VALUE=*** dbt run`],
-    [`doas MY_VALUE=hunter2 dbt run`, `doas MY_VALUE=*** dbt run`],
-    [`bash -c 'MY_VALUE=hunter2 dbt run'`, `bash -c 'MY_VALUE=*** dbt run'`],
-    [`sh -c "cd /repo && MY_VALUE=hunter2 dbt run"`, `sh -c "cd /repo && MY_VALUE=*** dbt run"`],
-    [`timeout 60 bash -c 'env MY_VALUE=hunter2 dbt run'`, `timeout 60 bash -c 'env MY_VALUE=*** dbt run'`],
+test('Explain does not send what a wrapping shell or a split string holds around dbt, in any quoting', () => {
+  const lines = [
+    `dbt run; bash -c "MY_VALUE=\\"two words\\" dbt run"`,
+    `dbt run; env -S'MY_VALUE=two words dbt run'`,
+    `dbt run; env -S 'MY_VALUE=two words dbt run'`,
+    `dbt run; env --split-string='MY_VALUE=two words dbt run'`,
+    `dbt run; sh -c "cd /repo && MY_VALUE='two words' dbt run"`,
+    `dbt run; timeout 60 bash -c 'env MY_VALUE=two dbt run'`,
   ]
-  for (const [line, want] of masked) {
-    expect(maskedEnvironment(line)).toBe(want)
-    expect(explainPrompt(line, [])).not.toContain('hunter2')
+  for (const line of lines) {
+    const prompt = explainPrompt(line, ROWS)
+    expect(prompt).not.toContain('MY_VALUE')
+    expect(prompt).not.toContain('words')
+    expect(namedCommand(line)).toBe('dbt run')
   }
-  // Every statement of the line, whatever joins them, not only the one before the first dbt.
-  const compound: [string, string][] = [
-    [`bash -c "true; MY_VALUE=hunter2 dbt run"`, `bash -c "true; MY_VALUE=*** dbt run"`],
-    [`true && env MY_VALUE=hunter2 dbt run`, `true && env MY_VALUE=*** dbt run`],
-    [`true; MY_VALUE=hunter2 dbt run`, `true; MY_VALUE=*** dbt run`],
-    [`false || MY_VALUE=hunter2 dbt run`, `false || MY_VALUE=*** dbt run`],
-    [`dbt run -s a | cat; MY_VALUE=hunter2 dbt test`, `dbt run -s a | cat; MY_VALUE=*** dbt test`],
-    [`dbt run --vars '{a: 1}' -s env; MY_VALUE=hunter2 dbt test`, `dbt run --vars '{a: 1}' -s env; MY_VALUE=*** dbt test`],
-    [`bash -c 'cd /repo; A=1 B="two words" dbt run && C=hunter2 dbt test || D=3 dbt build'`, `bash -c 'cd /repo; A=*** B=*** dbt run && C=*** dbt test || D=*** dbt build'`],
-  ]
-  for (const [line, want] of compound) {
-    expect(maskedEnvironment(line)).toBe(want)
-    expect(explainPrompt(line, [])).not.toContain('hunter2')
+  // With no dbt of its own before it, the nested one is not read: no command is named.
+  for (const line of [`bash -c 'MY_VALUE=hunter2 dbt run'`, `env -S'MY_VALUE=hunter2 dbt run'`, `bash -c "true; MY_VALUE=hunter2 dbt run"`]) {
+    expect(explainPrompt(line, ROWS)).not.toContain('hunter2')
+    expect(namedCommand(line)).toBeNull()
   }
-  // What follows dbt is the command's own words, as it was.
-  expect(maskedEnvironment(`timeout 60 uv run dbt run --vars 'a: 1' -s env`)).toBe(`timeout 60 uv run dbt run --vars 'a: 1' -s env`)
-  expect(maskedEnvironment(`bash -c 'dbt run --vars x=1'`)).toBe(`bash -c 'dbt run --vars x=1'`)
+})
+
+test('a value inside dbt\'s own arguments is cut out by the profile values, as before', () => {
+  const value = ['profile', 'sentinel', '88'].join('-')
+  setRedactions('/profile', [value])
+  try {
+    const prompt = explainPrompt(`VALUE=other dbt run --vars 'token: ${value}'`, ROWS)
+    expect(prompt).not.toContain(value)
+    expect(prompt).not.toContain('VALUE=other')
+    expect(prompt).toContain('dbt run --vars')
+  } finally {
+    clearRedactions()
+  }
 })
 
 test('desktop: a run with no results says so in the header and the list', async ($, on) => {

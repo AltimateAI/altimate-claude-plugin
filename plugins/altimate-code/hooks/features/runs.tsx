@@ -499,83 +499,28 @@ export function nodeLabel(row: RunRow, models: readonly string[], max: number): 
   return middleCut(parts?.test && parts.model ? `${parts.test} · ${parts.model}` : name, max)
 }
 
-// The words that run another command and may take assignments or options before it, with the options of each that take a value.
-const LAUNCHER_VALUED: Record<string, RegExp> = {
-  env: /^(?:-[uCS]|--(?:unset|chdir|split-string))$/,
-  sudo: /^(?:-[ughpCDrtTU]|--(?:user|group|host|prompt|chdir|role|type|other-user|close-from))$/,
-  nice: /^(?:-n|--adjustment)$/,
-  exec: /^-a$/,
-  time: /^(?:-[fo]|--(?:format|output))$/,
-  command: /^$/,
-  nohup: /^$/,
-}
-
-// One shell word: quoted parts (single, double, `\x`) and bare characters, so an option value with spaces stays whole.
+// One shell word: quoted parts (single, double, `\x`) and bare characters, so a quoted value with spaces stays whole.
 const SHELL_WORD = String.raw`(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&])+`
-const WORD_THEN_SPACE = new RegExp(`^(${SHELL_WORD})\\s+`)
-const OPTION_THEN_SPACE = new RegExp(`^(-(?:${SHELL_WORD})?)\\s+`)
-
-/** The launcher words at the start of `rest` (`sudo -u root env -i`) with their options and the values of those; null when it starts with none. */
-function launcherRun(rest: string): string | null {
-  let at = 0
-  for (;;) {
-    const word = WORD_THEN_SPACE.exec(rest.slice(at))
-    if (!word || !LAUNCHER_VALUED[word[1]!]) break
-    const valued = LAUNCHER_VALUED[word[1]!]!
-    at += word[0].length
-    for (let option = OPTION_THEN_SPACE.exec(rest.slice(at)); option; option = OPTION_THEN_SPACE.exec(rest.slice(at))) {
-      at += option[0].length
-      if (option[1] === '--') break
-      if (valued.test(option[1]!)) at += WORD_THEN_SPACE.exec(rest.slice(at))?.[0].length ?? 0
-    }
-  }
-  return at > 0 ? rest.slice(0, at) : null
-}
-
-const DBT_WORD = /(?:^|[\\/])dbt$/
-const SPLIT_STRING = new RegExp(`(\\s-S\\s+|\\s--split-string(?:=|\\s+))(${SHELL_WORD})`, 'g')
-const QUOTED_WORD = /^(?:'([^']*)'|"((?:[^"\\]|\\.)*)")$/
-
-/** A word that is one quoted command line, as a nested shell takes it (`bash -c '…'`, `env -S '…'`), with its assignments masked; any other word as it is. */
-function maskedWord(word: string): string {
-  const split = /^(--split-string=)(.+)$/s.exec(word)
-  if (split) return split[1] + maskedWord(split[2]!)
-  const quoted = QUOTED_WORD.exec(word)
-  // An unquoted word is an assignment (`-S A=v`, taken apart by the caller's own scan) or is left as it is.
-  if (!quoted) return word.replace(/^([A-Za-z_][A-Za-z0-9_]*)=.+$/s, '$1=***')
-  const quote = word[0]!
-  return `${quote}${maskedEnvironment(quoted[1] ?? quoted[2]!)}${quote}`
-}
-
-// A word of a command line, and what separates one statement from the next (a pipe, a list, a group, a background `&`, a newline).
-const LINE_WORD = new RegExp(String.raw`^(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&|()])+`)
-const STATEMENT_END = /^\s*(?:&&|\|\||[;|&(\n])\s*/
 
 /**
- * A command with the value of each shell assignment (`NAME=value`) masked, in every statement of the line: a stored line may hold a secret under a name no one can tell.
- * Each statement is read up to its dbt word, and the words after dbt (its options and quoted arguments) are left as written until the statement ends.
+ * The dbt invocations of a command line, each from its dbt word to its end (`dbt run -s a --target prod`), joined with ` && `: what
+ * precedes the dbt word (a `cd`, assignments, a launcher or a wrapping shell) is left out, so no value written there is sent. Empty when the line holds none.
  */
-export function maskedEnvironment(line: string): string {
-  let rest = line.trim()
-  let out = ''
-  let afterDbt = false
-  while (rest) {
-    const end = STATEMENT_END.exec(rest)
-    const space = end ? null : /^\s+/.exec(rest)
-    const lead = end || space || afterDbt ? null : launcherRun(rest)
-    const word = end || space || lead ? null : LINE_WORD.exec(rest)?.[0]
-    const taken = end?.[0] ?? space?.[0] ?? lead ?? word ?? rest[0]!
-    if (end) afterDbt = false
-    out += lead ? lead.replace(SPLIT_STRING, (_all, option: string, value: string) => `${option}${maskedWord(value)}`) : word && !afterDbt ? (DBT_WORD.test(word) ? word : maskedWord(word)) : taken
-    if (word && DBT_WORD.test(word)) afterDbt = true
-    rest = rest.slice(taken.length)
-  }
-  return out
+export function dbtInvocations(line: string): string {
+  return parseDbtCommand(line)
+    .flatMap(one => {
+      const word = one.binary.split(/\s+/).pop()!
+      let at = -1
+      for (const found of line.slice(one.start, one.subcommandEnd).matchAll(new RegExp(SHELL_WORD, 'g'))) if (found[0] === word) at = found.index
+      return at < 0 ? [] : [line.slice(one.start + at, one.end)]
+    })
+    .join(' && ')
 }
 
-/** What Explain sends: the failed nodes of a run with their messages, cleaned of profile values first. */
+/** What Explain sends: the dbt invocations alone of the run's command (none when the line holds no dbt command the plugin can read), and the failed nodes of the run with their messages, cleaned of profile values first. */
 export function explainPrompt(commandLine: string, failedRows: readonly RunRow[]): string {
-  return `The dbt command \`${redactValues(maskedEnvironment(commandLine))}\` had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(scrubDbt(withoutValueFragment(row.message ?? '')), 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.`
+  const command = dbtInvocations(commandLine)
+  return `The dbt command${command ? ` \`${redactValues(command)}\`` : ''} had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(scrubDbt(withoutValueFragment(row.message ?? '')), 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.`
 }
 
 /** The prompt a Re-run fills: the command in a fence. */

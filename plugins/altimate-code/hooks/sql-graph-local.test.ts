@@ -202,10 +202,31 @@ test('as of, at(...) and before(...) after a table are time travel, not an alias
   expect(alias('select * from t before (statement => \'q\') join u as v on true')).toEqual([['t', null], ['u', 'v']])
   expect(alias('select * from t before (statement => \'q\') q join u as v on true')).toEqual([['t', 'q'], ['u', 'v']])
   expect(alias('select * from a, t as of timestamp x')).toEqual([['a', null], ['t', null]])
-  // The spacing around the value does not lose the alias, and a value word with no alias after it stays the value.
+  // The spacing never splits the value from the alias, and a value with no alias after it stays the value, for every form of value.
+  for (const gap of [' ', '  ', '   ', '\n  ']) {
+    const forms: [string, string | null][] = [
+      [`timestamp${gap}x`, null],
+      [`timestamp${gap}x${gap}y`, 'y'],
+      [`timestamp${gap}x${gap}as${gap}y`, 'y'],
+      [`timestamp${gap}'2020-01-01'`, null],
+      [`timestamp${gap}'2020-01-01'${gap}y`, 'y'],
+      [`timestamp${gap}'2020-01-01'${gap}as${gap}y`, 'y'],
+      [`timestamp${gap}''${gap}y`, 'y'],
+      [`5`, null],
+      [`5${gap}y`, 'y'],
+      [`current_timestamp()`, null],
+      [`current_timestamp()${gap}y`, 'y'],
+      [`current_timestamp ( )${gap}as${gap}y`, 'y'],
+      [`5::int`, null],
+      [`5::int${gap}y`, 'y'],
+    ]
+    for (const [clause, want] of forms) {
+      expect(alias(`select * from t for version as of${gap}${clause} where true`)).toEqual([['t', want]])
+      expect(alias(`select * from a, t as of${gap}${clause} join u on true`)).toEqual([['a', null], ['t', want], ['u', null]])
+    }
+  }
   expect(alias('select * from t for version as of  5 x where x.a = 1')).toEqual([['t', 'x']])
-  expect(alias('select * from t for system_time as of  current_timestamp() x')).toEqual([['t', 'x']])
-  expect(alias('select * from t for version as of   5::int as x')).toEqual([['t', 'x']])
+  expect(alias('select * from t as of timestamp   x')).toEqual([['t', null]])
   expect(alias('select * from t as of timestamp x')).toEqual([['t', null]])
   expect(alias("select * from t as of timestamp '2020-01-01' where true")).toEqual([['t', null]])
   // Ordinary aliases, with and without `as`, are kept.

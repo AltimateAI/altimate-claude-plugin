@@ -31,12 +31,13 @@ const KEYWORD = 'where|on|using|group|order|having|limit|union|except|intersect|
 // What follows a table and is no alias: a clause keyword, or the time-travel forms `as of`, `at (...)` and `before (...)`.
 const ALIAS_STOP = `(?!(?:${KEYWORD}|as|of)\\b|(?:at|before)\\s*\\()`
 // A time-travel clause after a table, read so the alias after it is kept: `[for] [timestamp|version|...] as of [timestamp|version|...] <value>[::type]`, `at(...)` or `before(...)` (one level of nested parentheses).
-// A string value is blanked to spaces in the SQL this reads, so two or more spaces after `as of` stand for it.
+// The value is one token (a word, a function call or a string) and the alias, if any, comes after it, however many spaces separate them. A string
+// is blanked to spaces in the SQL this reads, and the one after `as of` is marked instead (TIME_STRING), so spaces never stand for a value.
 const TIME_KIND = 'timestamp|version|scn|system_time|system_version'
+const TIME_STRING = '\ue002'
 const AS_OF_WORD = `\\s+(?!(?:${TIME_KIND})\\b)[\\w.$-]+(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?`
 const AS_OF_CAST = '(?:\\s*::\\s*\\w+(?:\\s*\\(\\s*\\d+\\s*\\))?)?'
-// A value word that an alias follows is the value whatever the spacing before it; two spaces with no such word stand for a blanked string.
-const AS_OF_VALUE = `(?:\\s+(?:${TIME_KIND}))?(?:(?!\\s+(?:${KEYWORD})\\b)${AS_OF_WORD}${AS_OF_CAST}(?=\\s+(?:as\\s+)?${ALIAS_STOP}[A-Za-z_"\`])|\\s{2,}?${AS_OF_CAST}|${AS_OF_WORD}${AS_OF_CAST})`
+const AS_OF_VALUE = `(?:\\s+(?:${TIME_KIND}))?(?:\\s*${TIME_STRING}+|${AS_OF_WORD})${AS_OF_CAST}`
 const TIME_TRAVEL = `(?:(?:\\s+for)?(?:\\s+(?:${TIME_KIND}))?\\s+as\\s+of${AS_OF_VALUE}|\\s+(?:at|before)\\s*\\((?:[^()]|\\([^()]*\\))*\\))`
 
 /** The patterns that read names, built once for each way `[` can be read: a quoted name (T-SQL) or SQL of its own (an array, a subscript). */
@@ -193,13 +194,26 @@ function itemOf(text: string, brackets: boolean): Item {
   return { star: false, modified: false, name: flat(t), expression: null }
 }
 
+/** The scanned text with each string right after `as of` (and its optional `timestamp`, `version`...) marked in place of its blanks, so the time-travel value is a token the alias reading never mistakes for spacing. */
+function markedTimeStrings(sql: string, bare: string): string {
+  let out = bare
+  for (const m of sql.matchAll(new RegExp(`\\bas\\s+of(?:\\s+(?:${TIME_KIND}))?\\s*(?=')`, 'gi'))) {
+    const at = m.index! + m[0].length
+    const string = /'(?:[^'\\]|\\[\s\S]|'')*'/y
+    string.lastIndex = at
+    const end = string.exec(sql) ? string.lastIndex : -1
+    if (end > at && /^\s+$/.test(bare.slice(at, end))) out = out.slice(0, at) + TIME_STRING.repeat(end - at) + out.slice(end)
+  }
+  return out
+}
+
 /** What a block's SQL reads, how it joins and groups, and its select list (null when it has none to read). */
 export function analyse(source: string, brackets = false, jinja = false): Analysis {
   const { READ_AT, LIST, FUNCTION_ITEM, FROM_FUNCTION, MASKED_NAME } = brackets ? GRAMMAR.names : GRAMMAR.plain
   const sql = uncommented(source, brackets)
   const names = blanked(sql, brackets, jinja)
   // What the keywords are looked for in: a quoted name keeps its length but none of its words.
-  const bare = names.replace(MASKED_NAME, m => `${m[0]}${'_'.repeat(m.length - 2)}${m[m.length - 1]}`)
+  const bare = markedTimeStrings(sql, names.replace(MASKED_NAME, m => `${m[0]}${'_'.repeat(m.length - 2)}${m[m.length - 1]}`))
   const depth = depths(bare, brackets)
   const reads: Read[] = []
   // The names a WITH inside the block defines, each with the span of the parenthesis it is in.

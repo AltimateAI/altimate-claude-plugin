@@ -2445,7 +2445,7 @@ test('a profile that cannot be loaded does not hold a failed run past the wait f
   expect(redactSent).toEqual([])
 })
 
-test('a profile that never loads costs each phase of the call one bounded wait, and the run is still recorded without messages', async ($, on) => {
+test('a profile that never loads costs the whole call one bounded wait, and the run is still recorded without messages', async ($, on) => {
   const now = clockOf()
   const { clock, setBash, store } = await start($, on, { redact: [SECRET], holdRedact: new Promise<void>(() => {}), runResultsAt: 1, now, runView: runViewAt(now) })
   setBash({ stdout: 'Database Error', isError: true })
@@ -2456,20 +2456,43 @@ test('a profile that never loads costs each phase of the call one bounded wait, 
   const flush = async () => {
     for (let i = 0; i < 50; i++) await Promise.resolve()
   }
-  // Before the call: the wait for the profile is bounded, and the call goes on. The after-call phase then waits once for all its features, not once each.
+  // The call's start, the features after it and the call's own start all wait on one deadline, begun at the first wait.
   await clock.advance(SCRUB_WAIT_MS - 1)
   await flush()
   expect(finished).toBe(false)
   await clock.advance(1)
   await flush()
-  await clock.advance(SCRUB_WAIT_MS - 1)
-  await flush()
-  expect(finished).toBe(false)
-  await clock.advance(1)
-  await flush()
+  // At that deadline the call goes on, and the after phase finds the wait over: it waits no more.
   expect(finished).toBe(true)
   await call
   expect(SCRUB_WAIT_MS).toBeLessThan(PHASE_TIMEOUT_MS)
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain('Database Error')
+})
+
+test('a concurrent call of the same command that is refused does not end the wait of the call that runs, whose profile never loads', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, store } = await start($, on, { redact: [SECRET], holdRedact: new Promise<void>(() => {}), runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  const done: Record<string, unknown> = {}
+  const call = (id: string) =>
+    $.tool.call({ tool: 'Bash', command: 'dbt build -s orders', tool_use_id: id }).then((result: unknown) => {
+      done[id] = result
+    })
+  const both = Promise.all([call('one'), call('two')])
+  const flush = async () => {
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+  }
+  await clock.advance(SCRUB_WAIT_MS - 1)
+  await flush()
+  // The second call is turned away while the first is held on its profile; its drop lets go of its own wait only.
+  expect(Object.keys(done)).toEqual(['two'])
+  expect(done.two).toHaveProperty('deny')
+  await clock.advance(1)
+  await flush()
+  // The first call's after phase finds its wait over: no other wait of 3 s begins.
+  expect(Object.keys(done).sort()).toEqual(['one', 'two'])
+  await both
   expect(recorded(store)).toContain('orders')
   expect(recorded(store)).not.toContain('Database Error')
 })
