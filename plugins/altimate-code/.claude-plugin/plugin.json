@@ -2,7 +2,7 @@
   "name": "altimate-code",
   "displayName": "Altimate Code",
   "version": "1.8.4",
-  "description": "Gives Claude Code altimate-code's model-free data tools (column-level lineage, impact analysis, PII detection, data-diff, FinOps, query equivalence, dialect translation, warehouse queries) through its MCP server, or through `altimate tool run` when MCP servers are not allowed, with delegation to the altimate-code agent for long dbt jobs, and access to a linked Altimate workspace's knowledge.",
+  "description": "Data mods for dbt and warehouse work in Claude Code: column-level lineage, impact analysis, compile-and-validate on every model edit, query results, SQL graphs and CTE profiling, as panes and checks beside the chat. Also gives Claude altimate-code's model-free data tools (PII detection, data-diff, FinOps, query equivalence, dialect translation, warehouse queries) through its MCP server, or through `altimate tool run` when MCP servers are not allowed, with delegation to the altimate-code agent for long dbt jobs and access to a linked Altimate workspace's knowledge.",
   "author": {
     "name": "AltimateAI",
     "url": "https://altimate.ai"
