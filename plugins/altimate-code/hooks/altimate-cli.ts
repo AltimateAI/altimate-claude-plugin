@@ -6,7 +6,7 @@ import type { EngineInterface } from 'claude-code'
  * cost check, health, comments, runs, CTE timing, SQL graph, to-model, defer and docs
  * coverage features call (`dbt_cost_estimate`, `dbt_health`, `dbt_run_results`, `dbt_cte_profile`,
  * `dbt_sql_graph`, `dbt_map_relations`, `dbt_defer_state`, `docs_share_comments`, `dbt_docs_coverage`), on top of the column answer 0.12.11 added.
- * Stated in README.md and CHANGELOG.md too.
+ * Stated in README.md and CHANGELOG.md too. INSTALL below pins the tested release, which must not be older.
  */
 export const MIN_ALTIMATE_CODE = '0.12.12'
 
@@ -70,6 +70,7 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
+// The release this plugin version was tested with: at least MIN_ALTIMATE_CODE, and moved with it.
 const INSTALL = 'npm i -g @altimateai/altimate-code@0.12.14'
 
 /**

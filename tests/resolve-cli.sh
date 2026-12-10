@@ -37,7 +37,14 @@ for entry in "${FILES[@]}"; do
   file="${entry%:*}"
   yolo="$(awk '/^[[:space:]]*```/ {code=!code; next} code && /--yolo/ {print FILENAME":"FNR": "$0}' "$file")"
   [ -z "$yolo" ] || fail "a run command passes --yolo by default: $yolo"
+  # An exported ALTIMATE_CLI_YOLO or OPENCODE_YOLO would make every run a yolo run: each run pins it off.
+  unpinned="$(awk '/^[[:space:]]*```/ {code=!code; next} code && /"\$ALTIMATE_BIN" run / && !/^[[:space:]]*ALTIMATE_CLI_YOLO=false "\$ALTIMATE_BIN" run / {print FILENAME":"FNR": "$0}' "$file")"
+  [ -z "$unpinned" ] || fail "a run command does not start with ALTIMATE_CLI_YOLO=false: $unpinned"
 done
+# The agents, the hook handlers and the hooks never turn yolo on themselves.
+yolo_code="$(grep -rnE -- '--yolo|--dangerously-skip-permissions|ALTIMATE_CLI_YOLO|OPENCODE_YOLO' \
+  plugins/altimate-code/agents plugins/altimate-code/hooks-handlers plugins/altimate-code/hooks 2>/dev/null | grep -v '\.test\.')"
+[ -z "$yolo_code" ] || fail "yolo turned on outside an approved run: $yolo_code"
 
 # A command line that calls the CLI by name skips the resolver. User-typed `!` commands in prose are fine.
 for entry in "${FILES[@]}"; do

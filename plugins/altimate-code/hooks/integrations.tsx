@@ -312,8 +312,11 @@ async function signIn($: EngineInterface) {
 const LINK_ENV = { ALTIMATE_DISABLE_MEMORY: '1' }
 
 /** What linking shares, with whom, and how to turn it off: shown with the workspaces before one is picked. */
-const LINK_NOTICE =
-  'Linking shares with everyone in this workspace: what altimate-code learns while running delegated tasks here (project facts, conventions, corrections) and any memory you ask Claude to save. They see it in the CLI, the IDE and Studio. Memory already on this machine is not uploaded. To turn memory off, set ALTIMATE_DISABLE_MEMORY=1 in the environment Claude Code starts in.'
+const LINK_NOTICE = [
+  'What is shared: what altimate-code learns while running delegated tasks here (project facts, conventions, corrections) and any memory you ask Claude to save. Memory already on this machine is not uploaded.',
+  'Who sees it: everyone in this workspace, in the CLI, the IDE and Studio.',
+  'How to turn it off: set ALTIMATE_DISABLE_MEMORY=1 in the environment Claude Code starts in.',
+]
 
 async function listWorkspaces($: EngineInterface) {
   if (await read($, busy)) return
@@ -930,7 +933,9 @@ export const register: Register = (on, options) => {
           )}
           {choices && !running && (
             <Box flexDirection="column">
-              <Text>{LINK_NOTICE}</Text>
+              {LINK_NOTICE.map(line => (
+                <Text key={line}>{line}</Text>
+              ))}
               <Text dimColor>Link this folder to:</Text>
               {choices.map(one => (
                 <Button key={`link-${one.id}`} label={one.name} onPress={() => later($, () => linkWorkspace($, one))} />
@@ -1420,7 +1425,9 @@ function desktopPane($: EngineInterface, state: DesktopState) {
           count: choices.length,
           children: (
             <Box flexDirection="column">
-            <Text>{LINK_NOTICE}</Text>
+            {LINK_NOTICE.map(line => (
+              <Text key={line}>{line}</Text>
+            ))}
             <Box flexDirection="row" columnGap={1} flexWrap="wrap">
               {choices.map(one => (
                 <Button key={`link-${one.id}`} label={one.name} variant="secondary" onPress={() => later($, () => linkWorkspace($, one))} />

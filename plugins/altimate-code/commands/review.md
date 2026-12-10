@@ -17,7 +17,7 @@ The user asked for `altimate-code review` by name, so run it. It checks query eq
 
 ## Workflow
 
-1. **Verify altimate-code is on PATH.** There is no separate check: the resolver below runs first in the same Bash call as the review, before any `gh pr checkout`. If it exits 127 with `altimate-code CLI not found`, tell the user: `"altimate-code is not installed. Install with 'npm i -g @altimateai/altimate-code@0.12.14' (Node 20+), then run 'altimate' once to configure your provider and warehouse auth."` — then STOP.
+1. **Verify altimate-code is on PATH.** There is no separate check: the resolver below runs first in the same Bash call as the review, before any `gh pr checkout`. If it exits 127 with `altimate-code CLI not found`, tell the user: `"altimate-code is not installed. Install with 'npm i -g @altimateai/altimate-code@0.12.14' (Node 20+), then run 'altimate' once to configure your provider and warehouse auth."` — then ask how to continue, as in "Failure modes" below.
 
    The CLI ships under two names: npm and Homebrew installs expose both `altimate` and `altimate-code`, while older curl and PowerShell installs expose only `altimate`. Every review command below runs through `"$ALTIMATE_BIN"`, in the same Bash call as this resolver (shell state does not persist between calls). The lookup ignores aliases and shell functions, so a user alias such as `alias altimate-code=altimate` cannot be captured as the binary path:
 
@@ -62,6 +62,8 @@ The user asked for `altimate-code review` by name, so run it. It checks query eq
 Anything else (`--manifest`, `--cwd`) only if the user explicitly requested it or the CLI failed with a manifest-not-found error.
 
 ## Failure modes — report verbatim, then ask how to continue
+
+In a non-interactive session (`claude -p`), nobody can answer: report the error and stop.
 
 | Symptom | Message to user |
 |---|---|

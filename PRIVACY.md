@@ -1,7 +1,7 @@
 # Privacy Policy — Altimate Code plugin for Claude Code
 
 **Effective date:** November 2, 2026
-**Last revised:** December 9, 2026
+**Last revised:** December 10, 2026
 **Applies to:** the `altimate-code` Claude Code plugin distributed from this repository, and the data flows it initiates through the [altimate-code](https://github.com/AltimateAI/altimate-code) MCP server and CLI.
 
 This policy supplements the Altimate AI [Privacy Policy](https://www.altimate.ai/privacy) and [Terms](https://www.altimate.ai/terms), which govern Altimate services generally. Where this document is silent, the master policy applies. Questions: **info@altimate.ai**.
@@ -153,13 +153,13 @@ In a project linked to an Altimate workspace, the workspace keeps a shared proje
 |---|---|---|
 | What altimate-code learns while it runs delegated tasks in the project (facts about the project, its conventions, corrections) | Your Altimate workspace's project memory | Everyone in the workspace, in the CLI, the IDE extension and Studio; altimate-code uses it in their sessions |
 | A memory you ask Claude to save (Claude shows you the workspace, the memory id and the exact text first) | Your Altimate workspace's project memory | Everyone in the workspace |
-| Memory already on your machine when Claude links the project | Stays on your machine: Claude links with `ALTIMATE_DISABLE_MEMORY=1`, so the link uploads none of it. A plain `altimate link` you run in a terminal uploads it unless you set `ALTIMATE_DISABLE_MEMORY=1` for that command | Only you, until you run `altimate workspace sync` or link without that setting |
+| Memory already on your machine when Claude links the project | Stays on your machine: Claude links with `ALTIMATE_DISABLE_MEMORY=1`, so the link uploads none of it. A plain `altimate link` you run in a terminal uploads it unless you set `ALTIMATE_DISABLE_MEMORY=1` for that command | Only you, until you run `altimate workspace sync` (which uploads all memory saved on this machine for the project, including memory from before the link) or link without that setting |
 
 The workspace tools (`workspace_context`, `workspace_skill`, `workspace_execute`) read memory and never write it. Set `ALTIMATE_DISABLE_MEMORY=1` in the environment Claude Code starts in to keep memory off: altimate-code then saves nothing to the workspace's memory and syncs none.
 
 ## Usage telemetry
 
-The altimate-code CLI emits anonymous product usage telemetry: event names, tool categories, token counts, timing, and error types. Telemetry never includes your code, queries, credentials, file paths, or prompt content, and error messages pass through a redaction layer (API keys, emails, and internal hostnames are masked). Events are keyed to an anonymous machine ID — a random UUID generated on first run and stored at `~/.altimate/machine-id`, not tied to your hardware or identity. For logged-in users, the email identifier is SHA-256 hashed before sending. The full event list is published in the [Telemetry reference](https://docs.altimate.sh/reference/telemetry/).
+The altimate-code CLI emits product usage telemetry: event names, tool categories, token counts, timing, and error types. Telemetry never includes your code, queries, credentials, file paths, or prompt content, and error messages pass through a redaction layer (API keys, emails, and internal hostnames are masked). Each event carries a machine ID — a random UUID generated on first run and stored at `~/.altimate/machine-id`, not tied to your hardware — a project ID and an ID for the CLI launch. When you are signed in to Altimate, events also carry your Altimate user ID and tenant, and the user ID is the event's user. Some events add workspace IDs and model IDs. No email is sent, hashed or not. The plugin's own events (below) carry none of these identifiers. The full event list is published in the [Telemetry reference](https://docs.altimate.sh/reference/telemetry/).
 
 **Disabling telemetry:** set the environment variable `ALTIMATE_TELEMETRY_DISABLED=true`, or add the following to `~/.config/altimate-code/altimate-code.json`:
 
@@ -196,6 +196,8 @@ The plugin and the altimate-code CLI are professional developer tools, not direc
 ## Changes to this policy
 
 We will update this document in this repository and revise the effective date when our practices change. Material changes to Altimate-wide practices are governed by the master [Privacy Policy](https://www.altimate.ai/privacy).
+
+**December 10, 2026:** [Usage telemetry](#usage-telemetry) lists the identifiers the altimate-code CLI attaches to its events (machine, project and launch IDs; when signed in, the Altimate user ID and tenant; in some events workspace and model IDs), and corrects an earlier statement: no email is sent, hashed or not. [Workspace memory](#workspace-memory) says that `altimate workspace sync` uploads memory saved before the link.
 
 **December 9, 2026:** added [Workspace memory](#workspace-memory): what a linked workspace saves, who sees it, and how to turn it off.
 

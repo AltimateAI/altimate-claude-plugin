@@ -9,7 +9,7 @@ The **Altimate Code** plugin for Claude Code: data mods for dbt and warehouse wo
 
 Install the plugin from this repository. The copy in Anthropic's plugin directory may be an older release without the latest mods.
 
-**1. Install Altimate Code** (Node.js 20 or later; Altimate Code 0.12.12 or later). The command pins the release this plugin version was tested with:
+**1. Install Altimate Code** (Node.js 20 or later). The command installs 0.12.14, the release this plugin version was tested with; any release from 0.12.12 on works, so if you already have 0.12.14 or later, keep it:
 
 ```bash
 npm install -g @altimateai/altimate-code@0.12.14
@@ -47,19 +47,19 @@ Altimate Code's source queries are read-only by default: database-enforced on Po
 
 Read these in the [plugin README](./plugins/altimate-code/README.md):
 
-- [Permission prompts and `--yolo`](./plugins/altimate-code/README.md#permission-prompts-and---yolo): delegated runs refuse any step that asks permission, shell reads included; `--yolo` is off by default and is your choice for one run at a time.
+- [Permission prompts and `--yolo`](./plugins/altimate-code/README.md#permission-prompts-and---yolo): delegated runs edit files inside the project without asking and refuse steps that ask permission, shell commands included; `--yolo` is off by default and is your choice for one run at a time.
 - [What a linked workspace saves](./plugins/altimate-code/README.md#what-a-linked-workspace-saves): what an Altimate workspace keeps, that your team shares it, and how to turn memory off.
-- [Telemetry: what is sent and where](./plugins/altimate-code/README.md#telemetry-what-is-sent-and-where): the anonymous usage events, where they go, and `ALTIMATE_TELEMETRY_DISABLED=true` to turn them off. Altimate's privacy policy: [altimate.ai/privacy](https://www.altimate.ai/privacy).
+- [Telemetry: what is sent and where](./plugins/altimate-code/README.md#telemetry-what-is-sent-and-where): the usage events and the identifiers they carry, where they go, and `ALTIMATE_TELEMETRY_DISABLED=true` to turn them off. Altimate's privacy policy: [altimate.ai/privacy](https://www.altimate.ai/privacy).
 
 ## Update
 
 ```bash
 claude plugin marketplace update altimate-claude-plugin
 claude plugin update altimate-code@altimate-claude-plugin
-npm install -g @altimateai/altimate-code@0.12.14
+altimate --version   # 0.12.14 or later needs nothing more
 ```
 
-Restart Claude Code after updating. Release notes are in the [CHANGELOG](./plugins/altimate-code/CHANGELOG.md).
+If `altimate --version` shows a release older than 0.12.14, run `npm install -g @altimateai/altimate-code@0.12.14`. On 0.12.14 or later, keep the version you have: installing the pinned release would move you back to it. Restart Claude Code after updating. Release notes are in the [CHANGELOG](./plugins/altimate-code/CHANGELOG.md).
 
 ## More
 

@@ -41,13 +41,15 @@ claude plugin install altimate-code --marketplace AltimateAI/altimate-claude-plu
 
 ## Update
 
-New releases are published to this repository's `main` branch. To get the latest version, refresh the marketplace, update the plugin, and install the altimate-code release this plugin version was tested with (a release can need a newer CLI):
+New releases are published to this repository's `main` branch. To get the latest version, refresh the marketplace and update the plugin:
 
 ```bash
 claude plugin marketplace update altimate-claude-plugin
 claude plugin update altimate-code@altimate-claude-plugin
-npm install -g @altimateai/altimate-code@0.12.14
+altimate --version   # 0.12.14 or later needs nothing more
 ```
+
+This plugin version was tested with altimate-code 0.12.14. If `altimate --version` shows an older release, install that one with `npm install -g @altimateai/altimate-code@0.12.14`. On 0.12.14 or later, keep the version you have: installing the pinned release would move you back to it.
 
 Then restart Claude Code. The installed version shows in `claude plugin list`. Each release is described in the [CHANGELOG](./CHANGELOG.md).
 
@@ -60,7 +62,7 @@ npm i -g @altimateai/altimate-code@0.12.14   # requires Node 20+; exposes `altim
 altimate                             # launch the TUI, then run /connect to configure your LLM provider
 ```
 
-The command pins the release this plugin version was tested with. Any release from 0.12.12 on works; to move to a newer one later, install it by version the same way.
+The command installs 0.12.14, the release this plugin version was tested with. Any release from 0.12.12 on works, so if you already have 0.12.14 or later, keep it: installing the pinned release over a newer one moves you back to 0.12.14.
 
 At session start the plugin checks the version on PATH. An older or missing altimate-code stays on the status line, with the binary, its path and this install command.
 
@@ -93,9 +95,17 @@ Set `ALTIMATE_ROUTE_GUARD=1` to enable a PreToolUse hook that denies Bash comman
 
 ## Permission prompts and `--yolo`
 
-When Claude hands a long job to altimate-code (`altimate run`, through `/altimate-code:altimate` or the `altimate-code` skill), the run is headless: nobody is there to answer altimate-code's permission prompts. By default the plugin runs it **without** `--yolo`, so any step altimate-code asks permission for is refused, and the result says what was refused. That includes every shell command, even a read-only one such as `ls`, file edits and warehouse writes, so a job that needs them, such as a dbt build, stops short unless you choose `--yolo` for that run.
+When Claude hands a long job to altimate-code (`altimate run`, through `/altimate-code:altimate` or the `altimate-code` skill), the run is headless: nobody is there to answer altimate-code's permission prompts. By default the plugin runs it **without** `--yolo`, so any step altimate-code asks permission for is refused, and Claude tells you which steps were refused. What asks follows altimate-code's default permissions, unless your own altimate-code config (`permission` in `altimate-code.json`) changes them:
 
-You can choose `--yolo` for one run by asking for it in that request. Claude explains what it does and waits for your yes before it runs; the choice is not remembered, so the next run is back to the default.
+- **Goes ahead without asking:** reading the project, and editing or creating files inside the project (the `builder` agent the plugin delegates to can change your files in a run without `--yolo`).
+- **Asks, so is refused:** every shell command, even a read-only one such as `ls`, and so every dbt command; warehouse writes; files outside the project; reading `.env` files and writing sensitive paths such as `.git` or `.ssh`.
+- **Always blocked:** `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE`.
+
+So a job that has to run dbt, such as a build or **Fix with Altimate Code** on a failed run, stops short unless you choose `--yolo` for that run. Before such a run Claude says so, and offers to do the work with its own tools instead.
+
+You can choose `--yolo` for one run by asking for it in that request. Claude explains what it does and waits for your yes before it runs; the choice is not remembered, so the next run is back to the default. In a non-interactive session (`claude -p`) nobody can say yes, so Claude never adds it there.
+
+altimate-code also turns yolo on when `ALTIMATE_CLI_YOLO` (or `OPENCODE_YOLO`) is set to `true` or `1` in its environment. The plugin's run commands set `ALTIMATE_CLI_YOLO=false`, so a variable exported in your shell profile or CI does not apply to delegated runs. It still applies to `altimate` runs you start yourself.
 
 > **Warning:** with `--yolo`, altimate-code approves every permission prompt itself for that run. It can then edit and delete files, run shell commands and write to your warehouse without asking you. Only your explicit deny rules still apply, and `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE` stay blocked. Use it only in a project and with warehouse credentials where you accept those changes, and review what it did before you deploy anything.
 
@@ -126,6 +136,7 @@ Read this before you link a project; Claude also tells you before it links one.
 - **What is saved:** what altimate-code learns while it runs delegated tasks in the project (facts about the project, its conventions, corrections you make) is saved to the workspace's memory. So is a memory you ask Claude to save, which it shows you first. The link Claude runs (and **Link workspace** in `/integrations`) does not upload memory already on your machine; a plain `altimate link` in a terminal does, unless you set `ALTIMATE_DISABLE_MEMORY=1` for it.
 - **Who sees it:** the workspace is shared. Everyone in it sees its memory and rules in the CLI, the IDE extension and Studio, and altimate-code uses them in their sessions.
 - **How to turn it off:** set `ALTIMATE_DISABLE_MEMORY=1` in the environment Claude Code starts in: nothing is then saved to or synced with the workspace's memory. To stop sharing altogether, don't link the project, or link it to a workspace only you belong to.
+- **Syncing later:** `altimate workspace sync` uploads all memory saved on this machine for the project, including memory from before the link that linking kept out. Claude runs it only when you ask, after saying so.
 
 **Skills and memory.** Ask Claude to list skills (`altimate skill list`), pull the latest (`altimate workspace refresh`; they load at the next session start) or share a project skill you name (`altimate skill publish <name>`; replacing needs your confirmation). Claude saves a memory to the workspace only when you ask, after showing you the workspace, id and text, with `altimate workspace-client remember`. What altimate-code learns during delegated `run` tasks is saved to the workspace's memory as before.
 
@@ -254,9 +265,9 @@ Delegating a task with `altimate run` passes your prompt text to the altimate-co
 
 ### Telemetry: what is sent and where
 
-The plugin opens no network connection of its own for telemetry. It hands its events to the altimate-code CLI, which sends them with the CLI's own anonymous usage telemetry to **Azure Application Insights, operated by Altimate**. Retention follows Microsoft's data retention for that service; to have your telemetry deleted, write to privacy@altimate.ai. Set `ALTIMATE_TELEMETRY_DISABLED=true` in the environment Claude Code starts in to turn off both the plugin's events and the CLI's telemetry.
+The plugin opens no network connection of its own for telemetry. It hands its events to the altimate-code CLI, which sends them with the CLI's own usage telemetry to **Azure Application Insights, operated by Altimate**. Retention follows Microsoft's data retention for that service; to have your telemetry deleted, write to privacy@altimate.ai. Set `ALTIMATE_TELEMETRY_DISABLED=true` in the environment Claude Code starts in to turn off both the plugin's events and the CLI's telemetry.
 
-- **The CLI's own telemetry:** event names, tool categories, token counts, timing and error types (with secrets, emails and similar redacted). Never your code, queries, credentials, file paths or prompt text.
+- **The CLI's own telemetry:** event names, tool categories, token counts, timing and error types (with secrets, emails and similar redacted). Each event also carries identifiers: a random machine id (generated on first run, stored in `~/.altimate/machine-id`), a project id, and an id for the CLI launch. When you are signed in to Altimate, it carries your Altimate user id and tenant, and the user id is the event's user. Some events add workspace ids and model ids. No email is sent, hashed or not. Never your code, queries, credentials, file paths or prompt text.
 - **The plugin's events** (handed to the CLI with `altimate-code tool report-event`): `plugin_session_start` at each session start, with the plugin and altimate-code versions, the OS and a random install id kept in the plugin's Claude Code store; and `plugin_feature_used` when `/lineage`, `/dbt-show`, `/profile-ctes`, `/scan-cost`, `/comments`, `/sql-graph`, `/health`, `/runs` or `/to-model` opens, or the cost check or the health push gate holds or allows a command, with the feature's name and the outcome. No session id, project, model, column or file names, SQL or session text, and none of the identifiers altimate-code's other telemetry carries (account, machine id). Set `ALTIMATE_TELEMETRY_DISABLED=true` to turn it off (with altimate-code's other telemetry). An altimate-code that predates these events drops them silently. Every event and field is listed in [PRIVACY.md](../../PRIVACY.md#plugin-usage-events).
 
 Altimate's privacy policy: **[altimate.ai/privacy](https://www.altimate.ai/privacy)**. Full details for this plugin: **[PRIVACY.md](../../PRIVACY.md)** · Security policy and disclosure: **[SECURITY.md](../../SECURITY.md)** · Terms: **[TERMS.md](../../TERMS.md)**
@@ -272,7 +283,7 @@ Altimate's privacy policy: **[altimate.ai/privacy](https://www.altimate.ai/priva
 | Empty result | The task may be too ambiguous — restate with the target table, expected columns, or time window. |
 | `UNKNOWN_USER` / `Database does not exist` mid-run | The CLI connects but your warehouse credentials don't match this project — reconfigure warehouse auth in the `altimate` TUI (`altimate-code` on npm installs older than v0.7.1) or `profiles.yml`. |
 | `Not signed in to Altimate` | Run `altimate auth login -p altimate-backend --method "Altimate LLM Gateway"` (`altimate-code` on npm installs older than v0.7.1). |
-| Answers ignore your workspace's skills or knowledge | Run `altimate workspace status` in the project. If it isn't linked, ask Claude to link it, or run `altimate link` in a terminal. If it is linked, check that your CLI has `tool run --workspace-tools` (`altimate upgrade 0.12.14`). |
+| Answers ignore your workspace's skills or knowledge | Run `altimate workspace status` in the project. If it isn't linked, ask Claude to link it, or run `altimate link` in a terminal. If it is linked, check that your CLI has `tool run --workspace-tools` (`altimate upgrade` installs the latest release). |
 | `Altimate account or workspace changed` | The sign-in or link changed since Claude read the workspace. Claude re-reads `workspace_context` and retries once; if it repeats, ask Claude to check `altimate workspace status`. |
 | Workspace engine `needs_engine` | Let Claude run `altimate workspace-client engine-install`, or run it yourself. |
 | Plugin installed but never delegates | Confirm it's enabled: `claude plugin enable altimate-code@altimate-claude-plugin`. |
