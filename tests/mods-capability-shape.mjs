@@ -87,7 +87,9 @@ for (const file of files) {
     if (ts.isBindingElement(parent)) return parent.propertyName === node
     // the outside name of an import or export alias: `import { on as x }`, `export { x as on }`
     if (ts.isImportSpecifier(parent)) return parent.propertyName === node
-    if (ts.isExportSpecifier(parent)) return parent.propertyName !== undefined && parent.name === node
+    // a re-export from another module (`export { on } from './x'`, `export * as on from './x'`) has no local name at all
+    if (ts.isExportSpecifier(parent)) return parent.parent.parent.moduleSpecifier !== undefined || (parent.propertyName !== undefined && parent.name === node)
+    if (ts.isNamespaceExport(parent)) return true
     if (ts.isJsxAttribute(parent)) return true
     return (ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isMethodSignature(parent) || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isEnumMember(parent) || ts.isNamedTupleMember(parent)) && parent.name === node
   }

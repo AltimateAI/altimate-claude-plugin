@@ -110,6 +110,13 @@ cat > "$WORK/fx/destructured-param.ts" <<'EOF'
 function readFile({ fs }: any) { return fs.read('a') }
 export function go($: any) { return readFile($) }
 EOF
+cat > "$WORK/fx/re-exports.ts" <<'EOF'
+export { on, $, on as listen } from './events'
+export * as subscribe from './events'
+EOF
+cat > "$WORK/fx/re-export-namespace.ts" <<'EOF'
+export * as on from './events'
+EOF
 cat > "$WORK/fx/property-names.ts" <<'EOF'
 import { on as subscribe, $ as capability } from './events'
 export { subscribe, capability }
@@ -205,6 +212,7 @@ for bad in imported nested chained alias destructure index shadow on-line on-bou
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"
+out="$(check "$WORK/fx/re-exports.ts" "$WORK/fx/re-export-namespace.ts")" || fail "the checker reports re-exports from another module: $out"
 out="$(check "$WORK/fx/types-only.ts")" || fail "the checker reports type-only imports and exports: $out"
 out="$(check "$WORK/fx/property-names.ts")" || fail "the checker reports properties named on or \$: $out"
 
