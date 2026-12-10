@@ -68,7 +68,9 @@ for (const file of files) {
     if (!topLevel.has(callee)) return report(node, `\`${name}\` is passed to ${callee}, which is not a function declared at the top of this file`)
     // The function receives it under the same name, so its own uses are checked by these rules too.
     const fn = declared.get(callee)
-    const param = fn?.parameters.filter(one => !(ts.isIdentifier(one.name) && one.name.text === 'this'))[call.arguments.indexOf(node)]
+    const position = call.arguments.indexOf(node)
+    if (fn && call.arguments.slice(0, position).some(ts.isSpreadElement)) return report(node, `\`${name}\` follows a spread argument, so the parameter of ${callee} that receives it is unknown`)
+    const param = fn?.parameters.filter(one => !(ts.isIdentifier(one.name) && one.name.text === 'this'))[position]
     if (fn && !(param && !param.dotDotDotToken && ts.isIdentifier(param.name) && param.name.text === name)) report(node, `${callee} does not take \`${name}\` as a parameter named \`${name}\``)
   }
 
@@ -81,8 +83,11 @@ for (const file of files) {
     return (ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isMethodSignature(parent) || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isEnumMember(parent) || ts.isNamedTupleMember(parent)) && parent.name === node
   }
 
+  const inTypeQuery = node => ts.isQualifiedName(node.parent) ? inTypeQuery(node.parent) : ts.isTypeQueryNode(node.parent)
+
   const visit = node => {
-    if (ts.isIdentifier(node) && (node.text === '$' || node.text === 'on') && isPropertyName(node)) return ts.forEachChild(node, visit)
+    // a type such as `typeof on` names it without using it
+    if (ts.isIdentifier(node) && (node.text === '$' || node.text === 'on') && (isPropertyName(node) || inTypeQuery(node))) return ts.forEachChild(node, visit)
     if (ts.isIdentifier(node) && node.text === '$') {
       const parent = node.parent
       if ((ts.isParameter(parent) && parent.name === node) || (ts.isTypeReferenceNode(parent))) {

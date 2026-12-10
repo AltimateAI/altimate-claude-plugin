@@ -118,10 +118,20 @@ export function go($: any, options: Options) { return options.on && adapter.$ }
 export type Toggle = [on: boolean, $: string]
 function work(this: void, $: any) { return $.fs.read('a') }
 export function run($: any) { return work($) }
+export function register(on: (event: string, hook: () => void) => void, $: any) {
+  type Registration = typeof on
+  type Capability = typeof $
+  type Files = typeof $.fs
+  on('x', () => {})
+}
 EOF
 cat > "$WORK/fx/after-closing.ts" <<'EOF'
 export function go(on: any) {
   on('x', () => {}) } console.log('other work')
+EOF
+cat > "$WORK/fx/after-spread.ts" <<'EOF'
+function work(options: any, $: any, engine: any) { engine.fs.read('a') }
+export function go($: any) { const args = [1, 2] as const; work(...args, $) }
 EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
 import { read } from 'claude-code'
@@ -143,7 +153,7 @@ export const register = (on: any) => {
     on a second line too */
 }
 EOF
-for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param after-closing; do
+for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param after-closing after-spread; do
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"
