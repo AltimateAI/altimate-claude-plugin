@@ -102,11 +102,12 @@ for (const file of files) {
       } else if (ts.isVariableDeclaration(parent) || ts.isBindingElement(parent) || ts.isFunctionDeclaration(parent) || ts.isImportSpecifier(parent)) {
         report(node, '`on` is bound by something other than the registration parameter')
       } else if (ts.isCallExpression(parent) && parent.expression === node) {
+        if (parent.questionDotToken) report(node, "a registration is written `on?.(...)`, not `on('event', hook)`")
         const lineStart = text.lastIndexOf('\n', node.getStart(source)) + 1
         if (text.slice(lineStart, node.getStart(source)).trim() !== '') report(node, "a registration `on('event', hook)` does not start a line of its own")
         const end = parent.parent.getEnd()
         const lineEnd = text.indexOf('\n', end)
-        const rest = text.slice(end, lineEnd === -1 ? text.length : lineEnd).replace(/\/\/.*$/, '').trim()
+        const rest = text.slice(end, lineEnd === -1 ? text.length : lineEnd).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/, '').trim()
         if (rest !== '' && rest !== '}' && rest !== ')' && !/^[})\];,]+$/.test(rest)) report(node, "a registration `on('event', hook)` shares its line with other code")
         if (!ts.isExpressionStatement(parent.parent)) report(node, `a registration \`on(...)\` is inside a ${kind(parent.parent)}`)
       } else if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
@@ -121,6 +122,23 @@ for (const file of files) {
   }
   visit(source)
 
+  // Whether an identifier is written: the target of any assignment, of a destructuring assignment, of for-of/in, or of ++/--.
+  const isWritten = id => {
+    let node = id
+    for (;;) {
+      const parent = node.parent
+      if (ts.isBinaryExpression(parent) && parent.left === node && parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return true
+      if ((ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === node) return true
+      if ((ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) && (parent.operator === ts.SyntaxKind.PlusPlusToken || parent.operator === ts.SyntaxKind.MinusMinusToken)) return true
+      // inside a destructuring target: keep climbing through the pattern
+      if (ts.isShorthandPropertyAssignment(parent) || ts.isArrayLiteralExpression(parent) || ts.isParenthesizedExpression(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent)) { node = parent; continue }
+      if (ts.isPropertyAssignment(parent) && parent.initializer === node) { node = parent; continue }
+      if (ts.isObjectLiteralExpression(parent)) { node = parent; continue }
+      if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node && (ts.isObjectLiteralExpression(parent.parent) || ts.isArrayLiteralExpression(parent.parent) || ts.isShorthandPropertyAssignment(parent.parent))) { node = parent; continue }
+      return false
+    }
+  }
+
   // A name `$` or `on` is passed to must have one binding in the file: the top-level function itself.
   const bindings = node => {
     const named = (name, at) => {
@@ -129,7 +147,7 @@ for (const file of files) {
       }
     }
     if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node)) && node.name && ts.isIdentifier(node.name)) named(node.name, node)
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left) && passedTo.has(node.left.text)) report(node.left, `\`${node.left.text}\`, which \`$\` or \`on\` is passed to, is reassigned here`)
+    if (ts.isIdentifier(node) && passedTo.has(node.text) && isWritten(node)) report(node, `\`${node.text}\`, which \`$\` or \`on\` is passed to, is reassigned here`)
     ts.forEachChild(node, bindings)
   }
   bindings(source)

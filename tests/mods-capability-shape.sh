@@ -77,6 +77,26 @@ export const register = (on: any, f: () => void) => {
   on('session.start', async () => {}); f()
 }
 EOF
+cat > "$WORK/fx/logical-assign.ts" <<'EOF'
+import { helper } from './helper'
+function work(x: any) {}
+export function go($: any) { work &&= helper; work($) }
+EOF
+cat > "$WORK/fx/destructure-assign.ts" <<'EOF'
+import { helper } from './helper'
+function work(x: any) {}
+export function go($: any) { ({ helper: work } = { helper }); work($) }
+EOF
+cat > "$WORK/fx/for-of.ts" <<'EOF'
+import { helper } from './helper'
+function work(x: any) {}
+export function go($: any) { for (work of [helper]) work($) }
+EOF
+cat > "$WORK/fx/on-optional.ts" <<'EOF'
+export function register(on: any) {
+  on?.('session.start', () => {})
+}
+EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
 import { read } from 'claude-code'
 async function work($: any) {
@@ -89,10 +109,10 @@ async function work($: any) {
 export const register = (on: any) => {
   on('session.start', async ($: any) => {
     await work($)
-  })
+  }) /* starts the work */
 }
 EOF
-for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line; do
+for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional; do
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"
