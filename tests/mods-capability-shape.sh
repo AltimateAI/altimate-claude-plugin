@@ -120,7 +120,9 @@ function work(this: void, $: any) { return $.fs.read('a') }
 export function run($: any) { return work($) }
 let later = ($: any) => { return $.fs.read('a') }
 const wrapped = (($: any) => $.fs.read('b')) satisfies Function
-export function more($: any) { later($); return wrapped($) }
+const generic = (<T,>($: any): Promise<T> => $.fs.read('c'))<string>
+const asserted = (($: any) => $.fs.read('d'))!
+export async function more($: any) { later($); await generic($); await asserted($); return wrapped($) }
 type Callback = (work: string) => void
 interface Runner { start(work: string): void }
 abstract class Base { abstract method(work: string): void }
@@ -161,6 +163,14 @@ var work = ($: any) => $.fs.read('a')
 var work = helper
 export function go($: any) { return work($) }
 EOF
+cat > "$WORK/fx/import-alias.ts" <<'EOF'
+namespace Helpers { export function helper(engine: any) { return engine.fs.read('a') } }
+function work($: any) { return $.fs.read('a') }
+export namespace Runner {
+  import work = Helpers.helper
+  export function go($: any) { return work($) }
+}
+EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
 import { read } from 'claude-code'
 async function work($: any) {
@@ -181,7 +191,7 @@ export const register = (on: any) => {
     on a second line too */
 }
 EOF
-for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param after-closing after-spread class-extends redeclared; do
+for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param after-closing after-spread class-extends redeclared import-alias; do
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"

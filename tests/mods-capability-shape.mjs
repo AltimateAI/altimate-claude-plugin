@@ -40,7 +40,7 @@ for (const file of files) {
     if (ts.isVariableStatement(statement)) {
       for (const one of statement.declarationList.declarations) {
         let value = one.initializer
-        while (value && (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isTypeAssertionExpression(value))) value = value.expression
+        while (value && (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isTypeAssertionExpression(value) || ts.isNonNullExpression(value) || ts.isExpressionWithTypeArguments(value))) value = value.expression
         if (ts.isIdentifier(one.name) && value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) declare(one.name.text, one, value)
       }
     }
@@ -49,7 +49,7 @@ for (const file of files) {
   // Helpers the host itself provides (imported from 'claude-code', such as read and update) may be given `$`.
   for (const statement of source.statements) {
     if (ts.isImportDeclaration(statement) && statement.moduleSpecifier.text === 'claude-code') {
-      for (const one of statement.importClause?.namedBindings?.elements ?? []) topLevel.add(one.name.text)
+      for (const one of statement.importClause?.namedBindings?.elements ?? []) { topLevel.add(one.name.text); if (!declaredAt.has(one.name.text)) declaredAt.set(one.name.text, one) }
     }
   }
 
@@ -187,7 +187,9 @@ for (const file of files) {
         report(name, `\`${name.text}\`, which \`$\` or \`on\` is passed to, is bound a second time here`)
       }
     }
-    if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node)) && node.name && ts.isIdentifier(node.name)) named(node.name, node)
+    // every kind of runtime binding: variables, parameters, functions, classes, enums, namespaces and imports (type-only ones are erased)
+    const binds = ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node) || ts.isEnumDeclaration(node) || ts.isModuleDeclaration(node) || ts.isImportEqualsDeclaration(node) || ts.isImportClause(node) || ts.isImportSpecifier(node) || ts.isNamespaceImport(node)
+    if (binds && node.name && ts.isIdentifier(node.name) && !inType(node.name)) named(node.name, node)
     if (ts.isIdentifier(node) && passedTo.has(node.text) && isWritten(node)) report(node, `\`${node.text}\`, which \`$\` or \`on\` is passed to, is reassigned here`)
     ts.forEachChild(node, bindings)
   }
