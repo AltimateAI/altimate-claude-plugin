@@ -120,6 +120,11 @@ function work(this: void, $: any) { return $.fs.read('a') }
 export function run($: any) { return work($) }
 type Callback = (work: string) => void
 interface Runner { start(work: string): void }
+abstract class Base { abstract method(work: string): void }
+declare function external(work: string): void
+declare const work2: (work: string) => void
+export function overloaded(work: string): void
+export function overloaded(value: string) {}
 export function register(on: (event: string, hook: () => void) => void, $: any) {
   type Registration = typeof on
   type Capability = typeof $

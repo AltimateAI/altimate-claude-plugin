@@ -171,8 +171,10 @@ for (const file of files) {
 
   // A name `$` or `on` is passed to must have one binding in the file: the top-level function itself.
   const bindings = node => {
-    // types are erased, so a parameter in a type is not a binding
+    // Types and signatures are erased, so a parameter in a type, an overload, an abstract method or a `declare` is not a binding.
     if ((ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return
+    if (ts.isFunctionLike(node) && !ts.isArrowFunction(node) && !node.body) return
+    if (ts.canHaveModifiers(node) && ts.getModifiers(node)?.some(one => one.kind === ts.SyntaxKind.DeclareKeyword)) return
     const named = (name, at) => {
       if (passedTo.has(name.text) && !(ts.isFunctionDeclaration(at) && at.parent === source) && !(ts.isVariableDeclaration(at) && at.parent.parent.parent === source)) {
         report(name, `\`${name.text}\`, which \`$\` or \`on\` is passed to, is bound a second time here`)
