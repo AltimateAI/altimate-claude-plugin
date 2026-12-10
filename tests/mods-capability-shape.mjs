@@ -68,7 +68,7 @@ for (const file of files) {
     if (!topLevel.has(callee)) return report(node, `\`${name}\` is passed to ${callee}, which is not a function declared at the top of this file`)
     // The function receives it under the same name, so its own uses are checked by these rules too.
     const fn = declared.get(callee)
-    const param = fn?.parameters[call.arguments.indexOf(node)]
+    const param = fn?.parameters.filter(one => !(ts.isIdentifier(one.name) && one.name.text === 'this'))[call.arguments.indexOf(node)]
     if (fn && !(param && !param.dotDotDotToken && ts.isIdentifier(param.name) && param.name.text === name)) report(node, `${callee} does not take \`${name}\` as a parameter named \`${name}\``)
   }
 
@@ -78,7 +78,7 @@ for (const file of files) {
     if (ts.isPropertyAccessExpression(parent) || ts.isQualifiedName(parent)) return parent.name === node || parent.right === node
     if (ts.isBindingElement(parent)) return parent.propertyName === node
     if (ts.isJsxAttribute(parent)) return true
-    return (ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isMethodSignature(parent) || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isEnumMember(parent)) && parent.name === node
+    return (ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isMethodSignature(parent) || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isEnumMember(parent) || ts.isNamedTupleMember(parent)) && parent.name === node
   }
 
   const visit = node => {
@@ -121,10 +121,13 @@ for (const file of files) {
         const end = parent.parent.getEnd()
         const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text)
         scanner.resetTokenState(end)
-        const next = scanner.scan()
-        const sameLine = next !== ts.SyntaxKind.EndOfFileToken && source.getLineAndCharacterOfPosition(scanner.getTokenStart()).line === source.getLineAndCharacterOfPosition(end).line
         const closing = [ts.SyntaxKind.CloseBraceToken, ts.SyntaxKind.CloseParenToken, ts.SyntaxKind.CloseBracketToken, ts.SyntaxKind.SemicolonToken, ts.SyntaxKind.CommaToken]
-        if (sameLine && !closing.includes(next)) report(node, "a registration `on('event', hook)` shares its line with other code")
+        const line = source.getLineAndCharacterOfPosition(end).line
+        let next = scanner.scan()
+        // closing punctuation may follow on the same line; anything after it is other code
+        while (closing.includes(next) && source.getLineAndCharacterOfPosition(scanner.getTokenStart()).line === line) next = scanner.scan()
+        const sameLine = next !== ts.SyntaxKind.EndOfFileToken && source.getLineAndCharacterOfPosition(scanner.getTokenStart()).line === line
+        if (sameLine) report(node, "a registration `on('event', hook)` shares its line with other code")
         if (!ts.isExpressionStatement(parent.parent)) report(node, `a registration \`on(...)\` is inside a ${kind(parent.parent)}`)
       } else if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
         checkPassed(node, 'on')

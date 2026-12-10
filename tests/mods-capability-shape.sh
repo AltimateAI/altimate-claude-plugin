@@ -115,6 +115,13 @@ interface Options { on: boolean; $: number }
 export const adapter = { on() {}, $: 1 }
 export class Switch { on = false; get $() { return 1 } }
 export function go($: any, options: Options) { return options.on && adapter.$ }
+export type Toggle = [on: boolean, $: string]
+function work(this: void, $: any) { return $.fs.read('a') }
+export function run($: any) { return work($) }
+EOF
+cat > "$WORK/fx/after-closing.ts" <<'EOF'
+export function go(on: any) {
+  on('x', () => {}) } console.log('other work')
 EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
 import { read } from 'claude-code'
@@ -136,7 +143,7 @@ export const register = (on: any) => {
     on a second line too */
 }
 EOF
-for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param; do
+for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param after-closing; do
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"
