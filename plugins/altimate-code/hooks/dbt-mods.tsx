@@ -2269,21 +2269,33 @@ async function ensureForRuns($: EngineInterface, base: string, runs: DbtCommand[
 // One readiness wait per call: the features that each need the values after a call share it, and so does the call's own start,
 // so every wait for the profile is one deadline that began at the first of them, not one after another. Keyed by the host's id
 // of the call when it gives one, so two concurrent calls of the same command neither share nor delete each other's.
-const scrubWaits = new Map<string, Promise<boolean>>()
+// `late` is the load's own verdict once it has finished, so a load that outlasts the deadline but ends while the command runs
+// is still used by the after phase.
+type ScrubWait = { bounded: Promise<boolean>; late: boolean | null }
+const scrubWaits = new Map<string, ScrubWait>()
 type ScrubCall = { tool: string; command: string; agentId?: string; tool_use_id?: string }
 const scrubKey = (e: ScrubCall) => (typeof e.tool_use_id === 'string' && e.tool_use_id ? `id\u0000${e.tool_use_id}` : startKey(e, e.command))
 
 /** Whether the profile values of every dbt invocation in the call are loaded (waiting for a load under way): false when any could not be, so a caller that saves dbt's messages keeps none. */
 export function dbtModsScrubReady($: EngineInterface, e: ScrubCall, cwd: string): Promise<boolean> {
   const key = scrubKey(e)
-  let wait = scrubWaits.get(key)
-  if (!wait) {
-    // The wait is bounded, and its time starts now: past it nothing of dbt's text is kept.
-    wait = within($, SCRUB_WAIT_MS, ensureForRuns($, cwd, dbtCommands(e.command).filter(one => one.verb))).then(ready => ready ?? false)
-    while (scrubWaits.size > 50) scrubWaits.delete(scrubWaits.keys().next().value as string)
-    scrubWaits.set(key, wait)
-  }
-  return wait
+  const known = scrubWaits.get(key)
+  if (known) return known.bounded.then(ready => ready || known.late === true)
+  const entry: ScrubWait = { bounded: Promise.resolve(false), late: null }
+  const load = ensureForRuns($, cwd, dbtCommands(e.command).filter(one => one.verb))
+  load.then(
+    ready => {
+      entry.late = ready
+    },
+    () => {
+      entry.late = false
+    },
+  )
+  // The wait is bounded, and its time starts now: past it nothing of dbt's text is kept, unless the load has finished by the time it is asked again.
+  entry.bounded = within($, SCRUB_WAIT_MS, load).then(ready => ready ?? false)
+  while (scrubWaits.size > 50) scrubWaits.delete(scrubWaits.keys().next().value as string)
+  scrubWaits.set(key, entry)
+  return entry.bounded
 }
 
 /** The call's after-call work is over (or it was refused): its shared wait is let go, so the same command later waits afresh. */

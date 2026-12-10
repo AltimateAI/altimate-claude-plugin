@@ -6583,6 +6583,31 @@ test('a profile load still running when the call starts is waited for before /ru
   expect(recorded(store)).not.toContain(SECRET)
 })
 
+test('a profile load that outlasts the wait but ends while the command runs still lets /runs keep the scrubbed message', async ($, on) => {
+  let release!: () => void
+  const now = clockOf()
+  const { clock, setBash, store } = await start($, on, {
+    redact: [SECRET],
+    holdRedact: new Promise<void>(go => (release = go)),
+    // The command is running when the load ends.
+    duringBash: async () => {
+      release()
+      for (let i = 0; i < 50; i++) await Promise.resolve()
+    },
+    runResultsAt: 1,
+    now,
+    runView: runViewAt(now),
+  })
+  setBash({ stdout: 'Database Error', isError: true })
+  const call = $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' })
+  await clock.advance(SCRUB_WAIT_MS)
+  await call
+  await clock.settle()
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).toContain('Database Error')
+  expect(recorded(store)).not.toContain(SECRET)
+})
+
 test('with the profile values unavailable /runs keeps the run but not the messages', async ($, on) => {
   const now = clockOf()
   const { clock, setBash, store } = await start($, on, { redact: [SECRET], profileRedactFails: true, runResultsAt: 1, now, runView: runViewAt(now) })

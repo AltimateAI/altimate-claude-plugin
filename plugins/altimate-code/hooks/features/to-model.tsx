@@ -6,7 +6,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import { MISSING_BINARY, later, runTool } from '../altimate-cli'
 import { parseDbtCommand } from '../dbt-command'
-import { WRITES, commandDir, isAbsolute, normalize, projectRoot } from '../bash-edits'
+import { commandDir, isAbsolute, normalize, projectRoot } from '../bash-edits'
 import { fileBrackets } from '../sql-graph-source'
 import { dbtModsScrubReady } from '../dbt-mods'
 import { dbtPieces, dbtVerdict, launcherMoves, projectDirOf, scrubDbt, stripAnsi, targetFolder } from '../dbt-mods-core'
@@ -612,8 +612,8 @@ export async function bashGate($: EngineInterface, e: BashCall): Promise<{ deny:
   const view = await read($, stateAtom)
   if (!view) return null
   const cwd = await $.session.cwd().catch(() => null)
-  // The conversion's own file is read around every call: a writer the command's text does not show (`sed --in-place`, an absolute-path script) still changes it. Other paths are looked for only in a command that can write.
-  const files = await modelTexts($, view, e.command, cwd, canWrite(e.command, view))
+  // The conversion's own file is read around every call: a writer the command's text does not show (`sed --in-place`, an absolute-path script) still changes it. Other model files are read when the command's text names their paths.
+  const files = await modelTexts($, view, e.command, cwd)
   while (shellStart.size > 50) shellStart.delete(shellStart.keys().next().value as string)
   shellStart.set(startKey(e), [...(shellStart.get(startKey(e)) ?? []), { cwd, epoch, files }])
   return null
@@ -627,18 +627,6 @@ export async function bashDropped(_$: EngineInterface, e: BashCall): Promise<voi
   else shellStart.delete(startKey(e))
 }
 
-/** Other commands that change files without naming one: a shell that removes or moves them, a version-control change, a script or a formatter. */
-const OTHER_WRITERS = /(?:^|[\s;&|(])(?:rm|rmdir|git|make|sh|bash|zsh|xargs|find|awk|ed|ex|vi|vim|nano|dd|rsync|tar|unzip|sqlfmt|sqlfluff|dbt-osmosis)(?=[\s;&|)]|$)|(?:^|[\s;&|(])(?:\.{1,2}\/|~\/)/
-
-/**
- * Whether a Bash command can write a model file the conversion does not know yet: it names a path of one, has a redirect, or runs a known writer. A command that
- * does none of these (a dbt run, a read, a listing) looks for no other file; the conversion's own file is compared around every call.
- */
-function canWrite(command: string, view: ToModelState): boolean {
-  const text = withoutHeredocs(command).replace(/\d*>&\d+|\d*>\s*\/dev\/null/g, '')
-  return mentionedPaths(command, view.name, view.modelsDir).length > 0 || />/.test(text) || WRITES.test(text) || OTHER_WRITERS.test(text)
-}
-
 /** What a file holds now; null when it cannot be read (it is not there). */
 async function textOf($: EngineInterface, path: string): Promise<string | null> {
   return $.fs.read(path).then(text => String(text), () => null)
@@ -648,7 +636,7 @@ async function textOf($: EngineInterface, path: string): Promise<string | null> 
  * The text of each file a Bash call may write as the model, by path: the conversion's own file, and the model's paths the
  * command's text names (see `mentionedPaths` for what that does not find). A call wrote the model when one of these differs after it.
  */
-async function modelTexts($: EngineInterface, view: ToModelState, command: string, cwd: string | null, discover: boolean): Promise<Map<string, string | null>> {
+async function modelTexts($: EngineInterface, view: ToModelState, command: string, cwd: string | null): Promise<Map<string, string | null>> {
   const root = await $.session.root().catch(() => null)
   const folder = (view.modelsDir ?? 'models').replace(/^\.\/?$/, '')
   const base = cwd ?? root
@@ -656,7 +644,7 @@ async function modelTexts($: EngineInterface, view: ToModelState, command: strin
   const places = [...new Set([base, base ? commandDir(command, base) : null])]
   const own = view.file ? await fullPath($, view.file) : null
   const paths = new Set<string>(own ? [own] : [])
-  for (const word of discover ? mentionedPaths(command, view.name, view.modelsDir) : []) {
+  for (const word of mentionedPaths(command, view.name, view.modelsDir)) {
     for (const place of places) paths.add(normalize(isAbsolute(word) || !place ? word : `${place.replace(/[\\/]$/, '')}/${word}`))
   }
   const files = new Map<string, string | null>()
