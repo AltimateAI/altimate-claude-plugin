@@ -31,14 +31,17 @@ for (const file of files) {
   // Functions declared at the top of this file.
   const topLevel = new Set()
   const declared = new Map()
+  // the one declaration each such function has; a second one (another `var`, another function) is reported below
+  const declaredAt = new Map()
+  const declare = (name, at, value) => { topLevel.add(name); if (!declaredAt.has(name)) { declaredAt.set(name, at); declared.set(name, value) } }
   for (const statement of source.statements) {
-    if (ts.isFunctionDeclaration(statement) && statement.name) { topLevel.add(statement.name.text); declared.set(statement.name.text, statement) }
+    if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) declare(statement.name.text, statement, statement)
     // a function value, possibly in parentheses or a type wrapper; any later write to the name is reported below
     if (ts.isVariableStatement(statement)) {
       for (const one of statement.declarationList.declarations) {
         let value = one.initializer
         while (value && (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isTypeAssertionExpression(value))) value = value.expression
-        if (ts.isIdentifier(one.name) && value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) { topLevel.add(one.name.text); declared.set(one.name.text, value) }
+        if (ts.isIdentifier(one.name) && value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) declare(one.name.text, one, value)
       }
     }
   }
@@ -180,7 +183,7 @@ for (const file of files) {
     if (ts.isFunctionLike(node) && !ts.isArrowFunction(node) && !node.body) return
     if (ts.canHaveModifiers(node) && ts.getModifiers(node)?.some(one => one.kind === ts.SyntaxKind.DeclareKeyword)) return
     const named = (name, at) => {
-      if (passedTo.has(name.text) && !(ts.isFunctionDeclaration(at) && at.parent === source) && !(ts.isVariableDeclaration(at) && at.parent.parent.parent === source)) {
+      if (passedTo.has(name.text) && declaredAt.get(name.text) !== at) {
         report(name, `\`${name.text}\`, which \`$\` or \`on\` is passed to, is bound a second time here`)
       }
     }

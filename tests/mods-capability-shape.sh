@@ -155,6 +155,12 @@ import { type $ } from './capability'
 import type onAlias = require('./hooks')
 export type { on, $ }
 EOF
+cat > "$WORK/fx/redeclared.ts" <<'EOF'
+import { helper } from './helper'
+var work = ($: any) => $.fs.read('a')
+var work = helper
+export function go($: any) { return work($) }
+EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
 import { read } from 'claude-code'
 async function work($: any) {
@@ -175,7 +181,7 @@ export const register = (on: any) => {
     on a second line too */
 }
 EOF
-for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param after-closing after-spread class-extends; do
+for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param after-closing after-spread class-extends redeclared; do
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"
