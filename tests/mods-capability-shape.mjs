@@ -88,6 +88,7 @@ for (const file of files) {
     for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
       if (ts.isExpressionWithTypeArguments(at) && ts.isHeritageClause(at.parent) && at.parent.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(at.parent.parent)) return false
       if ((ts.isTypeNode(at) && !ts.isExpressionWithTypeArguments(at)) || ts.isTypeParameterDeclaration(at) || ts.isTypeAliasDeclaration(at) || ts.isInterfaceDeclaration(at)) return true
+      if ((ts.isImportSpecifier(at) || ts.isExportSpecifier(at) || ts.isImportClause(at) || ts.isExportDeclaration(at)) && at.isTypeOnly) return true // `import type`, `export type`
     }
     return false
   }

@@ -121,6 +121,8 @@ export function run($: any) { return work($) }
 type Callback = (work: string) => void
 interface Runner { start(work: string): void }
 abstract class Base { abstract method(work: string): void }
+export type { Runner as on, Runner as $ }
+export { type Runner as Starter }
 declare function external(work: string): void
 declare const work2: (work: string) => void
 export function overloaded(work: string): void
@@ -143,6 +145,11 @@ export function go($: any) { const args = [1, 2] as const; work(...args, $) }
 EOF
 cat > "$WORK/fx/class-extends.ts" <<'EOF'
 export function go(on: any) { class Hooks extends on {} }
+EOF
+cat > "$WORK/fx/types-only.ts" <<'EOF'
+import type { on } from './hooks'
+import { type $ } from './capability'
+export type { on, $ }
 EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
 import { read } from 'claude-code'
@@ -168,6 +175,7 @@ for bad in imported nested chained alias destructure index shadow on-line on-bou
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"
+out="$(check "$WORK/fx/types-only.ts")" || fail "the checker reports type-only imports and exports: $out"
 out="$(check "$WORK/fx/property-names.ts")" || fail "the checker reports properties named on or \$: $out"
 
 files="$(find plugins/altimate-code/hooks \( -name '*.ts' -o -name '*.tsx' \) ! -name '*.test.*' ! -name '*.testkit.*' ! -name '*.d.ts' ! -name '*.fixture.*' | sort)"
