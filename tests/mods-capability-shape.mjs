@@ -16,6 +16,8 @@ import { readFileSync } from 'node:fs'
 const [tsPath, ...files] = process.argv.slice(2)
 const ts = createRequire(import.meta.url)(tsPath)
 const findings = []
+// Values on the capability object that are not methods.
+const VALUES = new Set(['plugin.root'])
 
 for (const file of files) {
   const text = readFileSync(file, 'utf8')
@@ -29,7 +31,7 @@ for (const file of files) {
   const topLevel = new Set()
   for (const statement of source.statements) {
     if (ts.isFunctionDeclaration(statement) && statement.name) topLevel.add(statement.name.text)
-    if (ts.isVariableStatement(statement)) {
+    if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
       for (const one of statement.declarationList.declarations) {
         if (ts.isIdentifier(one.name) && one.initializer && (ts.isArrowFunction(one.initializer) || ts.isFunctionExpression(one.initializer))) topLevel.add(one.name.text)
       }
@@ -50,7 +52,7 @@ for (const file of files) {
     if (ts.isExpressionStatement(parent) || ts.isReturnStatement(parent)) return true
     if (ts.isVariableDeclaration(parent)) return parent.initializer === node
     if (ts.isArrowFunction(parent)) return parent.body === node
-    if (ts.isBinaryExpression(parent)) return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node
+    if (ts.isBinaryExpression(parent)) return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node && ts.isExpressionStatement(parent.parent)
     return false
   }
   const kind = node => ts.SyntaxKind[node.kind]
@@ -72,10 +74,13 @@ for (const file of files) {
       } else if (ts.isPropertyAccessExpression(parent) && parent.expression === node) {
         const method = parent.parent
         const call = method.parent
-        if (!(ts.isPropertyAccessExpression(method) && method.expression === parent && ts.isCallExpression(call) && call.expression === method)) {
-          // A value the host exposes, such as `$.plugin.root`, is read on its own into a declaration.
+        if (parent.questionDotToken || (ts.isPropertyAccessExpression(method) && method.questionDotToken) || (ts.isCallExpression(call) && call.questionDotToken)) {
+          report(node, '`$` is used with an optional chain, not as `$.noun.method(...)`')
+        } else if (!(ts.isPropertyAccessExpression(method) && method.expression === parent && ts.isCallExpression(call) && call.expression === method)) {
+          // A value the host exposes (not a method), such as `$.plugin.root`, is read on its own into a declaration.
           const read = ts.isPropertyAccessExpression(method) && method.expression === parent ? method : null
-          if (!(read && ts.isVariableDeclaration(read.parent) && read.parent.initializer === read)) report(node, '`$` is used without calling `$.noun.method(...)`')
+          const value = read && VALUES.has(`${parent.name.text}.${read.name.text}`)
+          if (!(value && ts.isVariableDeclaration(read.parent) && read.parent.initializer === read)) report(node, '`$` is used without calling `$.noun.method(...)`')
         } else if (!plainPlace(call)) {
           report(node, `\`$.${parent.name.text}.${method.name.text}(...)\` is inside a ${kind(call.parent)}, not written plainly`)
         }
@@ -99,6 +104,10 @@ for (const file of files) {
       } else if (ts.isCallExpression(parent) && parent.expression === node) {
         const lineStart = text.lastIndexOf('\n', node.getStart(source)) + 1
         if (text.slice(lineStart, node.getStart(source)).trim() !== '') report(node, "a registration `on('event', hook)` does not start a line of its own")
+        const end = parent.parent.getEnd()
+        const lineEnd = text.indexOf('\n', end)
+        const rest = text.slice(end, lineEnd === -1 ? text.length : lineEnd).replace(/\/\/.*$/, '').trim()
+        if (rest !== '' && rest !== '}' && rest !== ')' && !/^[})\];,]+$/.test(rest)) report(node, "a registration `on('event', hook)` shares its line with other code")
         if (!ts.isExpressionStatement(parent.parent)) report(node, `a registration \`on(...)\` is inside a ${kind(parent.parent)}`)
       } else if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
         checkPassed(node, 'on')
@@ -119,7 +128,8 @@ for (const file of files) {
         report(name, `\`${name.text}\`, which \`$\` or \`on\` is passed to, is bound a second time here`)
       }
     }
-    if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node)) && node.name && ts.isIdentifier(node.name)) named(node.name, node)
+    if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node)) && node.name && ts.isIdentifier(node.name)) named(node.name, node)
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left) && passedTo.has(node.left.text)) report(node.left, `\`${node.left.text}\`, which \`$\` or \`on\` is passed to, is reassigned here`)
     ts.forEachChild(node, bindings)
   }
   bindings(source)

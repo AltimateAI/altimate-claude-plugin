@@ -50,6 +50,33 @@ EOF
 cat > "$WORK/fx/on-bound.ts" <<'EOF'
 export const register = (on: any) => { const on2 = on; on2('session.start', async () => {}) }
 EOF
+cat > "$WORK/fx/reassigned.ts" <<'EOF'
+import { imported } from './helper'
+let work = (x: any) => {}
+work = imported
+export function go($: any) { work($) }
+EOF
+cat > "$WORK/fx/inner-function.ts" <<'EOF'
+function work(x: any) {}
+export const go = function work($: any) { work($) }
+EOF
+cat > "$WORK/fx/method-alias.ts" <<'EOF'
+export function go($: any) { const read = $.fs.read; read('a') }
+EOF
+cat > "$WORK/fx/optional.ts" <<'EOF'
+export function go($: any) { $.fs?.read('a') }
+EOF
+cat > "$WORK/fx/optional-call.ts" <<'EOF'
+export function go($: any) { $.fs.read?.('a') }
+EOF
+cat > "$WORK/fx/assigned-inside.ts" <<'EOF'
+export function go($: any, f: (x: unknown) => void) { let out; f(out = $.fs.read('a')) }
+EOF
+cat > "$WORK/fx/on-shared-line.ts" <<'EOF'
+export const register = (on: any, f: () => void) => {
+  on('session.start', async () => {}); f()
+}
+EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
 import { read } from 'claude-code'
 async function work($: any) {
@@ -65,7 +92,7 @@ export const register = (on: any) => {
   })
 }
 EOF
-for bad in imported nested chained alias destructure index shadow on-line on-bound; do
+for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line; do
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"
