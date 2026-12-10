@@ -102,6 +102,20 @@ import { helper } from './helper'
 function work(x: any) {}
 export function go($: any) { (work as any) = helper; work($) }
 EOF
+cat > "$WORK/fx/renamed-param.ts" <<'EOF'
+function readFile(engine: any) { return engine.fs.read('a').catch(() => '') }
+export function go($: any) { return readFile($) }
+EOF
+cat > "$WORK/fx/destructured-param.ts" <<'EOF'
+function readFile({ fs }: any) { return fs.read('a') }
+export function go($: any) { return readFile($) }
+EOF
+cat > "$WORK/fx/property-names.ts" <<'EOF'
+interface Options { on: boolean; $: number }
+export const adapter = { on() {}, $: 1 }
+export class Switch { on = false; get $() { return 1 } }
+export function go($: any, options: Options) { return options.on && adapter.$ }
+EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
 import { read } from 'claude-code'
 async function work($: any) {
@@ -122,10 +136,11 @@ export const register = (on: any) => {
     on a second line too */
 }
 EOF
-for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign; do
+for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param; do
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"
+out="$(check "$WORK/fx/property-names.ts")" || fail "the checker reports properties named on or \$: $out"
 
 files="$(find plugins/altimate-code/hooks \( -name '*.ts' -o -name '*.tsx' \) ! -name '*.test.*' ! -name '*.testkit.*' ! -name '*.d.ts' ! -name '*.fixture.*' | sort)"
 [ "$(printf '%s\n' "$files" | grep -c 'integrations.tsx')" -eq 1 ] || fail "the hooks module was not found"

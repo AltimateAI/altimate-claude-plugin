@@ -4,6 +4,7 @@
 //   return value or an assignment's value (optionally awaited), not inside another expression;
 // - `$` and `on` are passed only as one whole argument to a function declared at the top of the same file;
 // - `$` is never aliased, destructured or indexed, and `on` is bound only as a parameter;
+// - the function `$` or `on` is passed to takes it as a parameter of the same name, so its uses are checked too;
 // - a name `$` or `on` is passed to is not bound a second time anywhere in the file;
 // - each registration `on('event', hook)` starts a line of its own.
 // `claude plugin validate` does not run this check; the directory runs it on the hooks module and what it imports.
@@ -29,11 +30,12 @@ for (const file of files) {
 
   // Functions declared at the top of this file.
   const topLevel = new Set()
+  const declared = new Map()
   for (const statement of source.statements) {
-    if (ts.isFunctionDeclaration(statement) && statement.name) topLevel.add(statement.name.text)
+    if (ts.isFunctionDeclaration(statement) && statement.name) { topLevel.add(statement.name.text); declared.set(statement.name.text, statement) }
     if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
       for (const one of statement.declarationList.declarations) {
-        if (ts.isIdentifier(one.name) && one.initializer && (ts.isArrowFunction(one.initializer) || ts.isFunctionExpression(one.initializer))) topLevel.add(one.name.text)
+        if (ts.isIdentifier(one.name) && one.initializer && (ts.isArrowFunction(one.initializer) || ts.isFunctionExpression(one.initializer))) { topLevel.add(one.name.text); declared.set(one.name.text, one.initializer) }
       }
     }
   }
@@ -63,10 +65,24 @@ for (const file of files) {
     if (!ts.isIdentifier(call.expression)) return report(node, `\`${name}\` is passed to a method or an expression, not to a function of this file`)
     const callee = call.expression.text
     passedTo.add(callee)
-    if (!topLevel.has(callee)) report(node, `\`${name}\` is passed to ${callee}, which is not a function declared at the top of this file`)
+    if (!topLevel.has(callee)) return report(node, `\`${name}\` is passed to ${callee}, which is not a function declared at the top of this file`)
+    // The function receives it under the same name, so its own uses are checked by these rules too.
+    const fn = declared.get(callee)
+    const param = fn?.parameters[call.arguments.indexOf(node)]
+    if (fn && !(param && !param.dotDotDotToken && ts.isIdentifier(param.name) && param.name.text === name)) report(node, `${callee} does not take \`${name}\` as a parameter named \`${name}\``)
+  }
+
+  // A property or member called `$` or `on` is a name, not the capability or the registration function.
+  const isPropertyName = node => {
+    const parent = node.parent
+    if (ts.isPropertyAccessExpression(parent) || ts.isQualifiedName(parent)) return parent.name === node || parent.right === node
+    if (ts.isBindingElement(parent)) return parent.propertyName === node
+    if (ts.isJsxAttribute(parent)) return true
+    return (ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isMethodSignature(parent) || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isEnumMember(parent)) && parent.name === node
   }
 
   const visit = node => {
+    if (ts.isIdentifier(node) && (node.text === '$' || node.text === 'on') && isPropertyName(node)) return ts.forEachChild(node, visit)
     if (ts.isIdentifier(node) && node.text === '$') {
       const parent = node.parent
       if ((ts.isParameter(parent) && parent.name === node) || (ts.isTypeReferenceNode(parent))) {
@@ -94,10 +110,7 @@ for (const file of files) {
     }
     if (ts.isIdentifier(node) && node.text === 'on') {
       const parent = node.parent
-      const isName = (ts.isPropertyAccessExpression(parent) && parent.name === node) || (ts.isPropertyAssignment(parent) && parent.name === node) || ts.isJsxAttribute(parent)
-      if (isName) {
-        // a property called on, not the registration function
-      } else if (ts.isParameter(parent) && parent.name === node) {
+      if (ts.isParameter(parent) && parent.name === node) {
         // the registration parameter
       } else if (ts.isVariableDeclaration(parent) || ts.isBindingElement(parent) || ts.isFunctionDeclaration(parent) || ts.isImportSpecifier(parent)) {
         report(node, '`on` is bound by something other than the registration parameter')
