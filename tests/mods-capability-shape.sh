@@ -122,6 +122,7 @@ export function register(on: (event: string, hook: () => void) => void, $: any) 
   type Registration = typeof on
   type Capability = typeof $
   type Files = typeof $.fs
+  type Handlers<Events> = { [on in keyof Events]: Events[on] }
   on('x', () => {})
 }
 EOF
@@ -132,6 +133,9 @@ EOF
 cat > "$WORK/fx/after-spread.ts" <<'EOF'
 function work(options: any, $: any, engine: any) { engine.fs.read('a') }
 export function go($: any) { const args = [1, 2] as const; work(...args, $) }
+EOF
+cat > "$WORK/fx/class-extends.ts" <<'EOF'
+export function go(on: any) { class Hooks extends on {} }
 EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
 import { read } from 'claude-code'
@@ -153,7 +157,7 @@ export const register = (on: any) => {
     on a second line too */
 }
 EOF
-for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param after-closing after-spread; do
+for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign renamed-param destructured-param after-closing after-spread class-extends; do
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"

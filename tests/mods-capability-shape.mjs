@@ -83,11 +83,17 @@ for (const file of files) {
     return (ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isMethodSignature(parent) || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isEnumMember(parent) || ts.isNamedTupleMember(parent)) && parent.name === node
   }
 
-  const inTypeQuery = node => ts.isQualifiedName(node.parent) ? inTypeQuery(node.parent) : ts.isTypeQueryNode(node.parent)
+  // Types are erased: a name in a type (`typeof on`, `{ [on in keyof E]: E[on] }`) is not a use. A class in `extends` is a value.
+  const inType = node => {
+    for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
+      if (ts.isExpressionWithTypeArguments(at) && ts.isHeritageClause(at.parent) && at.parent.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(at.parent.parent)) return false
+      if ((ts.isTypeNode(at) && !ts.isExpressionWithTypeArguments(at)) || ts.isTypeParameterDeclaration(at) || ts.isTypeAliasDeclaration(at) || ts.isInterfaceDeclaration(at)) return true
+    }
+    return false
+  }
 
   const visit = node => {
-    // a type such as `typeof on` names it without using it
-    if (ts.isIdentifier(node) && (node.text === '$' || node.text === 'on') && (isPropertyName(node) || inTypeQuery(node))) return ts.forEachChild(node, visit)
+    if (ts.isIdentifier(node) && (node.text === '$' || node.text === 'on') && (isPropertyName(node) || inType(node))) return ts.forEachChild(node, visit)
     if (ts.isIdentifier(node) && node.text === '$') {
       const parent = node.parent
       if ((ts.isParameter(parent) && parent.name === node) || (ts.isTypeReferenceNode(parent))) {
