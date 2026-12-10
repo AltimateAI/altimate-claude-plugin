@@ -118,6 +118,8 @@ export function go($: any, options: Options) { return options.on && adapter.$ }
 export type Toggle = [on: boolean, $: string]
 function work(this: void, $: any) { return $.fs.read('a') }
 export function run($: any) { return work($) }
+type Callback = (work: string) => void
+interface Runner { start(work: string): void }
 export function register(on: (event: string, hook: () => void) => void, $: any) {
   type Registration = typeof on
   type Capability = typeof $
