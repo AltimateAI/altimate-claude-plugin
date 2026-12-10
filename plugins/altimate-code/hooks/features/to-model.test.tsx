@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { selectsModel, shellWrite } from './to-model'
+import { selectsModel } from '../integrations'
+import { shellWrite } from './to-model-pure'
 
 const ROOT = '/repo'
 const SQL = 'select o.id, c.name from analytics.public.orders o join "PUBLIC"."CUSTOMERS" c on c.id = o.customer_id join raw.events e on e.id = o.id'
@@ -328,7 +329,7 @@ test('SQL that tries to close its own fence, or to pose as an instruction throug
 
 test('a missing altimate CLI is told to install it', async ($, on) => {
   const none = await start($, on, { noCli: true })
-  expect((await run($, 'm q.sql')).text).toBe('/to-model needs the altimate-code CLI on your PATH (npm i -g @altimateai/altimate-code).')
+  expect((await run($, 'm q.sql')).text).toBe('/to-model needs the altimate-code CLI on your PATH (npm i -g @altimateai/altimate-code@0.12.14).')
   expect(none.prompts).toEqual([])
 })
 

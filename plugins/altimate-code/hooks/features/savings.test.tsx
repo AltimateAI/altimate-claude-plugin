@@ -5,7 +5,7 @@ import type { SavingsWarehouseRef } from '../../types'
 import { SNOWFLAKE_CAPTURE } from './savings-snowflake-capture.test-data'
 import { skippedChecks } from '../savings-checks'
 import { compared, distinctFindingCount, dollars } from '../savings-format'
-import { ROWS_KEPT, SAVINGS_MIN_ALTIMATE_CODE, SIGNUP_URL, SLIM_WIDTH, apiSize, errorText, evidenceLines, explain, fitLine, fixRequest, isDatabricksConfig, mentions, runsDatabricksCompute, slimTitle, statusText, supportsSavings, toView, withLatestRow } from './savings'
+import { ROWS_KEPT, SAVINGS_MIN_ALTIMATE_CODE, SIGNUP_URL, SLIM_WIDTH, apiSize, errorText, evidenceLines, explain, fitLine, fixRequest, isDatabricksConfig, mentions, runsDatabricksCompute, slimTitle, savingsStatusText as statusText, supportsSavings, toView, withLatestRow } from './savings-pure'
 import { DATABRICKS_FACTS, DATABRICKS_REPORT, SNOWFLAKE_FACTS, SNOWFLAKE_REPORT } from './savings-core.testkit'
 
 const ROOT = '/repo'
@@ -1504,13 +1504,13 @@ test('a failed run also comes as a notice, for a terminal too narrow for the pan
   expect(toasts.at(-1)).toMatch(/^Databricks savings check: A query was refused: \[TABLE_OR_VIEW_NOT_FOUND\].* ask a workspace admin for SELECT/)
 })
 
-test('the published 0.12.12, which has neither the savings tool nor assessment mode, is never started for the check', async ($, on) => {
-  const { clock, runs, versionRuns, toasts } = await start($, on, { version: '0.12.12' })
+test('the published 0.12.14, which has neither the savings tool nor assessment mode, is never started for the check', async ($, on) => {
+  const { clock, runs, versionRuns, toasts } = await start($, on, { version: '0.12.14' })
   await savings($)
   await clock.settle()
   expect(versionRuns.length).toBe(1)
   expect(runs).toEqual([])
-  expect(toasts.at(-1)).toContain(`It is 0.12.12; update it to ${SAVINGS_MIN_ALTIMATE_CODE} or later`)
+  expect(toasts.at(-1)).toContain(`It is 0.12.14; update it to ${SAVINGS_MIN_ALTIMATE_CODE} or later`)
 })
 
 test('an altimate-code older than the check is never started for it: only `--version` runs', async ($, on) => {
@@ -1530,11 +1530,11 @@ test('an altimate-code older than the check is never started for it: only `--ver
 test('a version that cannot be read, or a source build, is refused; the first release with the check runs it', async ($, on) => {
   // A source build prints `local` whatever its age, old checkouts without assessment mode included.
   // A prerelease of the minimum is older than it, as semver orders them; a preview build (0.0.0-…) is older still.
-  for (const version of ['', 'altimate-code', '0.12', '0.10.0', 'local', '0.12.12', 'v0.12.12', 'altimate-code 0.12.12', '0.12.13-beta.1', '0.0.0-main-202611191200', '0.12.12\nnode v22.1.0', '0.12.12\nupdate available: 0.12.20', '0.12.12\n0.12.20', 'altimate-code 0.12.20 is available']) {
+  for (const version of ['', 'altimate-code', '0.12', '0.10.0', 'local', '0.12.12', 'v0.12.12', 'altimate-code 0.12.12', '0.12.13', '0.12.14', '0.12.15-beta.1', '0.0.0-main-202611191200', '0.12.12\nnode v22.1.0', '0.12.12\nupdate available: 0.12.20', '0.12.12\n0.12.20', 'altimate-code 0.12.20 is available']) {
     expect(supportsSavings(version)).toBe(false)
   }
   // The one line that is the version alone or after the CLI's name; a runtime note on another line is not the version.
-  for (const version of [SAVINGS_MIN_ALTIMATE_CODE, 'v0.12.13', '0.12.14', '0.13.0', '1.0.0', 'altimate-code 0.12.13', 'node v22.1.0\n0.12.13']) {
+  for (const version of [SAVINGS_MIN_ALTIMATE_CODE, 'v0.12.15', '0.12.16', '0.13.0', '1.0.0', 'altimate-code 0.12.15', 'node v22.1.0\n0.12.15']) {
     expect(supportsSavings(version)).toBe(true)
   }
   const local = await start($, on, { version: 'local' })
@@ -1669,9 +1669,9 @@ test('an altimate-code too old for assessment mode is not started to list connec
   expect(statuses.filter(text => text && !text.includes('this plugin needs'))).toEqual([])
 })
 
-test('the published 0.12.12, with neither savings tool nor assessment mode, is not started to list connections', async ($, on) => {
+test('the published 0.12.14, with neither savings tool nor assessment mode, is not started to list connections', async ($, on) => {
   // At session start only `altimate --version` runs: no `warehouse_list`, and no savings tool.
-  const { atStart, snowflakeRuns, statuses } = await start($, on, { list: BOTH, version: '0.12.12' })
+  const { atStart, snowflakeRuns, statuses } = await start($, on, { list: BOTH, version: '0.12.14' })
   expect(atStart).toEqual({ versionRuns: 1, listRuns: 0, runs: 0 })
   expect(snowflakeRuns).toEqual([])
   expect(statuses.filter(Boolean)).toEqual([])

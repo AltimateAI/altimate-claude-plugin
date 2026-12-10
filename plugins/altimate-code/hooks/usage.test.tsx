@@ -7,7 +7,7 @@ const test = (name: string, ...rest: [Body] | [{ options?: Readonly<Record<strin
   return kitTest(name, /comment|each panel and command|cannot open|could not place/i.test(name) ? { ...config, options: { ...config.options, workspaceMods: true } } : config, body as any)
 }
 
-import { SAVINGS_MIN_ALTIMATE_CODE } from './features/savings'
+import { SAVINGS_MIN_ALTIMATE_CODE } from './features/savings-pure'
 import { nothingToReport } from './inert-features'
 
 const ROOT = '/work/acme_secret_project'

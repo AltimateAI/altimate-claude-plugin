@@ -1,7 +1,7 @@
 ---
 name: altimate-code
 description: >-
-  Data tools for work native tools cannot do: column-level lineage and
+  Use when a task needs warehouse data or dbt analysis: column-level lineage and
   downstream-impact analysis, PII detection, data-diff between tables or
   databases, FinOps and query cost, query equivalence, dialect translation,
   dbt manifest and lineage, read-only queries and schema lookups against the
@@ -116,11 +116,19 @@ Arguments for the most used tools (`?` marks optional):
 
 ## Fallback for older CLIs
 
-If `"$ALTIMATE_BIN" tool --help` fails (older CLI without the `tool` subcommand), or `tool run` rejects `--workspace-tools` as an unknown argument, the CLI predates these tools: use the delegation path below for the task, and tell the user that `altimate upgrade` gives Claude the tools directly. Delegation (`run`) uses the CLI's own LLM provider, so it needs that provider configured.
+If `"$ALTIMATE_BIN" tool --help` fails (older CLI without the `tool` subcommand), or `tool run` rejects `--workspace-tools` as an unknown argument, the CLI predates these tools: use the delegation path below for the task, and tell the user that `altimate upgrade 0.12.14` gives Claude the tools directly. Delegation (`run`) uses the CLI's own LLM provider, so it needs that provider configured.
 
 ## Long multi-step jobs: delegate with `run`
 
-Use this only for long, multi-step jobs that need a second agent working on its own: dbt builds against a warehouse, migrations, backfills. For a question or a single analysis, use the MCP tools or `tool run` above. Native tools are not a substitute for a failed `run`: report the failure and stop.
+Use this for long, multi-step jobs that suit a second agent working on its own: dbt builds against a warehouse, migrations, backfills. For a question or a single analysis, use the MCP tools or `tool run` above. When the user would rather have Claude Code do the job with its own tools, do that. If a `run` fails, report the failure and ask the user how to continue.
+
+**Permission prompts.** A `run` is headless: nobody can answer altimate-code's permission prompts, so a step that asks for permission is refused and the run goes on without it. With altimate-code's default permissions the `builder` agent edits and creates files inside the project without asking. What asks, and so is refused, is every shell command (even a read-only one such as `ls`, and so every dbt command), warehouse writes, files outside the project (apart from altimate-code's own temporary, skill and reference folders), reading `.env` files (not `.env.example`) and writing sensitive paths such as `.git` or `.ssh`. `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE` are always blocked. The user's own altimate-code config (`permission` in `altimate-code.json`) can change any of this. The `analyst` agent runs no shell commands, edits no project files and has no warehouse-write tools.
+
+Before a run that clearly needs shell commands or warehouse writes (a dbt build or run, or a fix that has to run dbt again), tell the user those steps will be refused without `--yolo`, and offer Claude Code's own tools for the task, or `--yolo` for this one run.
+
+Add `--yolo`, which approves every prompt (explicit deny rules still apply), only when the user asks for it in this request. Before running with it, tell them in plain words that altimate-code will then run commands, write to the warehouse and edit files, including outside the project, without asking, and wait for a yes. The choice covers this one run: never carry it to a later run, and never add `--yolo` on your own initiative. In a non-interactive session nobody can say yes, so never add it there.
+
+The run commands start with `ALTIMATE_CLI_YOLO=false`, so an `ALTIMATE_CLI_YOLO` or `OPENCODE_YOLO` exported in the environment cannot turn every run into a yolo run; `--yolo` on the command line still turns it on for the approved run. Keep that prefix.
 
 Run the task with the `builder` agent. It has the warehouse tools, loads the linked workspace's skills and saves to its memory. Questions about the workspace itself (conventions, knowledge, skills, memory, workspace warehouse queries) do not need delegation: use the workspace tools below.
 
@@ -142,9 +150,8 @@ done
 [ -n "$ALTIMATE_BIN" ] || { echo "altimate-code CLI not found (tried altimate, altimate-code)" >&2; exit 127; }
 umask 077
 OUTPUT_FILE="$(mktemp "${TMPDIR:-/tmp}/altimate-result.XXXXXX")"
-"$ALTIMATE_BIN" run "$TASK" \
+ALTIMATE_CLI_YOLO=false "$ALTIMATE_BIN" run "$TASK" \
   --agent builder \
-  --yolo \
   --output "$OUTPUT_FILE" \
   --dir "$(pwd)" \
   < /dev/null
@@ -152,15 +159,18 @@ OUTPUT_FILE="$(mktemp "${TMPDIR:-/tmp}/altimate-result.XXXXXX")"
 
 Then `Read "$OUTPUT_FILE"` and emit its contents to the user without re-summarising, re-formatting, or commenting on the result. altimate-code has already produced the answer. Delete `"$OUTPUT_FILE"` after presenting so warehouse rows, lineage, or PII findings don't linger on disk.
 
-### Required flags
+If the command's output has `permission requested: …; auto-rejecting` lines, the run refused those steps because it had no `--yolo`, whatever the result file says about why it stopped (it can read as if the user told it to stop). After the result, say which steps were refused and why, and offer the choices: Claude Code's own tools for those steps, or `--yolo` for one run (see "Permission prompts" above). A plain "go ahead" is not a yes to `--yolo`: running again without it refuses the same steps.
 
-| Flag | Why it is required |
+### Flags
+
+| Flag | Why it is passed |
 |---|---|
 | `--agent builder` | The agent with the warehouse tools, workspace skills and memory. Other agents lack some of these. |
-| `--yolo` | Non-interactive mode. Without this the subprocess hangs on the first permission prompt and you will time out. |
 | `--output "$OUTPUT_FILE"` | Captures the final response. Use the private `mktemp` file from above — do NOT use a fixed path like `/tmp/altimate-result.md`; concurrent sessions clobber each other and a world-readable fixed path leaks data. |
 | `--dir "$(pwd)"` | Runs altimate-code in the current project so it picks up dbt project config, profiles.yml, the linked workspace, etc. |
 | `< /dev/null` | `altimate-code run` reads piped stdin as part of the task. The shell this runs in leaves stdin open, so without the redirect the run waits for input that never comes. |
+
+`--yolo` is not in this list: it is added to one run only, after the user asks for it and confirms (see "Permission prompts" above).
 
 Each Bash call starts a fresh shell, so keep the `ALTIMATE_BIN` resolver loop inside the same command as the `run` — do not resolve it in an earlier call and reuse the variable.
 
@@ -180,9 +190,8 @@ done
 [ -n "$ALTIMATE_BIN" ] || { echo "altimate-code CLI not found (tried altimate, altimate-code)" >&2; exit 127; }
 umask 077
 OUTPUT_FILE="$(mktemp "${TMPDIR:-/tmp}/altimate-result.XXXXXX")"
-"$ALTIMATE_BIN" run "$TASK" \
+ALTIMATE_CLI_YOLO=false "$ALTIMATE_BIN" run "$TASK" \
   --agent builder \
-  --yolo \
   --output "$OUTPUT_FILE" \
   --dir "$(pwd)" \
   --continue \
@@ -236,8 +245,13 @@ When the workspace tools are missing from the session and `tool run` rejects `--
 Run each command through the same resolver as above, in the same Bash call. Commands the user types after `!` use `altimate`; on npm installs older than v0.7.1 the user types `altimate-code` instead.
 
 - **Check the link:** `"$ALTIMATE_BIN" workspace status < /dev/null`. Exit code 0 means linked and 3 means not linked. Exit code 2 with `Not signed in to Altimate` means the user must sign in. For anything else, show the user the CLI's message.
-- **Link:** do not suggest `! altimate link`: its picker needs a terminal, and this session does not give it one. Once the user chooses a workspace (from `workspace_context`, or `"$ALTIMATE_BIN" workspace list < /dev/null`), run `ALTIMATE_DISABLE_MEMORY=1 "$ALTIMATE_BIN" link --workspace "<id or name>" < /dev/null`. `ALTIMATE_DISABLE_MEMORY=1` stops linking from uploading this machine's existing memory to the workspace, which the user has not agreed to here. For a new workspace, run `ALTIMATE_DISABLE_MEMORY=1 "$ALTIMATE_BIN" link --create < /dev/null`, which names it after the repository. If a workspace with that name already exists, `--create` refuses and names it: offer to link to that one with `--workspace`, or, if the user confirms they want a second one, re-run with `--allow-duplicate`. If the project is already linked to a different workspace, `link` refuses; confirm the move with the user, then re-run it with `--yes`. Never pass `--claude-md` unless the user asks for it.
-- **Skills:** `"$ALTIMATE_BIN" skill list < /dev/null` lists them; `"$ALTIMATE_BIN" workspace refresh < /dev/null` pulls the latest workspace skills, which load at the next session start (exit 3 means not linked: offer to link). To share a project skill with the team, publish only a skill the user named; add `--replace` only after they confirm overwriting the workspace copy. First run `"$ALTIMATE_BIN" skill publish --help < /dev/null`, which changes nothing. If its output lists `--json`, run `"$ALTIMATE_BIN" skill publish "<name>" --json < /dev/null`. If it does not, the CLI predates `--json` there (it would answer an unknown option with its help screen, not an error): run `"$ALTIMATE_BIN" skill publish "<name>" < /dev/null`, relay its text as it is, and suggest updating altimate-code (`npm i -g @altimateai/altimate-code`). Run the publish itself once; never rerun it after a failure, which may have published. With `--json`, relay what the JSON says, not what you expect (its `message` already says it in one line): `{"ok": false, "error": …}` is a refusal or failure, shown as it is. With `ok` true, `review` is `null` when the skill was attached directly (no review on that workspace). Otherwise read `review.status` and `review.duplicate`: `pending` means it was sent for review to `review.owner_name` and reaches the workspace once approved (`pending` with `duplicate` true means the same content is already waiting); `active` means it is in the workspace now (`active` with `duplicate` true means that content was already approved). Personal skills in `~/.claude/skills` are refused; copy one into the project only if the user asks.
+- **Link:** do not suggest `! altimate link`: its picker needs a terminal, and this session does not give it one. Before linking, tell the user, in plain words, what linking saves and shares, and wait for a yes:
+  - **What is saved:** what altimate-code learns while it runs delegated tasks in this project (facts about the project, its conventions, corrections), and any memory the user asks Claude to save. Memory already on this machine is not uploaded by the link.
+  - **Who sees it:** everyone in the workspace, in the CLI, the IDE and Studio.
+  - **How to turn it off:** `ALTIMATE_DISABLE_MEMORY=1` in the environment Claude Code starts in keeps memory off (nothing is saved to or synced with the workspace).
+
+  Once the user has said yes and chosen a workspace (from `workspace_context`, or `"$ALTIMATE_BIN" workspace list < /dev/null`), run `ALTIMATE_DISABLE_MEMORY=1 "$ALTIMATE_BIN" link --workspace "<id or name>" < /dev/null`. `ALTIMATE_DISABLE_MEMORY=1` stops linking from uploading this machine's existing memory to the workspace, which the user has not agreed to here. For a new workspace, run `ALTIMATE_DISABLE_MEMORY=1 "$ALTIMATE_BIN" link --create < /dev/null`, which names it after the repository. If a workspace with that name already exists, `--create` refuses and names it: offer to link to that one with `--workspace`, or, if the user confirms they want a second one, re-run with `--allow-duplicate`. If the project is already linked to a different workspace, `link` refuses; confirm the move with the user, then re-run it with `--yes`. Never pass `--claude-md` unless the user asks for it.
+- **Skills:** `"$ALTIMATE_BIN" skill list < /dev/null` lists them; `"$ALTIMATE_BIN" workspace refresh < /dev/null` pulls the latest workspace skills, which load at the next session start (exit 3 means not linked: offer to link). To share a project skill with the team, publish only a skill the user named; add `--replace` only after they confirm overwriting the workspace copy. First run `"$ALTIMATE_BIN" skill publish --help < /dev/null`, which changes nothing. If its output lists `--json`, run `"$ALTIMATE_BIN" skill publish "<name>" --json < /dev/null`. If it does not, the CLI predates `--json` there (it would answer an unknown option with its help screen, not an error): run `"$ALTIMATE_BIN" skill publish "<name>" < /dev/null`, relay its text as it is, and suggest updating altimate-code (`npm i -g @altimateai/altimate-code@0.12.14`). Run the publish itself once; never rerun it after a failure, which may have published. With `--json`, relay what the JSON says, not what you expect (its `message` already says it in one line): `{"ok": false, "error": …}` is a refusal or failure, shown as it is. With `ok` true, `review` is `null` when the skill was attached directly (no review on that workspace). Otherwise read `review.status` and `review.duplicate`: `pending` means it was sent for review to `review.owner_name` and reaches the workspace once approved (`pending` with `duplicate` true means the same content is already waiting); `active` means it is in the workspace now (`active` with `duplicate` true means that content was already approved). Personal skills in `~/.claude/skills` are refused; copy one into the project only if the user asks.
 - **Save a memory:** only when the user explicitly asks to save something to the workspace. First read `workspace_context`, show the user the workspace name, the memory id (for example `metrics/arr`) and the exact text (1 to 2,048 characters), and wait for a yes. Then pass the text on stdin:
 
   ```bash
@@ -247,26 +261,26 @@ Run each command through the same resolver as above, in the same Bash call. Comm
   ```
 
   It saves exactly one project memory block and prints JSON. `cloudConfirmed: false` with `savedLocally: true` means it is on this machine but not confirmed in the workspace: tell the user, and do not retry unless they ask. Never save memory on your own initiative.
-- **Send unsynced memory:** `"$ALTIMATE_BIN" workspace sync < /dev/null`, only when the user asks.
+- **Send unsynced memory:** `"$ALTIMATE_BIN" workspace sync < /dev/null`, only when the user asks, and only after telling them that it uploads all memory saved on this machine for this project, including memory from before the link, which linking kept out, and getting a yes.
 
-What altimate-code learns during delegated `run` tasks is saved to the workspace's memory and shared with the team in the CLI, the IDE and Studio. The workspace tools above never write memory.
+What altimate-code learns during delegated `run` tasks is saved to the workspace's memory and shared with the team in the CLI, the IDE and Studio. The workspace tools above never write memory. The first time you delegate in a linked project in this conversation, unless you linked it yourself here and already said so, tell the user once, before the run, that what the run learns goes to that shared workspace memory and that `ALTIMATE_DISABLE_MEMORY=1` turns it off.
 
 ## Failure modes — route every one to the user
 
-These apply to `tool run` and `run` alike (a `tool run` that fails for a missing CLI, sign-in or warehouse credentials uses the same messages). When altimate-code returns an error, **report the error to the user and STOP**. Do not fall back to Bash, Edit, or Write. The skill's contract is "altimate-code handles this, or the user is told why it couldn't."
+These apply to `tool run` and `run` alike (a `tool run` that fails for a missing CLI, sign-in or warehouse credentials uses the same messages). When altimate-code returns an error, report it to the user with the message below, and ask how they want to continue: fix the setup and try again, or have Claude Code do the task with its own tools. Do not switch to other tools without asking. In a non-interactive session (`claude -p`), nobody can answer: report the error and stop.
 
 | Symptom | What to tell the user — verbatim |
 |---|---|
-| `altimate-code CLI not found` (neither `altimate` nor `altimate-code` on PATH) | "altimate-code is not installed. Install with `npm i -g @altimateai/altimate-code` (Node 20+), then run `altimate` once to configure auth. Then re-run your request." |
+| `altimate-code CLI not found` (neither `altimate` nor `altimate-code` on PATH) | "altimate-code is not installed. Install with `npm i -g @altimateai/altimate-code@0.12.14` (Node 20+), then run `altimate` once to configure auth. Then re-run your request." |
 | `Unauthorized: Incorrect auth token` / `No provider configured` | "altimate-code's LLM provider auth is misconfigured. Run `altimate` (`altimate-code` on npm installs older than v0.7.1) in your terminal to open the TUI and reconfigure your provider, or sign in to Altimate with `altimate auth login -p altimate-backend --method 'Altimate LLM Gateway'`, then re-run your request." |
 | `Not signed in to Altimate` | "altimate-code is not signed in to Altimate, so it cannot reach your workspace. Run `! altimate auth login -p altimate-backend --method 'Altimate LLM Gateway'` (`altimate-code` on npm installs older than v0.7.1), sign in in the browser, then re-run your request." |
-| `not in the workspace yet` (stderr) | Present the result as usual, then add: "altimate-code saved what it learned on this machine, but it has not reached your workspace yet. Run `! altimate workspace sync` (`altimate-code` on npm installs older than v0.7.1) to send it." |
+| `not in the workspace yet` (stderr) | Present the result as usual, then add: "altimate-code saved what it learned on this machine, but it has not reached your workspace yet. `altimate workspace sync` would send it, but it uploads all memory saved on this machine for this project, including memory from before the link, which linking kept out. Tell me if you want that." Run the sync only after a yes, and never suggest it without this warning. |
 | `Could not confirm that the memory saved here reached the workspace` (stderr) | Present the result as usual, then add: "altimate-code could not confirm that what it learned reached your workspace. Run `! altimate workspace status` (`altimate-code` on npm installs older than v0.7.1) to check." |
 | Process hangs >5 min | "altimate-code is unresponsive. Try `altimate` (`altimate-code` on npm installs older than v0.7.1) to inspect the TUI for an open prompt, or re-run with `--model anthropic/claude-sonnet-4-6` to force a known-good model." |
 | Output file empty | "altimate-code returned without producing output. The task may be too ambiguous — please restate with more detail (target table, expected columns, time window)." |
 | Warehouse error mid-run (`UNKNOWN_USER`, `Database does not exist`) | "altimate-code can connect but the warehouse credentials it has are wrong for this project. Configure provider/warehouse auth via the `altimate` TUI (`altimate-code` on npm installs older than v0.7.1)." |
 
-In every row, the instruction to the user is the action — you do not retry the task with native tools. If the user fixes the underlying issue and asks again, you delegate again.
+In every row, the instruction to the user is the action. If the user fixes the underlying issue and asks again, run it again; if they ask Claude Code to do it another way, do that.
 
 ## Notes
 

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { localGraph } from './sql-graph-source'
+import { localGraph } from './integrations'
 
 type Entry = { content: string; mtimeMs: number; size?: number }
 
