@@ -33,9 +33,12 @@ for (const file of files) {
   const declared = new Map()
   for (const statement of source.statements) {
     if (ts.isFunctionDeclaration(statement) && statement.name) { topLevel.add(statement.name.text); declared.set(statement.name.text, statement) }
-    if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
+    // a function value, possibly in parentheses or a type wrapper; any later write to the name is reported below
+    if (ts.isVariableStatement(statement)) {
       for (const one of statement.declarationList.declarations) {
-        if (ts.isIdentifier(one.name) && one.initializer && (ts.isArrowFunction(one.initializer) || ts.isFunctionExpression(one.initializer))) { topLevel.add(one.name.text); declared.set(one.name.text, one.initializer) }
+        let value = one.initializer
+        while (value && (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isTypeAssertionExpression(value))) value = value.expression
+        if (ts.isIdentifier(one.name) && value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) { topLevel.add(one.name.text); declared.set(one.name.text, value) }
       }
     }
   }
@@ -88,7 +91,7 @@ for (const file of files) {
     for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
       if (ts.isExpressionWithTypeArguments(at) && ts.isHeritageClause(at.parent) && at.parent.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(at.parent.parent)) return false
       if ((ts.isTypeNode(at) && !ts.isExpressionWithTypeArguments(at)) || ts.isTypeParameterDeclaration(at) || ts.isTypeAliasDeclaration(at) || ts.isInterfaceDeclaration(at)) return true
-      if ((ts.isImportSpecifier(at) || ts.isExportSpecifier(at) || ts.isImportClause(at) || ts.isExportDeclaration(at)) && at.isTypeOnly) return true // `import type`, `export type`
+      if ((ts.isImportSpecifier(at) || ts.isExportSpecifier(at) || ts.isImportClause(at) || ts.isExportDeclaration(at) || ts.isImportEqualsDeclaration(at)) && at.isTypeOnly) return true // `import type`, `export type`
     }
     return false
   }

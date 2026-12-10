@@ -118,6 +118,9 @@ export function go($: any, options: Options) { return options.on && adapter.$ }
 export type Toggle = [on: boolean, $: string]
 function work(this: void, $: any) { return $.fs.read('a') }
 export function run($: any) { return work($) }
+let later = ($: any) => { return $.fs.read('a') }
+const wrapped = (($: any) => $.fs.read('b')) satisfies Function
+export function more($: any) { later($); return wrapped($) }
 type Callback = (work: string) => void
 interface Runner { start(work: string): void }
 abstract class Base { abstract method(work: string): void }
@@ -149,6 +152,7 @@ EOF
 cat > "$WORK/fx/types-only.ts" <<'EOF'
 import type { on } from './hooks'
 import { type $ } from './capability'
+import type onAlias = require('./hooks')
 export type { on, $ }
 EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
