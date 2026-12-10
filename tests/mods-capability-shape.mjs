@@ -106,9 +106,12 @@ for (const file of files) {
         const lineStart = text.lastIndexOf('\n', node.getStart(source)) + 1
         if (text.slice(lineStart, node.getStart(source)).trim() !== '') report(node, "a registration `on('event', hook)` does not start a line of its own")
         const end = parent.parent.getEnd()
-        const lineEnd = text.indexOf('\n', end)
-        const rest = text.slice(end, lineEnd === -1 ? text.length : lineEnd).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/, '').trim()
-        if (rest !== '' && rest !== '}' && rest !== ')' && !/^[})\];,]+$/.test(rest)) report(node, "a registration `on('event', hook)` shares its line with other code")
+        const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text)
+        scanner.resetTokenState(end)
+        const next = scanner.scan()
+        const sameLine = next !== ts.SyntaxKind.EndOfFileToken && source.getLineAndCharacterOfPosition(scanner.getTokenStart()).line === source.getLineAndCharacterOfPosition(end).line
+        const closing = [ts.SyntaxKind.CloseBraceToken, ts.SyntaxKind.CloseParenToken, ts.SyntaxKind.CloseBracketToken, ts.SyntaxKind.SemicolonToken, ts.SyntaxKind.CommaToken]
+        if (sameLine && !closing.includes(next)) report(node, "a registration `on('event', hook)` shares its line with other code")
         if (!ts.isExpressionStatement(parent.parent)) report(node, `a registration \`on(...)\` is inside a ${kind(parent.parent)}`)
       } else if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
         checkPassed(node, 'on')
@@ -131,10 +134,9 @@ for (const file of files) {
       if ((ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === node) return true
       if ((ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) && (parent.operator === ts.SyntaxKind.PlusPlusToken || parent.operator === ts.SyntaxKind.MinusMinusToken)) return true
       // inside a destructuring target: keep climbing through the pattern
-      if (ts.isShorthandPropertyAssignment(parent) || ts.isArrayLiteralExpression(parent) || ts.isParenthesizedExpression(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent)) { node = parent; continue }
+      if (ts.isShorthandPropertyAssignment(parent) || ts.isArrayLiteralExpression(parent) || ts.isParenthesizedExpression(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) || ts.isAsExpression(parent) || ts.isTypeAssertionExpression(parent) || ts.isNonNullExpression(parent) || ts.isSatisfiesExpression(parent)) { node = parent; continue }
       if (ts.isPropertyAssignment(parent) && parent.initializer === node) { node = parent; continue }
       if (ts.isObjectLiteralExpression(parent)) { node = parent; continue }
-      if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node && (ts.isObjectLiteralExpression(parent.parent) || ts.isArrayLiteralExpression(parent.parent) || ts.isShorthandPropertyAssignment(parent.parent))) { node = parent; continue }
       return false
     }
   }

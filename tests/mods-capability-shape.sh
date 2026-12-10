@@ -97,6 +97,11 @@ export function register(on: any) {
   on?.('session.start', () => {})
 }
 EOF
+cat > "$WORK/fx/cast-assign.ts" <<'EOF'
+import { helper } from './helper'
+function work(x: any) {}
+export function go($: any) { (work as any) = helper; work($) }
+EOF
 cat > "$WORK/fx/plain.ts" <<'EOF'
 import { read } from 'claude-code'
 async function work($: any) {
@@ -104,15 +109,19 @@ async function work($: any) {
   const pending = $.fs.read(`${root}/a`)
   const text = await pending
   await read($, 'k')
+  let chosen: unknown
+  ;[chosen = work] = []
+  await work($)
   return text
 }
 export const register = (on: any) => {
   on('session.start', async ($: any) => {
     await work($)
-  }) /* starts the work */
+  }) /* starts the work,
+    on a second line too */
 }
 EOF
-for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional; do
+for bad in imported nested chained alias destructure index shadow on-line on-bound reassigned inner-function method-alias optional optional-call assigned-inside on-shared-line logical-assign destructure-assign for-of on-optional cast-assign; do
   check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
 done
 out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"
