@@ -22,7 +22,7 @@ const PANE = {
   props: { title: 'Raw SQL to dbt model', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
-type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdSecondBash?: Promise<void>; shell?: { at: string }; holdRoot?: () => Promise<void> | undefined; holdMap?: Promise<void>; writes?: (command: string) => Record<string, string> | undefined }
+type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdSecondBash?: Promise<void>; shell?: { at: string }; holdRoot?: () => Promise<void> | undefined; holdMap?: Promise<void>; writes?: (command: string) => Record<string, string> | undefined; removes?: (command: string) => string[] }
 
 /** A session with a CLI that answers dbt_map_relations, a file at /repo/q.sql, and the prompts the mod submits. */
 async function start($: any, on: any, setup: Setup = {}) {
@@ -50,6 +50,7 @@ async function start($: any, on: any, setup: Setup = {}) {
   })
   // What a Bash command leaves on disk: the files `writes` says it wrote, read back from then on.
   const disk: Record<string, string> = {}
+  const fileReads: string[] = []
   const files = new Set([`${ROOT}/transform/dbt_project.yml`, `${ROOT}/custom/dbt_project.yml`, `${ROOT}/bare/dbt_project.yml`, `${ROOT}/abs/dbt_project.yml`, `${ROOT}/dot/dbt_project.yml`])
   if (setup.rootProject) files.add(`${ROOT}/dbt_project.yml`)
   on('fs.exists', async (_: unknown, e: { path: string }) => {
@@ -57,6 +58,7 @@ async function start($: any, on: any, setup: Setup = {}) {
     return { value: files.has(e.path) || e.path in disk || !!setup.exists?.includes(e.path) }
   })
   on('fs.read', (_: unknown, e: { path: string }) => {
+    fileReads.push(e.path)
     if (e.path in disk) return { value: disk[e.path]! }
     if (setup.reads && e.path in setup.reads) return { value: setup.reads[e.path]! }
     if (e.path === `${ROOT}/q.sql` || e.path === `${ROOT}/transform/analyses/q.sql`) return { value: SQL }
@@ -76,6 +78,7 @@ async function start($: any, on: any, setup: Setup = {}) {
     if (e.tool === 'Bash' && setup.holdBash) await setup.holdBash
     if (e.tool === 'Bash' && ++bashCalls === 2 && setup.holdSecondBash) await setup.holdSecondBash
     if (e.tool === 'Bash') Object.assign(disk, setup.writes?.(e.command))
+    if (e.tool === 'Bash') for (const path of setup.removes?.(e.command) ?? []) { delete disk[path]; setup.exists = (setup.exists ?? []).filter(one => one !== path); if (setup.reads) delete setup.reads[path] }
     return e.tool === 'Bash' && setup.bash ? { result: { stdout: setup.bash.stdout, stderr: '', interrupted: !!setup.bash.interrupted }, ...(setup.bash.isError ? { isError: true, text: setup.bash.stdout } : {}) } : { result: { ok: true } }
   })
   on('command.run', async () => {
@@ -100,7 +103,7 @@ async function start($: any, on: any, setup: Setup = {}) {
   })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await clock.settle()
-  return { clock, prompts, cliArgs, opens }
+  return { clock, prompts, cliArgs, opens, fileReads }
 }
 
 const run = ($: any, args: string) => $.command.run({ command: 'to-model', args } as any)
@@ -1318,6 +1321,33 @@ test('a write the command text does not show is found once the model file is kno
   await $.tool.call({ tool: 'Bash', command: 'F=models/marts/order_totals; echo select 2 > $F.sql' })
   await clock.settle()
   expect((await paneText($)).created).toBe(false)
+})
+
+test('a shell command that removes the model takes the pane back from Created to mapping', async ($, on) => {
+  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, removes: command => (command.startsWith('rm ') ? [MODEL_FILE] : []) })
+  await written($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+  await clock.settle()
+  expect((await paneText($)).created).toBe(true)
+  await $.tool.call({ tool: 'Bash', command: 'rm models/marts/order_totals.sql' })
+  await clock.settle()
+  const after = await paneText($)
+  expect(after.created).toBe(false)
+  expect(after.failed).toBe(false)
+})
+
+test('the model files are read around a Bash call only when the command can write one', async ($, on) => {
+  const { clock, fileReads } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
+  await written($, clock)
+  const readsOf = async (command: string) => {
+    const before = fileReads.filter(path => path === MODEL_FILE).length
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    return fileReads.filter(path => path === MODEL_FILE).length - before
+  }
+  expect(await readsOf('dbt run -s other_model')).toBe(0)
+  expect(await readsOf('ls -la && dbt test -s other_model 2>&1 | tail -5')).toBe(0)
+  for (const command of ['rm models/marts/order_totals.sql', 'git stash', 'echo x > $F.sql', 'sed -i s/a/b/ models/marts/order_totals.sql']) expect(await readsOf(command)).toBeGreaterThan(0)
 })
 
 test('the same text written again over the model is not a change', async ($, on) => {

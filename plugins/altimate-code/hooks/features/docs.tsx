@@ -1491,10 +1491,17 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
 
 /** `/propagate model.column`: that column's description and where it can go, for any column, written this session or not. */
 async function propagateColumn($: EngineInterface, arg: string): Promise<string> {
-  // The argument may be quoted or in backticks; `model.v2.column` names version 2 of a versioned model.
-  const spelled = /^([^\s.]+?)(?:\.v(\d+))?\.([^\s]+)$/.exec(arg.trim().replace(/^(["'`])(.*)\1$/, '$2'))
-  if (!spelled) return `Say which column: /propagate model.column, for example /propagate stg_orders.status.`
-  const [, model, wantedVersion, column] = spelled as unknown as [string, string, string | undefined, string]
+  // The argument may be quoted or in backticks, in one pair or several, and each part may be quoted too (`"orders"."status"`). `model.v2.column` names version 2 of a versioned model; dbt's version labels are strings, so `model.v1.5.column` is version `1.5` and `model.vfinal.column` is `final`.
+  let bare = arg.trim()
+  for (let m = /^(["'`])(.*)\1$/.exec(bare); m; m = /^(["'`])(.*)\1$/.exec(bare)) bare = m[2]!.trim()
+  const parts = bare.split('.').map(one => one.replace(/^["'`\s]+|["'`\s]+$/g, ''))
+  if (parts.length < 2 || parts.some(one => !one || /\s/.test(one))) return `Say which column: /propagate model.column, for example /propagate stg_orders.status.`
+  // A version label is read first; when the manifest has no such version of the model, the same words are tried as a (dotted) column name.
+  const readings: { version: string | undefined; column: string }[] = []
+  if (parts.length > 2 && /^v./.test(parts[1]!)) readings.push({ version: parts.slice(1, -1).join('.').slice(1), column: parts.at(-1)! })
+  readings.push({ version: undefined, column: parts.slice(1).join('.') })
+  const model = parts[0]!
+  let { version: wantedVersion, column } = readings[0]!
   // Taken before anything is awaited: a request that starts later is the newer one, however long this one's discovery takes.
   const mine = ++propagateSeq
   const heldIn = conversation
@@ -1579,8 +1586,15 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     await showStatus($)
   }
   const models = Object.values(manifest.nodes).filter(node => node.resource_type === 'model' && (!project.package || node.package_name === project.package))
-  const ofVersion = (one: RawNode) => wantedVersion === undefined || String(one.version) === wantedVersion
-  const node = newestOf(models.filter(one => one.name === model && ofVersion(one))) ?? newestOf(models.filter(one => sameName(one.name ?? '', model) && ofVersion(one)))
+  let node: RawNode | undefined
+  for (const reading of readings) {
+    ;({ version: wantedVersion, column } = reading)
+    const ofVersion = (one: RawNode) => wantedVersion === undefined || String(one.version) === wantedVersion
+    node = newestOf(models.filter(one => one.name === model && ofVersion(one))) ?? newestOf(models.filter(one => sameName(one.name ?? '', model) && ofVersion(one)))
+    if (node) break
+  }
+  // No reading found the model: the first one, a version label, is what the messages below speak of.
+  if (!node) ({ version: wantedVersion, column } = readings[0]!)
   if (!node && wantedVersion !== undefined && models.some(one => sameName(one.name ?? '', model))) {
     const have = models.filter(one => sameName(one.name ?? '', model) && one.version != null).map(one => `v${one.version}`)
     return `${model} has no version ${wantedVersion}${have.length ? `: it has ${have.join(', ')}` : ''}.`

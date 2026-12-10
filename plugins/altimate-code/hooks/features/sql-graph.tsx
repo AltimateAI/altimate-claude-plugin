@@ -204,7 +204,7 @@ async function loadFromTool($: EngineInterface, request: number, model: string):
     n => n && typeof n === 'object' && typeof n.id === 'string' && typeof n.name === 'string' && typeof n.type === 'string',
   ).map(n => ({ ...n, sql: typeof n.sql === 'string' ? n.sql : '', columns: Array.isArray(n.columns) ? n.columns : [] }))
   const edges = meta.edges.filter(e => Array.isArray(e) && e.length === 2 && e.every(x => typeof x === 'string'))
-  await showing($, request, { loading: false, graph: { nodes, edges }, file: null, spans: {}, note: null, source: 'tool' })
+  await showing($, request, { loading: false, graph: { nodes, edges }, file: null, spans: {}, note: null, readNote: null, source: 'tool' })
   return 'shown'
 }
 
@@ -228,7 +228,7 @@ async function load($: EngineInterface, model: string): Promise<'shown' | 'faile
       const text = own && (await projectRoot($, own, true).catch(() => null)) === normalize(built.root) ? await $.fs.read(own).catch(() => null) : null
       const spans: Record<string, { start: number; end: number; text: string }> = {}
       if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name, undefined, built.brackets, true); if (span) spans[node.id] = span }
-      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: built.note ?? null, source: 'local' })
+      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: null, readNote: built.note ?? null, source: 'local' })
       outcome = 'shown'
     }
   } catch (error) {
@@ -351,7 +351,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const sqlOpen = scroll?.request === shown.request && scroll.open === true
   // The footer's widest form, to reserve the rows it takes at this width: title, table header and the footer (and its blank line above) are always drawn, so are the notes when there are any.
   const footerWidth = cellWidth(`esc close · ↑↓ nodes · p: SQL ▲ n: SQL ▼ · c: copy · a: ask Claude about ${what}`) + 8
-  const fixed = 2 + 1 + Math.max(1, Math.ceil(footerWidth / Math.max(1, columns))) + (graph.incomplete ? 1 : 0) + (shown.note ? 1 : 0) + (shown.source === 'tool' ? 1 : 0)
+  const fixed = 2 + 1 + Math.max(1, Math.ceil(footerWidth / Math.max(1, columns))) + (graph.incomplete ? 1 : 0) + (shown.note ? 1 : 0) + (shown.readNote ? 1 : 0) + (shown.source === 'tool' ? 1 : 0)
   const budget = paneBudget({ height, fixed, nodes: table.lines.length, columns: chosen?.columns.length ?? 0, reads: !!fullReads, sqlTotal: sqlRows.length, hasChosen: !!chosen, sqlOpen })
   const sources = chosen && budget.detail ? columnSources(chosen, inputs, budget.columnRows, columns - 4) : []
   const mine = chosen && scroll?.request === shown.request && scroll.node === chosen.id ? scroll.from : 0
@@ -408,6 +408,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
       ) : null}
       {graph.incomplete ? <Text key="incomplete" dimColor>{fitMiddle(INCOMPLETE, columns)}</Text> : null}
       {shown.source === 'tool' ? <Text key="from-tool" dimColor>{fitMiddle(FROM_TOOL, columns)}</Text> : null}
+      {shown.readNote ? <Text key="read-note" dimColor>{fitMiddle(shown.readNote, columns)}</Text> : null}
       {shown.note ? <Text key="note" color="success">{fitMiddle(shown.note, columns)}</Text> : null}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
         <Text dimColor>{`esc close · ↑↓ nodes${clipped || (budget.sqlHidden && budget.canOpen) ? ' ·' : ''}`}</Text>
@@ -509,6 +510,7 @@ async function desktopPane($: EngineInterface, ui: { Box: any; Button: any; Text
       })}
       {graph.incomplete ? <Text key="incomplete" dimColor>{INCOMPLETE}</Text> : null}
       {shown.source === 'tool' ? <Text key="from-tool" dimColor>{FROM_TOOL}</Text> : null}
+      {shown.readNote ? <Text key="read-note" dimColor>{plain(shown.readNote)}</Text> : null}
       {shown.note ? <Text key="note" dimColor>{plain(shown.note)}</Text> : null}
     </Box>
   )

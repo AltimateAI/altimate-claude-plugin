@@ -189,11 +189,18 @@ test('a table named "lateral" in quotes is a table; the LATERAL keyword is not',
   expect(read('select * from a, lateral flatten(input => a.x) f')).toEqual(['a'])
 })
 
-test('as of and at(...) after a table are time travel, not an alias', () => {
+test('as of, at(...) and before(...) after a table are time travel, not an alias, and the alias after them is kept', () => {
   const alias = (sql: string) => analyse(sql).reads.map(one => [one.parts.join('.'), one.alias])
   expect(alias("select * from t as of timestamp '2020-01-01'")).toEqual([['t', null]])
-  expect(alias("select * from t at(timestamp => '2020-01-01'::timestamp) x")).toEqual([['t', null]])
+  expect(alias("select * from t as of timestamp '2020-01-01' x")).toEqual([['t', 'x']])
+  expect(alias("select * from t timestamp as of '2020-01-01' as x join u on true")).toEqual([['t', 'x'], ['u', null]])
+  expect(alias('select * from t for version as of 5 x where x.a = 1')).toEqual([['t', 'x']])
+  expect(alias('select * from t for system_time as of current_timestamp() x')).toEqual([['t', 'x']])
+  expect(alias("select * from t at(timestamp => '2020-01-01'::timestamp) x")).toEqual([['t', 'x']])
+  expect(alias('select * from t at(offset => -60) as t_old')).toEqual([['t', 't_old']])
+  expect(alias('select * from a, t at(offset => -(60 * 2)) x, u')).toEqual([['a', null], ['t', 'x'], ['u', null]])
   expect(alias('select * from t before (statement => \'q\') join u as v on true')).toEqual([['t', null], ['u', 'v']])
+  expect(alias('select * from t before (statement => \'q\') q join u as v on true')).toEqual([['t', 'q'], ['u', 'v']])
   expect(alias('select * from a, t as of timestamp x')).toEqual([['a', null], ['t', null]])
   // Ordinary aliases, with and without `as`, are kept.
   expect(alias('select * from t as x, u y')).toEqual([['t', 'x'], ['u', 'y']])

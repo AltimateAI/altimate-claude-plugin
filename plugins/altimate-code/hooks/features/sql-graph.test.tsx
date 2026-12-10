@@ -24,7 +24,7 @@ const COMPILED = `with paid as (
 select order_id, amount from paid`
 const MODELS: [string, string][] = [['fct_orders', 'models/fct_orders.sql'], ['orders', 'models/orders.sql'], ['v', 'models/v.sql'], ['x', 'models/x.sql'], ['d', 'models/d.sql'], ['n', 'models/n.sql'], ['p', 'models/p.sql'], ['dim_a', 'models/marts/dim_a.sql']]
 
-type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' | 'credits'; uncompiled?: boolean; profile?: boolean; scratchNodes?: Record<string, unknown>; targets?: string[]; ignoresTargetPath?: boolean }
+type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' | 'credits'; uncompiled?: boolean; profile?: boolean; scratchNodes?: Record<string, unknown>; targets?: string[]; ignoresTargetPath?: boolean | string }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
@@ -119,7 +119,7 @@ async function start($: any, on: any, options: Options = {}) {
       const at = e.argv.indexOf('--target-path')
       if (at >= 0) {
         // An engine that ignores the flag (dbt Fusion, dbt Cloud) writes the project's own target folder.
-        const folder = options.ignoresTargetPath ? `${ROOT}/target` : e.argv[at + 1]
+        const folder = typeof options.ignoresTargetPath === 'string' ? options.ignoresTargetPath : options.ignoresTargetPath ? `${ROOT}/target` : e.argv[at + 1]
         const nodes = Object.fromEntries(Object.entries(JSON.parse(manifest).nodes as Record<string, any>).map(([id, node]) => [id, node.original_file_path ? { ...node, compiled_code: options.compiled ?? COMPILED } : node]))
         Object.assign(nodes, options.scratchNodes)
         written[`${folder}/manifest.json`] = { content: JSON.stringify({ nodes, sources: {} }), mtimeMs: 3000 }
@@ -1054,7 +1054,20 @@ test('an engine that ignores --target-path wrote its compile to the project\'s o
   expect(reply.text).not.toMatch(/no compiled SQL/)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /paid/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /read from the project's own target folder/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /wrote the compile into the project's own target folder, target\// })).toBeDefined()
+  // Selecting a row clears a copy or ask note, not where the SQL was read from.
+  await ui.press({ key: 'node-cte:paid' })
+  expect(await ui.find({ type: 'Text', text: /project's own target folder, target\// })).toBeDefined()
+  await ui.unmount()
+})
+
+test('an engine that ignores --target-path names the project\'s custom target folder it read', async ($, on) => {
+  const { clock } = await start($, on, { uncompiled: true, ignoresTargetPath: `${ROOT}/build/out`, yml: "name: 'shop'\ntarget-path: \"build/out\"\n" })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /paid/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /project's own target folder, build\/out\// })).toBeDefined()
   await ui.unmount()
 })
 

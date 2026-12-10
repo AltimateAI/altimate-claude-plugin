@@ -28,6 +28,11 @@ export interface Catalog {
 
 const KEYWORD = 'where|on|using|group|order|having|limit|union|except|intersect|left|right|full|inner|cross|outer|join|natural|window|qualify|lateral|tablesample|pivot|unpivot|offset|fetch|for|with|select|from|semi|anti|asof'
 
+// A time-travel clause after a table, read so the alias after it is kept: `[for] [timestamp|version|...] as of [timestamp|version|...] <value>[::type]`, `at(...)` or `before(...)` (one level of nested parentheses).
+// A string value is blanked to spaces in the SQL this reads, so two or more spaces after `as of` stand for it.
+const TIME_KIND = 'timestamp|version|scn|system_time|system_version'
+const AS_OF_VALUE = `(?:\\s+(?:${TIME_KIND}))?(?:\\s{2,}?|\\s+(?!(?:${TIME_KIND})\\b)[\\w.$-]+(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?)(?:\\s*::\\s*\\w+(?:\\s*\\(\\s*\\d+\\s*\\))?)?`
+const TIME_TRAVEL = `(?:(?:\\s+for)?(?:\\s+(?:${TIME_KIND}))?\\s+as\\s+of${AS_OF_VALUE}|\\s+(?:at|before)\\s*\\((?:[^()]|\\([^()]*\\))*\\))`
 // What follows a table and is no alias: a clause keyword, or the time-travel forms `as of`, `at (...)` and `before (...)`.
 const ALIAS_STOP = `(?!(?:${KEYWORD}|as|of)\\b|(?:at|before)\\s*\\()`
 
@@ -36,13 +41,13 @@ const grammar = (brackets: boolean) => {
   const quoted = brackets ? `|${BRACKET_NAME}` : ''
   const PART = `"(?:[^"]|"")+"|\`(?:[^\`]|\`\`)+\`|${brackets ? `${BRACKET_NAME}|` : ''}[A-Za-z_][\\w$]*`
   const TARGET = `(?:${PART})(?:\\s*\\.\\s*(?:${PART}))*`
-  const READ = new RegExp(`\\b(?:((?:(?:natural|left|right|full|inner|cross|outer|semi|anti|asof)\\s+)*)(join)|(from))\\s+(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?${ALIAS_STOP}(${PART}))?`, 'gi')
+  const READ = new RegExp(`\\b(?:((?:(?:natural|left|right|full|inner|cross|outer|semi|anti|asof)\\s+)*)(join)|(from))\\s+(${TARGET})(?![\\w$]|\\s*[.(])(?:${TIME_TRAVEL})?(?:\\s+(?:as\\s+)?${ALIAS_STOP}(${PART}))?`, 'gi')
   return {
     PART,
     TARGET,
     READ,
     READ_AT: new RegExp(READ.source, 'gid'),
-    LIST: new RegExp(`^\\s*,\\s*(${TARGET})(?![\\w$]|\\s*[.(])(?:\\s+(?:as\\s+)?${ALIAS_STOP}(${PART}))?`, 'id'),
+    LIST: new RegExp(`^\\s*,\\s*(${TARGET})(?![\\w$]|\\s*[.(])(?:${TIME_TRAVEL})?(?:\\s+(?:as\\s+)?${ALIAS_STOP}(${PART}))?`, 'id'),
     FUNCTION_ITEM: new RegExp(`^\\s*,\\s*${TARGET}\\s*\\(`, 'i'),
     // `from unnest(...)`, `join flatten(...)`: a function in the place of a table.
     FROM_FUNCTION: new RegExp(`\\b(?:from|join)\\s+(${TARGET})\\s*\\(`, 'gi'),

@@ -1540,6 +1540,17 @@ test('/propagate takes a quoted or backticked model.column, and model.vN.column 
   expect((await propagate($, 'orders.v3.status')).text).toBe('orders has no version 3: it has v1, v2.')
 })
 
+test('/propagate reads dbt\'s string version labels and nested or repeated quotes', async ($, on) => {
+  const at = (label: string, description: string) => node('orders', { status: description }, { unique_id: `model.shop.orders.v${label}`, version: label, latest_version: 'final', original_file_path: 'models/orders.sql', raw_code: 'select 1 as status' })
+  await start($, on, { reach: NO_REACH, manifest: { 'model.shop.orders.v1.5': at('1.5', ''), 'model.shop.orders.vfinal': at('final', 'Current.') } })
+  const current = (await propagate($, 'orders.vfinal.status')).text
+  expect(current).not.toBe('orders.status has no description to copy.')
+  expect((await propagate($, 'orders.v1.5.status')).text).toBe('orders.status has no description to copy.')
+  for (const spelling of ['"orders"."vfinal"."status"', '`orders`.`status`', `"'orders.vfinal.status'"`]) expect((await propagate($, spelling)).text).toBe(current)
+  expect((await propagate($, '"orders.v1.5.status"')).text).toBe('orders.status has no description to copy.')
+  expect((await propagate($, 'orders.v2.5.status')).text).toBe('orders has no version 2.5: it has v1.5, vfinal.')
+})
+
 test('an edit of a version the manifest does not have offers nothing and says to compile', async ($, on) => {
   const yaml = "models:\n  - name: stg_orders\n    latest_version: 2\n    versions:\n      - v: 1\n        columns:\n          - name: customer_id\n            description: Old.\n      - v: 2\n        columns:\n          - name: customer_id\n            description: New.\n"
   const { clock, toolArgs } = await start($, on, { after: yaml, manifest: { 'model.shop.stg_orders.v1': { ...NODE('shop', 'stg_orders', 'stg_orders_v1'), version: 1, latest_version: 1 } } })

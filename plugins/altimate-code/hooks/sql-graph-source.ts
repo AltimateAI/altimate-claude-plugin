@@ -346,12 +346,17 @@ export async function localGraph($: EngineInterface, model: string, file: string
     if (after?.node) sawModel = true
     // An engine that ignores --target-path (dbt Fusion, dbt Cloud) writes the project's own target folder whatever folder was asked for: the compile worked, and its manifest is there.
     if (!after?.loaded) {
-      const projects = await look(await manifestOf($, root))
+      const projectManifest = await manifestOf($, root)
+      const projects = await look(projectManifest)
       if (projects === 'large') {
         tooLargeRoot = root
         continue
       }
-      if (projects.sql) return build(projects, "Compiled SQL read from the project's own target folder: dbt wrote it there.")
+      if (projects.sql) {
+        const folder = projectManifest.slice(0, projectManifest.lastIndexOf('/'))
+        const shownFolder = folder.startsWith(`${normalize(root)}/`) ? folder.slice(normalize(root).length + 1) : folder
+        return build(projects, `This dbt ignored the plugin's own folder and wrote the compile into the project's own target folder, ${shownFolder}/. The graph is read from there.`)
+      }
       if (projects.node) sawModel = true
     }
   }

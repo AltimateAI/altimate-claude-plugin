@@ -6,7 +6,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import { MISSING_BINARY, later, runTool } from '../altimate-cli'
 import { parseDbtCommand } from '../dbt-command'
-import { commandDir, isAbsolute, normalize, projectRoot } from '../bash-edits'
+import { WRITES, commandDir, isAbsolute, normalize, projectRoot } from '../bash-edits'
 import { fileBrackets } from '../sql-graph-source'
 import { dbtModsScrubReady } from '../dbt-mods'
 import { dbtPieces, dbtVerdict, launcherMoves, projectDirOf, scrubDbt, stripAnsi, targetFolder } from '../dbt-mods-core'
@@ -612,7 +612,8 @@ export async function bashGate($: EngineInterface, e: BashCall): Promise<{ deny:
   const view = await read($, stateAtom)
   if (!view) return null
   const cwd = await $.session.cwd().catch(() => null)
-  const files = await modelTexts($, view, e.command, cwd)
+  // The model files are read only for a command that can write one: most Bash calls (dbt runs, reads, listings) read none.
+  const files = canWrite(e.command, view) ? await modelTexts($, view, e.command, cwd) : new Map<string, string | null>()
   while (shellStart.size > 50) shellStart.delete(shellStart.keys().next().value as string)
   shellStart.set(startKey(e), [...(shellStart.get(startKey(e)) ?? []), { cwd, epoch, files }])
   return null
@@ -731,10 +732,14 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
   const root = await $.session.root().catch(() => null)
   const own = view.file ? await fullPath($, view.file) : null
   let written: string | null = null
+  let deleted = false
   for (const [path, before] of began.files) {
     const now = await textOf($, await fullPath($, path))
     if (now !== null && now !== before && (written === null || path === own)) written = path
+    // The conversion's own file was there before the call and is not after it.
+    if (now === null && before !== null && path === own) deleted = true
   }
+  // Limit: the texts are compared across the call, so a write by another tool call that ran meanwhile is credited to this one; that only drops the pane back to "not compiled yet".
   if (written) {
     if (mine !== epoch) return
     const file = written
@@ -743,6 +748,14 @@ export async function bashAfter($: EngineInterface, e: BashCall, result: ToolCal
     await update($, stateAtom, prev => (prev ? { ...prev, file, phase: 'mapping' as const, created: undefined, error: undefined } : prev))
     // Whether dbt ran before or after the write cannot be told from the file's text: a run in the same command proves nothing about the file as it now stands.
     if (parseDbtCommand(withoutHeredocs(e.command)).some(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))) return
+  }
+  if (deleted && !written) {
+    // The model is gone: nothing of what the pane showed (its compile) is true any more.
+    if (mine !== epoch) return
+    view = { ...view, phase: 'mapping', created: undefined, error: undefined }
+    mine = ++epoch
+    await update($, stateAtom, prev => (prev ? { ...prev, phase: 'mapping' as const, created: undefined, error: undefined } : prev))
+    return
   }
   if (!view.file) return
   // A command that leaves models out compiled nothing it can vouch for; a selector file may leave this one out.

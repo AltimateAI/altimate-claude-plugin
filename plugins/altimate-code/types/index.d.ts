@@ -621,6 +621,8 @@ export interface SqlGraphState {
     spans?: Record<string, { start: number; end: number; text: string }>
     /** One line of feedback for the last copy or ask. */
     note?: string | null
+    /** Where the compiled SQL was read when that is not the plugin's own folder; it stays while rows are selected. */
+    readNote?: string | null
     /** Where the graph was built: on this machine, or by altimate-code for a manifest too large to read here. */
     source?: 'local' | 'tool'
   } | null
