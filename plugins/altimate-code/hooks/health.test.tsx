@@ -581,7 +581,7 @@ test('an altimate-code without the dbt_health tool toasts nothing at session sta
   await endTurn($, clock, 't1')
   expect(toasts).toEqual([])
   const shown: any = await $.command.run({ command: 'health' } as any)
-  expect(String(shown?.text)).toBe('Project health needs an altimate-code release with the dbt_health tool: npm i -g @altimateai/altimate-code')
+  expect(String(shown?.text)).toBe('Project health needs an altimate-code release with the dbt_health tool: npm i -g @altimateai/altimate-code@0.12.14')
 })
 
 test('no altimate-code on PATH toasts nothing at session start or at a turn; /health says what to install', async ($, on) => {
@@ -590,7 +590,7 @@ test('no altimate-code on PATH toasts nothing at session start or at a turn; /he
   await endTurn($, clock, 't1')
   expect(toasts).toEqual([])
   const shown: any = await $.command.run({ command: 'health' } as any)
-  expect(String(shown?.text)).toBe('Project health needs the altimate-code CLI on your PATH: npm i -g @altimateai/altimate-code')
+  expect(String(shown?.text)).toBe('Project health needs the altimate-code CLI on your PATH: npm i -g @altimateai/altimate-code@0.12.14')
 })
 
 test('an altimate-code that is there but refused to start is not called missing: its own words are told', async ($, on) => {

@@ -63,7 +63,7 @@ let conversation = 0
 // The latest edit of each model column (keyed by schema file, model and column, not the file alone): a trace that goes on in the background belongs to one edit, and a later edit of that column replaces it.
 const latestEdit = new Map<string, number>()
 const MAX_EDITS_KEPT = 50
-const UNRATED = 'this altimate-code does not rate how each downstream column comes from the traced one, so no description can be offered to copy: npm i -g @altimateai/altimate-code'
+const UNRATED = 'this altimate-code does not rate how each downstream column comes from the traced one, so no description can be offered to copy: npm i -g @altimateai/altimate-code@0.12.14'
 let editSeq = 0
 // The latest /propagate request: an older one that finishes later must not publish or withdraw anything.
 let propagateSeq = 0
@@ -1060,7 +1060,7 @@ async function coverageOf($: EngineInterface, project: Project, model: string, m
   if (!result.ok || !meta || meta.success !== true) {
     if (MISSING_TOOL.test(result.text) && !saidOldCoverage) {
       saidOldCoverage = true
-      return { line: '◆ docs · this altimate-code has no dbt_docs_coverage: npm i -g @altimateai/altimate-code' }
+      return { line: '◆ docs · this altimate-code has no dbt_docs_coverage: npm i -g @altimateai/altimate-code@0.12.14' }
     }
     return null
   }
