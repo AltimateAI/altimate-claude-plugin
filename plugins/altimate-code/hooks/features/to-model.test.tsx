@@ -104,7 +104,7 @@ async function start($: any, on: any, setup: Setup = {}) {
   })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await clock.settle()
-  return { clock, prompts, cliArgs, opens, fileReads }
+  return { clock, prompts, cliArgs, opens, fileReads, disk }
 }
 
 const run = ($: any, args: string) => $.command.run({ command: 'to-model', args } as any)
@@ -915,26 +915,27 @@ for (const [kind, write] of WRITES) {
 }
 
 test('a call a later gate refused leaves no snapshot: the same command without a call id then reads its own', async ($, on) => {
-  // The first `cat` is refused after /to-model's gate took its snapshot; the second runs.
+  // The first `cat` is refused after /to-model's gate took its snapshot of the model; the second, identical and with no call id either, runs.
   let refusals = 0
   const reading = 'cat models/marts/order_totals.sql'
-  const { clock } = await start($, on, {
+  const { clock, disk } = await start($, on, {
     mappings: CLEAN,
     reads: { [MODEL_FILE]: 'select 1' },
     exists: [MODEL_FILE],
     bash: { stdout: '' },
     refuse: command => command === reading && refusals++ === 0,
-    writes: command => (command.startsWith('echo changed') ? { [MODEL_FILE]: MODEL_TEXT } : undefined),
   })
   await run($, 'order_totals q.sql')
   await clock.settle()
-  // No call id: the call is told apart by its command text.
-  expect(await $.tool.call({ tool: 'Bash', command: reading })).toHaveProperty('deny')
+  // A call with no id is told apart by its command text, so two of them share a key; the harness numbers every call itself, so both are given one id here to share the same.
+  const call = () => $.tool.call({ tool: 'Bash', command: reading, tool_use_id: 'same-key' })
+  expect(await call()).toHaveProperty('deny')
   await clock.settle()
-  // Something else changes the model; the same command then runs and only reads it.
-  await $.tool.call({ tool: 'Bash', command: 'echo changed' })
-  await $.tool.call({ tool: 'Bash', command: reading })
+  // The model changes with no Bash call in between; the identical command then runs and only reads it.
+  disk[MODEL_FILE] = MODEL_TEXT
+  expect(await call()).not.toHaveProperty('deny')
   await clock.settle()
+  // Kept, the refused call's snapshot ('select 1') would be taken for what this call began with, and the read for a write of the model.
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: '● Writing order_totals.sql…' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Wrote/ })).toBeUndefined()
