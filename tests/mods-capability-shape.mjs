@@ -92,7 +92,8 @@ for (const file of files) {
   // Types are erased: a name in a type (`typeof on`, `{ [on in keyof E]: E[on] }`) is not a use. A class in `extends` is a value.
   const inType = node => {
     for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
-      if (ts.isExpressionWithTypeArguments(at) && ts.isHeritageClause(at.parent) && at.parent.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(at.parent.parent)) return false
+      // in a heritage clause only a class's `extends` is a value; `implements` and an interface's `extends` are types
+      if (ts.isExpressionWithTypeArguments(at) && ts.isHeritageClause(at.parent)) return !(at.parent.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(at.parent.parent))
       if ((ts.isTypeNode(at) && !ts.isExpressionWithTypeArguments(at)) || ts.isTypeParameterDeclaration(at) || ts.isTypeAliasDeclaration(at) || ts.isInterfaceDeclaration(at)) return true
       if ((ts.isImportSpecifier(at) || ts.isExportSpecifier(at) || ts.isImportClause(at) || ts.isExportDeclaration(at) || ts.isImportEqualsDeclaration(at)) && at.isTypeOnly) return true // `import type`, `export type`
     }
