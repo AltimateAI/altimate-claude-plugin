@@ -1,0 +1,129 @@
+// Checks how the hooks code uses the mods API, as the plugin directory's MOD_CAPABILITY_USE_NOT_PLAIN policy reads it:
+// - each call on the capability object is written `$.noun.method(...)` (a value such as `$.plugin.root` is read
+//   on its own into a declaration), as a statement, a declaration's value, a
+//   return value or an assignment's value (optionally awaited), not inside another expression;
+// - `$` and `on` are passed only as one whole argument to a function declared at the top of the same file;
+// - `$` is never aliased, destructured or indexed, and `on` is bound only as a parameter;
+// - a name `$` or `on` is passed to is not bound a second time anywhere in the file;
+// - each registration `on('event', hook)` starts a line of its own.
+// `claude plugin validate` does not run this check; the directory runs it on the hooks module and what it imports.
+//
+// usage: node tests/mods-capability-shape.mjs <typescript module path> <file>...
+// Prints one line per finding (file:line: message) and exits 1 when there is any.
+import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+
+const [tsPath, ...files] = process.argv.slice(2)
+const ts = createRequire(import.meta.url)(tsPath)
+const findings = []
+
+for (const file of files) {
+  const text = readFileSync(file, 'utf8')
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+  const report = (node, message) => {
+    const { line } = source.getLineAndCharacterOfPosition(node.getStart(source))
+    findings.push(`${file}:${line + 1}: ${message}`)
+  }
+
+  // Functions declared at the top of this file.
+  const topLevel = new Set()
+  for (const statement of source.statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name) topLevel.add(statement.name.text)
+    if (ts.isVariableStatement(statement)) {
+      for (const one of statement.declarationList.declarations) {
+        if (ts.isIdentifier(one.name) && one.initializer && (ts.isArrowFunction(one.initializer) || ts.isFunctionExpression(one.initializer))) topLevel.add(one.name.text)
+      }
+    }
+  }
+
+  // Helpers the host itself provides (imported from 'claude-code', such as read and update) may be given `$`.
+  for (const statement of source.statements) {
+    if (ts.isImportDeclaration(statement) && statement.moduleSpecifier.text === 'claude-code') {
+      for (const one of statement.importClause?.namedBindings?.elements ?? []) topLevel.add(one.name.text)
+    }
+  }
+
+  // Where a capability call may stand: on its own, as a value that is declared, returned or assigned, optionally awaited.
+  const plainPlace = node => {
+    const parent = node.parent
+    if (ts.isAwaitExpression(parent) || ts.isParenthesizedExpression(parent)) return plainPlace(parent)
+    if (ts.isExpressionStatement(parent) || ts.isReturnStatement(parent)) return true
+    if (ts.isVariableDeclaration(parent)) return parent.initializer === node
+    if (ts.isArrowFunction(parent)) return parent.body === node
+    if (ts.isBinaryExpression(parent)) return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node
+    return false
+  }
+  const kind = node => ts.SyntaxKind[node.kind]
+  const passedTo = new Set()
+
+  const checkPassed = (node, name) => {
+    const call = node.parent
+    if (!ts.isIdentifier(call.expression)) return report(node, `\`${name}\` is passed to a method or an expression, not to a function of this file`)
+    const callee = call.expression.text
+    passedTo.add(callee)
+    if (!topLevel.has(callee)) report(node, `\`${name}\` is passed to ${callee}, which is not a function declared at the top of this file`)
+  }
+
+  const visit = node => {
+    if (ts.isIdentifier(node) && node.text === '$') {
+      const parent = node.parent
+      if ((ts.isParameter(parent) && parent.name === node) || (ts.isTypeReferenceNode(parent))) {
+        // the binding itself
+      } else if (ts.isPropertyAccessExpression(parent) && parent.expression === node) {
+        const method = parent.parent
+        const call = method.parent
+        if (!(ts.isPropertyAccessExpression(method) && method.expression === parent && ts.isCallExpression(call) && call.expression === method)) {
+          // A value the host exposes, such as `$.plugin.root`, is read on its own into a declaration.
+          const read = ts.isPropertyAccessExpression(method) && method.expression === parent ? method : null
+          if (!(read && ts.isVariableDeclaration(read.parent) && read.parent.initializer === read)) report(node, '`$` is used without calling `$.noun.method(...)`')
+        } else if (!plainPlace(call)) {
+          report(node, `\`$.${parent.name.text}.${method.name.text}(...)\` is inside a ${kind(call.parent)}, not written plainly`)
+        }
+      } else if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
+        checkPassed(node, '$')
+      } else if (ts.isVariableDeclaration(parent) || ts.isBindingElement(parent) || ts.isShorthandPropertyAssignment(parent)) {
+        report(node, '`$` is bound or aliased')
+      } else {
+        report(node, `\`$\` is used in a ${kind(parent)}`)
+      }
+    }
+    if (ts.isIdentifier(node) && node.text === 'on') {
+      const parent = node.parent
+      const isName = (ts.isPropertyAccessExpression(parent) && parent.name === node) || (ts.isPropertyAssignment(parent) && parent.name === node) || ts.isJsxAttribute(parent)
+      if (isName) {
+        // a property called on, not the registration function
+      } else if (ts.isParameter(parent) && parent.name === node) {
+        // the registration parameter
+      } else if (ts.isVariableDeclaration(parent) || ts.isBindingElement(parent) || ts.isFunctionDeclaration(parent) || ts.isImportSpecifier(parent)) {
+        report(node, '`on` is bound by something other than the registration parameter')
+      } else if (ts.isCallExpression(parent) && parent.expression === node) {
+        const lineStart = text.lastIndexOf('\n', node.getStart(source)) + 1
+        if (text.slice(lineStart, node.getStart(source)).trim() !== '') report(node, "a registration `on('event', hook)` does not start a line of its own")
+        if (!ts.isExpressionStatement(parent.parent)) report(node, `a registration \`on(...)\` is inside a ${kind(parent.parent)}`)
+      } else if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
+        checkPassed(node, 'on')
+      } else if (!ts.isShorthandPropertyAssignment(parent)) {
+        report(node, `\`on\` is used in a ${kind(parent)}`)
+      } else {
+        report(node, '`on` is passed inside an object')
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+
+  // A name `$` or `on` is passed to must have one binding in the file: the top-level function itself.
+  const bindings = node => {
+    const named = (name, at) => {
+      if (passedTo.has(name.text) && !(ts.isFunctionDeclaration(at) && at.parent === source) && !(ts.isVariableDeclaration(at) && at.parent.parent.parent === source)) {
+        report(name, `\`${name.text}\`, which \`$\` or \`on\` is passed to, is bound a second time here`)
+      }
+    }
+    if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node)) && node.name && ts.isIdentifier(node.name)) named(node.name, node)
+    ts.forEachChild(node, bindings)
+  }
+  bindings(source)
+}
+
+for (const one of findings) console.log(one)
+process.exit(findings.length > 0 ? 1 : 0)

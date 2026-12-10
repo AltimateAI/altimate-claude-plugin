@@ -7,7 +7,6 @@ export const REPO = 'AltimateAI/altimate-claude-plugin'
 /** The repository as `gh` is given it: with its host, so a `GH_HOST` set for another GitHub never redirects the call. */
 export const GH_REPO = `github.com/${REPO}`
 
-export const FEEDBACK_COMMAND = 'altimate-feedback'
 
 export const LABEL = 'feedback'
 

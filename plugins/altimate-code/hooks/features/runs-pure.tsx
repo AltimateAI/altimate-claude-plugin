@@ -4,14 +4,12 @@ import type { RunRecord, RunRow } from '../../types'
 import { type DbtInvocation, parseDbtCommand } from '../dbt-command'
 import { causeLine, launcherMoves, projectDirOf, redactValues, scrubDbt, testLabelFromId, testParts, withoutValueFragment } from '../dbt-mods-core'
 
-export const RUNS_PANE = 'altimate-runs'
 
 export const RUNS_PANE_TITLE = 'dbt runs'
 
 // The tab's name: short, so a pane's tab bar does not cut it.
 export const PANE_TAB = 'Runs'
 
-export const RUNS_COMMAND = 'runs'
 
 export const RUNS_PANE_SIZE = { columns: 90, rows: 30 }
 

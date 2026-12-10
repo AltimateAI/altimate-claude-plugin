@@ -4,11 +4,9 @@ import { targetFolder } from '../dbt-mods-core'
 import { analyse } from '../sql-graph-local'
 import { blanked, plain } from '../sql-graph-view'
 
-export const DOCS_PANE = 'altimate-docs'
 
 export const DOCS_PANE_TITLE = 'Altimate docs'
 
-export const DOCS_COMMAND = 'propagate'
 
 // What an edit waits for the column reach of the descriptions it wrote; the edit goes ahead after.
 export const ROUND_MS = 3_500

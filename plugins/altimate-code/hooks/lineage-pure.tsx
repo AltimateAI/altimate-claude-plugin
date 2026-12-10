@@ -7,11 +7,9 @@ import { columnsFromMetadata, packageOf, parseDbtLineage, type Segment } from '.
 import type { Layered, ViewKind } from './lineage-layout'
 import type { PaneSpec } from './pane-size'
 
-export const LINEAGE_PANE = 'altimate-lineage'
 
 export const LINEAGE_PANE_TITLE = 'Altimate lineage'
 
-export const LINEAGE_COMMAND = 'lineage'
 
 export const DBT_LINEAGE = /__dbt_lineage$/
 

@@ -20,6 +20,7 @@ Thanks for taking the time to contribute. This plugin lives in one repo (`Altima
    bash tests/resolve-cli.sh         # the CLI resolver block: every copy identical, resolves in bash and zsh
    bash tests/workspace-commands-hidden.sh # the disabled workspace commands and hooks stay absent
    bash tests/versions.sh             # plugin.json, marketplace.json and the newest CHANGELOG release name one version
+   bash tests/mods-capability-shape.sh # the plugin directory's mods check (MOD_CAPABILITY_USE_NOT_PLAIN), which plugin validate does not run
    ```
 4. Open a PR against `AltimateAI/altimate-claude-plugin:main`.
 
@@ -119,6 +120,7 @@ claude plugin install altimate-code@altimate-claude-plugin
   - The Stop skills refresh and the team rules hooks are disabled; their scripts and the `/rules` and `/refresh-skills` commands are kept in `plugins/altimate-code/disabled-workspace/`.
   - PreToolUse (`warehouse-guard.sh`) points direct warehouse clients at `tool run`, only with `ALTIMATE_ROUTE_GUARD=1`.
   - The hooks module (`hooks/integrations.tsx`) is the only file that handles `$` and `on`: pass them only as a whole argument to a function declared in that file, write each call as `$.noun.method(...)` plainly (a statement, `await`ed or not, the value of a `const`/`let` or an assignment, or a `return`; to chain `.catch` or `.then`, or to do arithmetic on the result, hold the call in a variable first), write each registration as `on('event', hook)` on a line of its own, and keep every other binding off the names of those functions. Helpers that take neither go in a plain module beside it.
+  - `tests/mods-capability-shape.sh` checks these rules locally (it installs TypeScript 5.6.3 with npm for its parser). Declare each registration's command and pane name in `integrations.tsx` too: `claude plugin validate` does not follow an imported name and lists it as `?`.
 - **Tests** — `tests/*.sh` and `python3 -m pytest tests/`; run them all before a PR.
 - **Command** — `plugins/altimate-code/commands/altimate.md` — `/altimate-code:altimate` slash command follows the same routing with agent-persona selection for delegation.
 

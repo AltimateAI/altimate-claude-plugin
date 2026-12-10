@@ -4,9 +4,9 @@ import { parseDbtCommand } from '../dbt-command'
 import { launcherMoves, projectDirOf } from '../dbt-mods-core'
 import { withoutJinja } from '../impact-report'
 
+// Also registered under this name in integrations.tsx; a test keeps the two the same.
 export const TO_MODEL_COMMAND = 'to-model'
 
-export const TO_MODEL_PANE = 'altimate-to-model'
 
 // The tab's label: short, so a narrow tab never cuts it.
 export const TO_MODEL_PANE_TITLE = 'SQL → model'

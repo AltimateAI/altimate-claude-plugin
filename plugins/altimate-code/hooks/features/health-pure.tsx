@@ -3,6 +3,7 @@ import type { HealthInsight, HealthState } from '../../types'
 
 export type HealthRun = { insights: HealthInsight[] } | { problem: string }
 
+// Also registered under this name in integrations.tsx; a test keeps the two the same.
 export const HEALTH_COMMAND = 'health'
 
 /** What the person does when the check's Python lacks the package. */

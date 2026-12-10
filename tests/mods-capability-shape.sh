@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# The plugin directory's mods check (MOD_CAPABILITY_USE_NOT_PLAIN), run locally: `claude plugin validate` does not run it.
+# Self-tests the checker on small modules that break each rule, then checks every hooks source file.
+set -u
+cd "$(dirname "$0")/.."
+FAILURES=0
+fail() { echo "FAIL: $*"; FAILURES=$((FAILURES + 1)); }
+
+WORK="$(mktemp -d)" && [ -d "$WORK" ] || { echo "FAIL: could not create a temp dir"; exit 1; }
+trap 'rm -rf "$WORK"' EXIT
+TS="${MODS_CHECK_TYPESCRIPT:-}"
+if [ -z "$TS" ]; then
+  npm install --silent --no-save --no-audit --no-fund --prefix "$WORK/ts" typescript@5.6.3 >/dev/null 2>&1 \
+    || { echo "FAIL: could not install typescript for the mods check"; exit 1; }
+  TS="$WORK/ts/node_modules/typescript"
+fi
+check() { node tests/mods-capability-shape.mjs "$TS" "$@"; }
+
+# Each fixture breaks one rule and must be reported; the last one follows every rule and must pass.
+mkdir -p "$WORK/fx"
+cat > "$WORK/fx/helper.ts" <<'EOF'
+export async function helper($: any) { await $.fs.read('a') }
+EOF
+cat > "$WORK/fx/imported.ts" <<'EOF'
+import { helper } from './helper'
+export async function go($: any) { await helper($) }
+EOF
+cat > "$WORK/fx/nested.ts" <<'EOF'
+export async function go($: any, f: (x: unknown) => void) { f(await $.fs.read('a')) }
+EOF
+cat > "$WORK/fx/chained.ts" <<'EOF'
+export async function go($: any) { await $.fs.read('a').catch(() => '') }
+EOF
+cat > "$WORK/fx/alias.ts" <<'EOF'
+export async function go($: any) { const engine = $; await engine.fs.read('a') }
+EOF
+cat > "$WORK/fx/destructure.ts" <<'EOF'
+export async function go($: any) { const { fs } = $; await fs.read('a') }
+EOF
+cat > "$WORK/fx/index.ts" <<'EOF'
+export async function go($: any) { await $['fs'].read('a') }
+EOF
+cat > "$WORK/fx/shadow.ts" <<'EOF'
+async function work($: any) { await $.fs.read('a') }
+export async function go($: any) { await work($); const work2 = 1; { const work = work2 } }
+EOF
+cat > "$WORK/fx/on-line.ts" <<'EOF'
+export const register = (on: any) => { if (true) on('session.start', async () => {}); }
+EOF
+cat > "$WORK/fx/on-bound.ts" <<'EOF'
+export const register = (on: any) => { const on2 = on; on2('session.start', async () => {}) }
+EOF
+cat > "$WORK/fx/plain.ts" <<'EOF'
+import { read } from 'claude-code'
+async function work($: any) {
+  const root = $.plugin.root
+  const pending = $.fs.read(`${root}/a`)
+  const text = await pending
+  await read($, 'k')
+  return text
+}
+export const register = (on: any) => {
+  on('session.start', async ($: any) => {
+    await work($)
+  })
+}
+EOF
+for bad in imported nested chained alias destructure index shadow on-line on-bound; do
+  check "$WORK/fx/$bad.ts" >/dev/null && fail "the checker misses a $bad module"
+done
+out="$(check "$WORK/fx/plain.ts")" || fail "the checker reports a plain module: $out"
+
+files="$(find plugins/altimate-code/hooks \( -name '*.ts' -o -name '*.tsx' \) ! -name '*.test.*' ! -name '*.testkit.*' ! -name '*.d.ts' ! -name '*.fixture.*' | sort)"
+[ "$(printf '%s\n' "$files" | grep -c 'integrations.tsx')" -eq 1 ] || fail "the hooks module was not found"
+# shellcheck disable=SC2086
+out="$(check $files)" || fail "mods API use the directory flags as not plain:
+$out"
+
+[ "$FAILURES" -eq 0 ] && echo ok || exit 1

@@ -4,7 +4,6 @@ import { PROFILES_UNREADABLE, profilesError, scrubDbt, showPreview, stripAnsi } 
 import { normalize } from './package-runner'
 import type { PaneSpec } from './pane-size'
 
-export const RESULTS_PANE = 'altimate-results'
 
 export const RESULTS_TITLE = 'Query results'
 
@@ -14,17 +13,13 @@ export const RESULTS_TAB = 'Query'
 // Wide by default: a data grid takes the widest dock.
 export const RESULTS_SIZES: PaneSpec = { rows: 30 }
 
-export const DOCTOR_PANE = 'altimate-doctor'
 
 export const DOCTOR_TITLE = 'dbt doctor'
 
-export const CHECK_PANE = 'altimate-check'
 
 export const CHECK_TITLE = 'dbt check'
 
-export const SHOW_COMMAND = 'dbt-show'
 
-export const DOCTOR_COMMAND = 'dbt-doctor'
 
 export const HISTORY_KEY = 'dbt-results-history'
 
