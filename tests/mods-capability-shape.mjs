@@ -134,6 +134,7 @@ for (const file of files) {
       if ((ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === node) return true
       if ((ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) && (parent.operator === ts.SyntaxKind.PlusPlusToken || parent.operator === ts.SyntaxKind.MinusMinusToken)) return true
       // inside a destructuring target: keep climbing through the pattern
+      if (ts.isShorthandPropertyAssignment(parent) && parent.objectAssignmentInitializer === node) return false // `{ x = work }` reads work as a default
       if (ts.isShorthandPropertyAssignment(parent) || ts.isArrayLiteralExpression(parent) || ts.isParenthesizedExpression(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) || ts.isAsExpression(parent) || ts.isTypeAssertionExpression(parent) || ts.isNonNullExpression(parent) || ts.isSatisfiesExpression(parent)) { node = parent; continue }
       if (ts.isPropertyAssignment(parent) && parent.initializer === node) { node = parent; continue }
       if (ts.isObjectLiteralExpression(parent)) { node = parent; continue }

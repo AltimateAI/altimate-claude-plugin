@@ -111,6 +111,7 @@ async function work($: any) {
   await read($, 'k')
   let chosen: unknown
   ;[chosen = work] = []
+  ;({ chosen = work } = {})
   await work($)
   return text
 }
