@@ -465,9 +465,9 @@ const LINK_NOTICE_LINES = [
   'How to turn it off: set ALTIMATE_DISABLE_MEMORY=1 in the environment Claude Code starts in.',
 ]
 
-/** The three notice lines, in order, as the pane shows them. */
-async function noticeLines(view: { find: (q: any) => Promise<any> }) {
-  return Promise.all([/^What is shared:/, /^Who sees it:/, /^How to turn it off:/].map(async text => String((await view.find({ type: 'Text', text }))?.text)))
+/** The notice lines the pane shows, in the order it shows them. */
+async function noticeLines(view: { findAll: (q: any) => Promise<any[]> }) {
+  return (await view.findAll({ type: 'Text' })).map(one => String(one.text)).filter(text => /^(What is shared|Who sees it|How to turn it off):/.test(text))
 }
 
 test('an unlinked folder offers Link workspace; choosing one links, then syncs', async ($, on) => {

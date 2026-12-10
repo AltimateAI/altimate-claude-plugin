@@ -159,13 +159,15 @@ The workspace tools (`workspace_context`, `workspace_skill`, `workspace_execute`
 
 ## Usage telemetry
 
-The altimate-code CLI emits product usage telemetry: event names, tool categories, token counts, timing, and error types. Telemetry never includes your code, queries, credentials, file paths, or prompt content, and error messages pass through a redaction layer (API keys, emails, and internal hostnames are masked). Each event carries a machine ID — a random UUID generated on first run and stored at `~/.altimate/machine-id`, not tied to your hardware — a project ID and an ID for the CLI launch. When you are signed in to Altimate, events also carry your Altimate user ID and tenant, and the user ID is the event's user. Some events add workspace IDs and model IDs. No email is sent, hashed or not. The plugin's own events (below) carry none of these identifiers. The full event list is published in the [Telemetry reference](https://docs.altimate.sh/reference/telemetry/).
+The altimate-code CLI emits product usage telemetry: event names, tool categories, token counts, timing, and error types. Telemetry never includes your code, queries, credentials, file paths, or prompt content, and error messages pass through a redaction layer (API keys, emails, and internal hostnames are masked). Each event (apart from the opt-out event below) carries a machine ID — a random UUID generated on first run and stored at `~/.altimate/machine-id`, not tied to your hardware — a project ID and an ID for the CLI launch. When you are signed in to Altimate, events also carry your Altimate user ID and tenant, and the user ID is the event's user. Some events add workspace IDs and model IDs. No email is sent, hashed or not. The plugin's own events (below) carry none of these identifiers. The full event list is published in the [Telemetry reference](https://docs.altimate.sh/reference/telemetry/).
 
 **Disabling telemetry:** set the environment variable `ALTIMATE_TELEMETRY_DISABLED=true`, or add the following to `~/.config/altimate-code/altimate-code.json`:
 
 ```json
 { "telemetry": { "disabled": true } }
 ```
+
+Turning it off stops the CLI's telemetry from that launch on, with one exception: a machine that has sent telemetry before then sends one last event, `telemetry_opted_out`, with its machine ID and how telemetry was turned off (the environment variable or the config), and no account, project or launch ID. An attempt that does not get through is made again at a later launch until one is accepted; after that, nothing more is sent while telemetry stays off.
 
 **Retention:** telemetry is sent to Azure Application Insights and retained according to Microsoft's data retention policies; we do not maintain a separate telemetry data store. To request deletion of your telemetry data, contact **privacy@altimate.ai**.
 
@@ -197,7 +199,7 @@ The plugin and the altimate-code CLI are professional developer tools, not direc
 
 We will update this document in this repository and revise the effective date when our practices change. Material changes to Altimate-wide practices are governed by the master [Privacy Policy](https://www.altimate.ai/privacy).
 
-**December 10, 2026:** [Usage telemetry](#usage-telemetry) lists the identifiers the altimate-code CLI attaches to its events (machine, project and launch IDs; when signed in, the Altimate user ID and tenant; in some events workspace and model IDs), and corrects an earlier statement: no email is sent, hashed or not. [Workspace memory](#workspace-memory) says that `altimate workspace sync` uploads memory saved before the link.
+**December 10, 2026:** [Usage telemetry](#usage-telemetry) lists the identifiers the altimate-code CLI attaches to its events (machine, project and launch IDs; when signed in, the Altimate user ID and tenant; in some events workspace and model IDs), and the one opt-out event a machine sends when telemetry is turned off, and corrects an earlier statement: no email is sent, hashed or not. [Workspace memory](#workspace-memory) says that `altimate workspace sync` uploads memory saved before the link.
 
 **December 9, 2026:** added [Workspace memory](#workspace-memory): what a linked workspace saves, who sees it, and how to turn it off.
 

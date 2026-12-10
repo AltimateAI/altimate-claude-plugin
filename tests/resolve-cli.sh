@@ -38,7 +38,12 @@ for entry in "${FILES[@]}"; do
   yolo="$(awk '/^[[:space:]]*```/ {code=!code; next} code && /--yolo/ {print FILENAME":"FNR": "$0}' "$file")"
   [ -z "$yolo" ] || fail "a run command passes --yolo by default: $yolo"
   # An exported ALTIMATE_CLI_YOLO or OPENCODE_YOLO would make every run a yolo run: each run pins it off.
-  unpinned="$(awk '/^[[:space:]]*```/ {code=!code; next} code && /"\$ALTIMATE_BIN" run / && !/^[[:space:]]*ALTIMATE_CLI_YOLO=false "\$ALTIMATE_BIN" run / {print FILENAME":"FNR": "$0}' "$file")"
+  # Continued lines are joined first, so a command split after "$ALTIMATE_BIN" is checked whole.
+  unpinned="$(awk '/^[[:space:]]*```/ {code=!code; cmd=""; next}
+    code {line=$0; if (cmd == "") start=FNR; cont=sub(/\\$/, "", line); cmd=cmd line " "
+      if (cont) next
+      if (cmd ~ /"\$ALTIMATE_BIN"[[:space:]]+run[[:space:]]/ && cmd !~ /^[[:space:]]*ALTIMATE_CLI_YOLO=false "\$ALTIMATE_BIN"[[:space:]]+run[[:space:]]/) print FILENAME":"start": "cmd
+      cmd=""}' "$file")"
   [ -z "$unpinned" ] || fail "a run command does not start with ALTIMATE_CLI_YOLO=false: $unpinned"
 done
 # The agents, the hook handlers and the hooks never turn yolo on themselves.
