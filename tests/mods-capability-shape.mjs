@@ -29,11 +29,10 @@ for (const file of files) {
   }
 
   // Functions declared at the top of this file.
-  const topLevel = new Set()
   const declared = new Map()
   // the one declaration each such function has; a second one (another `var`, another function) is reported below
   const declaredAt = new Map()
-  const declare = (name, at, value) => { topLevel.add(name); if (!declaredAt.has(name)) { declaredAt.set(name, at); declared.set(name, value) } }
+  const declare = (name, at, value) => { if (!declaredAt.has(name)) { declaredAt.set(name, at); declared.set(name, value) } }
   for (const statement of source.statements) {
     if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) declare(statement.name.text, statement, statement)
     // a function value, possibly in parentheses or a type wrapper; any later write to the name is reported below
@@ -49,7 +48,7 @@ for (const file of files) {
   // Helpers the host itself provides (imported from 'claude-code', such as read and update) may be given `$`.
   for (const statement of source.statements) {
     if (ts.isImportDeclaration(statement) && statement.moduleSpecifier.text === 'claude-code') {
-      for (const one of statement.importClause?.namedBindings?.elements ?? []) { topLevel.add(one.name.text); if (!declaredAt.has(one.name.text)) declaredAt.set(one.name.text, one) }
+      for (const one of statement.importClause?.namedBindings?.elements ?? []) { if (!declaredAt.has(one.name.text)) declaredAt.set(one.name.text, one) }
     }
   }
 
@@ -71,7 +70,7 @@ for (const file of files) {
     if (!ts.isIdentifier(call.expression)) return report(node, `\`${name}\` is passed to a method or an expression, not to a function of this file`)
     const callee = call.expression.text
     passedTo.add(callee)
-    if (!topLevel.has(callee)) return report(node, `\`${name}\` is passed to ${callee}, which is not a function declared at the top of this file`)
+    if (!declaredAt.has(callee)) return report(node, `\`${name}\` is passed to ${callee}, which is not a function declared at the top of this file`)
     // The function receives it under the same name, so its own uses are checked by these rules too.
     const fn = declared.get(callee)
     const position = call.arguments.indexOf(node)
