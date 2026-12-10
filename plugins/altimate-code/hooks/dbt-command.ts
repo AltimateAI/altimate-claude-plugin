@@ -70,6 +70,8 @@ export type DbtInvocation = {
    * options) not, so `line.slice(start, end)` can be replaced without breaking what surrounds it.
    */
   start: number
+  /** Offset of the dbt executable's own word (`"dbt"` with its quotes), after any launcher (`uv run --project x`) in front of it. */
+  binaryStart: number
   /** Offset just past its last argument (redirections and what follows a pipe excluded). */
   end: number
   /** Offset just past the subcommand (past `binary` when there is none): where flags can be inserted. */
@@ -549,7 +551,7 @@ function scan(line: string): Found[] {
 }
 
 const moved = ({ invocation: i, at }: Found, shift: number): Found => ({
-  invocation: { ...i, start: i.start + shift, end: i.end + shift, subcommandEnd: i.subcommandEnd + shift },
+  invocation: { ...i, start: i.start + shift, binaryStart: i.binaryStart + shift, end: i.end + shift, subcommandEnd: i.subcommandEnd + shift },
   at: at + shift,
 })
 
@@ -911,6 +913,7 @@ function readSimple(tokens: Token[], exported: Map<string, string>): Found | nul
       hasDefer,
       hasState,
       start,
+      binaryStart: words[binaryEnd]!.start,
       end,
       subcommandEnd,
       argv: words.slice(binaryEnd).map(one => one.text),

@@ -45,6 +45,21 @@ export function fit(text: string, max: number, pad = false): string {
   return pad ? cut + ' '.repeat(Math.max(0, max - cellWidth(cut))) : cut
 }
 
+/** `text` broken at spaces into rows of at most `max` terminal cells, so none of it is cut; a single word wider than `max` is cut with an ellipsis. */
+export function wrapWords(text: string, max: number): string[] {
+  const rows: string[] = []
+  let row = ''
+  for (const word of flat(text).split(' ').filter(Boolean)) {
+    const next = row ? `${row} ${word}` : word
+    if (row && cellWidth(next) > max) {
+      rows.push(row)
+      row = word
+    } else row = next
+  }
+  if (row) rows.push(row)
+  return rows.map(one => fit(one, max))
+}
+
 /** Like fit, but a cut name keeps its end: names that share a start (customer_orders, customer_payments) stay apart. */
 export function fitMiddle(text: string, max: number, pad = false): string {
   const one = flat(text)

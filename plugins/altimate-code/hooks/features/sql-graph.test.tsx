@@ -1045,6 +1045,15 @@ test('the compile of a model with no compiled SQL runs into the plugin\'s own fo
   expect(compiles).toHaveLength(1)
 })
 
+// The rows of the read note, whole: it is drawn as one dim text per row, so they are told apart by their words.
+const noteRows = async (ui: any) => {
+  const all = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  const from = all.findIndex((text: string) => text.startsWith('This dbt ignored'))
+  const to = all.findIndex((text: string, i: number) => i >= from && text.endsWith('there.'))
+  return from < 0 || to < 0 ? [] : all.slice(from, to + 1)
+}
+const readNote = async (ui: any) => (await noteRows(ui)).join(' ')
+
 test('an engine that ignores --target-path wrote its compile to the project\'s own folder: the graph is read from there, and the pane says so', async ($, on) => {
   const { clock, compiles, reads } = await start($, on, { uncompiled: true, ignoresTargetPath: true })
   const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
@@ -1054,10 +1063,10 @@ test('an engine that ignores --target-path wrote its compile to the project\'s o
   expect(reply.text).not.toMatch(/no compiled SQL/)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /paid/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /wrote the compile into the project's own target folder, target\// })).toBeDefined()
+  expect(await readNote(ui)).toBe("This dbt ignored the plugin's own folder and wrote the compile into the project's own target folder, target/. The graph is read from there.")
   // Selecting a row clears a copy or ask note, not where the SQL was read from.
   await ui.press({ key: 'node-cte:paid' })
-  expect(await ui.find({ type: 'Text', text: /project's own target folder, target\// })).toBeDefined()
+  expect(await readNote(ui)).toContain("project's own target folder, target/")
   await ui.unmount()
 })
 
@@ -1067,7 +1076,20 @@ test('an engine that ignores --target-path names the project\'s custom target fo
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /paid/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /project's own target folder, build\/out\// })).toBeDefined()
+  expect(await readNote(ui)).toContain("project's own target folder, build/out/. The graph is read from there.")
+  await ui.unmount()
+})
+
+test('the read note is wrapped, never cut, at a narrow pane width', async ($, on) => {
+  const { clock } = await start($, on, { uncompiled: true, ignoresTargetPath: true })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 36 }, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /paid/ })).toBeDefined()
+  const rows = await noteRows(ui)
+  expect(rows.length).toBeGreaterThan(2)
+  for (const row of rows) expect(row.length).toBeLessThanOrEqual(36)
+  expect(rows.join(' ')).toBe("This dbt ignored the plugin's own folder and wrote the compile into the project's own target folder, target/. The graph is read from there.")
   await ui.unmount()
 })
 

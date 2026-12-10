@@ -16,7 +16,7 @@ import { mustBePlaced, openTracked } from '../usage'
 import { projectLayout } from '../lineage-graph'
 import { forgetModelFiles, readsAtStart, resolveModelFile } from '../model-file'
 import type { BashCall, ContextLines, EditedFile, FileCall } from '../tool-chain'
-import { CLAUSE, blanked, cellWidth, collapseBlankLines, cutNote, plain, plainLines, sourceText, columnSources, fitMiddle, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
+import { CLAUSE, blanked, cellWidth, collapseBlankLines, cutNote, plain, plainLines, sourceText, columnSources, fitMiddle, wrapWords, cteSpan, flowRows, flowSummary, foldGraph, paneBudget, shortPath, tableLines, windowOf, wrapSql } from '../sql-graph-view'
 import { desktopTable, type Cell } from '../desktop-table'
 import { appOnly } from '../dbt-mods-core'
 import { emptyState, isApp, notice, paneHeader, section } from '../desktop-kit'
@@ -351,7 +351,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
   const sqlOpen = scroll?.request === shown.request && scroll.open === true
   // The footer's widest form, to reserve the rows it takes at this width: title, table header and the footer (and its blank line above) are always drawn, so are the notes when there are any.
   const footerWidth = cellWidth(`esc close · ↑↓ nodes · p: SQL ▲ n: SQL ▼ · c: copy · a: ask Claude about ${what}`) + 8
-  const fixed = 2 + 1 + Math.max(1, Math.ceil(footerWidth / Math.max(1, columns))) + (graph.incomplete ? 1 : 0) + (shown.note ? 1 : 0) + (shown.readNote ? 1 : 0) + (shown.source === 'tool' ? 1 : 0)
+  const fixed = 2 + 1 + Math.max(1, Math.ceil(footerWidth / Math.max(1, columns))) + (graph.incomplete ? 1 : 0) + (shown.note ? 1 : 0) + (shown.readNote ? wrapWords(shown.readNote, columns).length : 0) + (shown.source === 'tool' ? 1 : 0)
   const budget = paneBudget({ height, fixed, nodes: table.lines.length, columns: chosen?.columns.length ?? 0, reads: !!fullReads, sqlTotal: sqlRows.length, hasChosen: !!chosen, sqlOpen })
   const sources = chosen && budget.detail ? columnSources(chosen, inputs, budget.columnRows, columns - 4) : []
   const mine = chosen && scroll?.request === shown.request && scroll.node === chosen.id ? scroll.from : 0
@@ -408,7 +408,7 @@ function terminalPane($: EngineInterface, ui: { Box: any; Button: any; Text: any
       ) : null}
       {graph.incomplete ? <Text key="incomplete" dimColor>{fitMiddle(INCOMPLETE, columns)}</Text> : null}
       {shown.source === 'tool' ? <Text key="from-tool" dimColor>{fitMiddle(FROM_TOOL, columns)}</Text> : null}
-      {shown.readNote ? <Text key="read-note" dimColor>{fitMiddle(shown.readNote, columns)}</Text> : null}
+      {shown.readNote ? wrapWords(shown.readNote, columns).map((row, i) => <Text key={`read-note-${i}`} dimColor>{row}</Text>) : null}
       {shown.note ? <Text key="note" color="success">{fitMiddle(shown.note, columns)}</Text> : null}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
         <Text dimColor>{`esc close · ↑↓ nodes${clipped || (budget.sqlHidden && budget.canOpen) ? ' ·' : ''}`}</Text>

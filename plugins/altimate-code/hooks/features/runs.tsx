@@ -499,21 +499,13 @@ export function nodeLabel(row: RunRow, models: readonly string[], max: number): 
   return middleCut(parts?.test && parts.model ? `${parts.test} · ${parts.model}` : name, max)
 }
 
-// One shell word: quoted parts (single, double, `\x`) and bare characters, so a quoted value with spaces stays whole.
-const SHELL_WORD = String.raw`(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&])+`
-
 /**
- * The dbt invocations of a command line, each from its dbt word to its end (`dbt run -s a --target prod`), joined with ` && `: what
+ * The dbt invocations of a command line, each from its dbt executable's word (quotes included) to its end (`dbt run -s a --target prod`), joined with ` && `: what
  * precedes the dbt word (a `cd`, assignments, a launcher or a wrapping shell) is left out, so no value written there is sent. Empty when the line holds none.
  */
 export function dbtInvocations(line: string): string {
   return parseDbtCommand(line)
-    .flatMap(one => {
-      const word = one.binary.split(/\s+/).pop()!
-      let at = -1
-      for (const found of line.slice(one.start, one.subcommandEnd).matchAll(new RegExp(SHELL_WORD, 'g'))) if (found[0] === word) at = found.index
-      return at < 0 ? [] : [line.slice(one.start + at, one.end)]
-    })
+    .map(one => line.slice(one.binaryStart, one.end))
     .join(' && ')
 }
 

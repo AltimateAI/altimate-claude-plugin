@@ -1537,6 +1537,20 @@ test('Explain names each dbt invocation from its dbt word to its end, joined wit
   expect(dbtInvocations('dbt run -s env')).toBe('dbt run -s env')
 })
 
+test('dbtInvocations starts at the dbt executable token, quoted or not, whatever launcher precedes it', () => {
+  const cases: [string, string][] = [
+    ['uv run --project dbt --env-file private.env "dbt" run', '"dbt" run'],
+    ['"dbt" run', '"dbt" run'],
+    ['uv run "dbt" run', '"dbt" run'],
+    ['dbt run -s a', 'dbt run -s a'],
+    ['cd /a && dbt run', 'dbt run'],
+    ['A=1 dbt run', 'dbt run'],
+    ['uv run dbt build', 'dbt build'],
+    ['poetry run dbt test', 'dbt test'],
+  ]
+  for (const [line, want] of cases) expect(dbtInvocations(line)).toBe(want)
+})
+
 test('Explain does not send what a wrapping shell or a split string holds around dbt, in any quoting', () => {
   const lines = [
     `dbt run; bash -c "MY_VALUE=\\"two words\\" dbt run"`,
