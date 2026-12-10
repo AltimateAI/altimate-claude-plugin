@@ -16,7 +16,7 @@ We will acknowledge receipt within 3 business days and aim to provide a status u
 This plugin's skill forwards the user's task text to the [altimate-code](https://github.com/AltimateAI/altimate-code) CLI, which then contacts the Altimate LLM gateway (or the user-configured provider) to plan and execute the work. Concretely:
 
 - **User task prompt** → passed verbatim to `altimate-code run` → forwarded to Altimate's LLM gateway.
-- **Warehouse queries and dbt commands** → executed locally under your credentials by the CLI; not forwarded.
+- **Warehouse queries and dbt commands** → executed locally under your credentials by the CLI; not forwarded as written. When a query or a tool call fails, the CLI's usage telemetry sends it in masked form (string literals and sensitive values removed, table and column names kept), unless telemetry is off; see [PRIVACY.md](./PRIVACY.md#usage-telemetry).
 - **Query results and file edits** → produced locally; the CLI writes an output file which the plugin surfaces back to Claude.
 
 If you do not want prompts to leave Claude Code's process, do not install this plugin. Adding the marketplace only makes it discoverable in `/plugin`; the plugin is not installed or runnable until you explicitly `/plugin install altimate-code@altimate-claude-plugin`.
