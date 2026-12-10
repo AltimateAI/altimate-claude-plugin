@@ -395,7 +395,7 @@ export type PlanImpactView = {
 
 // ---------------------------------------------------------------------------------------------------
 // Runs (/runs): the dbt commands Claude ran and their results.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 export type RunRow = {
   uniqueId: string
@@ -452,7 +452,7 @@ export interface RunsState {
 
 // ---------------------------------------------------------------------------------------------------
 // Defer and target: the target and defer state dbt commands run with.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 export interface DeferState {
   /** The dbt project the session works in; null when there is none (nothing is rewritten). */
@@ -478,7 +478,7 @@ export interface DeferState {
 
 // ---------------------------------------------------------------------------------------------------
 // Raw SQL to model: the SQL being turned into a dbt model.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 /** How a table of the SQL matched a model or source: every part the same, the same but for case, fewer parts written, or none. */
 export type RelationMatch = 'exact' | 'case_insensitive' | 'partial' | 'none'
@@ -515,7 +515,7 @@ export interface ToModelState {
 
 // ---------------------------------------------------------------------------------------------------
 // Team comments: the shared docs' comments on the project's models.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 /** One open comment thread on a shared docs page, as the docs_share_comments tool lists it. */
 export interface CommentsThread {
@@ -557,7 +557,7 @@ export interface CommentsState {
 
 // ---------------------------------------------------------------------------------------------------
 // Cost check: the last scan estimate and any scan allowed once.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 export interface CostState {
   /** The warehouse with no estimate (not BigQuery), once the tool said so: nothing is estimated after that. */
@@ -572,7 +572,7 @@ export interface CostState {
 
 // ---------------------------------------------------------------------------------------------------
 // Project health: the health check issues on the changed models.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 /** One DataPilot insight on a model, as altimate-code's dbt_health returns it. */
 export interface HealthInsight {
@@ -603,7 +603,7 @@ export interface HealthState {
 
 // ---------------------------------------------------------------------------------------------------
 // SQL graph: the edited model's SQL graph.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 export interface SqlGraphState {
   /** The model Claude last read or edited, which /sql-graph shows when it is given no name. */
@@ -636,7 +636,7 @@ export interface SqlGraphView {
 
 // ---------------------------------------------------------------------------------------------------
 // Docs coverage and propagation: what the project documents.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 /** A downstream column that can take a description: the lineage confirms the traced column reaches it unchanged (Original) or only renamed (Alias), or does not confirm it (Not sure), and the person decides. */
 export interface DocsCandidate {
@@ -689,7 +689,7 @@ export interface DocsState {
 
 // ---------------------------------------------------------------------------------------------------
 // Profile CTEs: each CTE's row count and timing.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 export type CteTier = 'hot' | 'warm' | 'cool'
 
@@ -801,27 +801,27 @@ declare module 'claude-code' {
       lineageTaskSummary: Shaped<TaskSummaryView | null>
       lineagePlanImpact: Shaped<PlanImpactView | null>
       isLineageSummaryHidden: boolean
-      /** The status line's parts by owner, `integrations` and each feature's id (hooks/status-line.ts). */
+      /** The status line's parts by owner, `integrations` and each feature's id (the status line section of hooks/integrations.tsx). */
       statusParts: Record<string, string>
-      /** hooks/features/: RunsState. */
+      /** hooks/integrations.tsx, feature section: RunsState. */
       runs: Shaped<RunsState | null>
-      /** hooks/features/: DeferState. */
+      /** hooks/integrations.tsx, feature section: DeferState. */
       defer: DeferState | null
-      /** hooks/features/: the flags /defer and /target added to Claude's last dbt command, until the next prompt; null with none. */
+      /** hooks/integrations.tsx, feature section: the flags /defer and /target added to Claude's last dbt command, until the next prompt; null with none. */
       deferRan: string | null
-      /** hooks/features/: ToModelState. */
+      /** hooks/integrations.tsx, feature section: ToModelState. */
       toModel: ToModelState | null
-      /** hooks/features/: CommentsState. */
+      /** hooks/integrations.tsx, feature section: CommentsState. */
       comments: Shaped<CommentsState | null>
-      /** hooks/features/: CostState. */
+      /** hooks/integrations.tsx, feature section: CostState. */
       cost: CostState | null
-      /** hooks/features/: HealthState. */
+      /** hooks/integrations.tsx, feature section: HealthState. */
       health: HealthState | null
-      /** hooks/features/: SqlGraphState. */
+      /** hooks/integrations.tsx, feature section: SqlGraphState. */
       sqlGraph: Shaped<SqlGraphState | null>
-      /** hooks/features/: DocsState. */
+      /** hooks/integrations.tsx, feature section: DocsState. */
       docs: DocsState | null
-      /** hooks/features/: CteProfileState. */
+      /** hooks/integrations.tsx, feature section: CteProfileState. */
       cteProfile: CteProfileState | null
       /** Which column the wide results table starts at, the row picked, and whether that row is shown as a record. */
       dbtResultView: { id: string; col: number; row: number; record: boolean }

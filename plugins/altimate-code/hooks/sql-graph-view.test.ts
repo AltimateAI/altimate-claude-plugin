@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { orderNodes } from './features/sql-graph'
+import { orderNodes } from './integrations'
 import { buildGraph } from './sql-graph-local'
 import { cellWidth, fit, collapseBlankLines, blanked, bracketNames, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
 

@@ -5,7 +5,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false, workspaceMods: true } }, body as any)
 
 import { register } from './integrations'
-import { STATUS_ORDER } from './status-line'
+import { STATUS_ORDER } from './integrations'
 import { playsClear } from './clear-state.testkit'
 
 const PANE = {

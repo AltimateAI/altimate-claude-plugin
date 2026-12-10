@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { scalesLinearly } from '../scaling.testkit'
-import { formatBytes, inlineSql } from './cost'
+import { formatBytes, inlineSql } from '../integrations'
 
 const ROOT = '/repo'
 const GIB = 1024 ** 3
