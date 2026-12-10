@@ -459,8 +459,16 @@ test('a sync the CLI skipped shows its reason, not synced', async ($, on) => {
   await ui.unmount()
 })
 
-const LINK_NOTICE_TEXT =
-  'Linking shares with everyone in this workspace: what altimate-code learns while running delegated tasks here (project facts, conventions, corrections) and any memory you ask Claude to save. They see it in the CLI, the IDE and Studio. Memory already on this machine is not uploaded. To turn memory off, set ALTIMATE_DISABLE_MEMORY=1 in the environment Claude Code starts in.'
+const LINK_NOTICE_LINES = [
+  'What is shared: what altimate-code learns while running delegated tasks here (project facts, conventions, corrections) and any memory you ask Claude to save. Memory already on this machine is not uploaded.',
+  'Who sees it: everyone in this workspace, in the CLI, the IDE and Studio.',
+  'How to turn it off: set ALTIMATE_DISABLE_MEMORY=1 in the environment Claude Code starts in.',
+]
+
+/** The notice lines the pane shows, in the order it shows them. */
+async function noticeLines(view: { findAll: (q: any) => Promise<any[]> }) {
+  return (await view.findAll({ type: 'Text' })).map(one => String(one.text)).filter(text => /^(What is shared|Who sees it|How to turn it off):/.test(text))
+}
 
 test('an unlinked folder offers Link workspace; choosing one links, then syncs', async ($, on) => {
   const clock = mock.clock(on)
@@ -493,8 +501,7 @@ test('an unlinked folder offers Link workspace; choosing one links, then syncs',
   expect(calls).toContainEqual(['workspace', 'list', '--json'])
   expect(await ui.find({ key: 'link-9' })).toBeDefined()
   expect(await ui.find({ key: 'link-cancel' })).toBeDefined()
-  const notice = await ui.find({ type: 'Text', text: /^Linking shares/ })
-  expect(String(notice?.text)).toBe(LINK_NOTICE_TEXT)
+  expect(await noticeLines(ui)).toEqual(LINK_NOTICE_LINES)
   expect(calls.some(argv => argv[0] === 'link')).toBe(false)
 
   await ui.press({ key: 'link-7' })
@@ -1107,7 +1114,7 @@ test('desktop: the workspace list says what linking shares before one is picked,
   await pane.press({ key: 'link-workspace' })
   await clock.settle()
   expect(await pane.find({ key: 'link-7' })).toBeDefined()
-  expect(String((await pane.find({ type: 'Text', text: /^Linking shares/ }))?.text)).toBe(LINK_NOTICE_TEXT)
+  expect(await noticeLines(pane)).toEqual(LINK_NOTICE_LINES)
   expect(calls.some(argv => argv[0] === 'link')).toBe(false)
 
   await pane.press({ key: 'link-7' })

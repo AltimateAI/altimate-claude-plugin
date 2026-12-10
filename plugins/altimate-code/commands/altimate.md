@@ -11,7 +11,13 @@ The user explicitly invoked `/altimate-code:altimate` to use altimate-code for t
 
 Delegation hands the task to the `altimate-code` CLI, which investigates the project itself, so there is no need to read the project's files first. If the user would rather have Claude Code do the work with its own tools, do that instead.
 
-**Permission prompts.** A delegated run is headless: nobody can answer altimate-code's permission prompts, so any step altimate-code asks permission for is refused, and the result says what was refused. That includes every shell command, even a read-only one such as `ls`, file edits and warehouse writes, so a job that needs them (a dbt build, for example) stops short without `--yolo`. Add `--yolo`, which approves every prompt (explicit deny rules still apply), only when the user asks for it in this request. Before running with it, tell them in plain words that altimate-code will then edit files, run commands and write to the warehouse without asking, and wait for a yes. The choice covers this one run: never carry it to a later run, and never add `--yolo` on your own initiative.
+**Permission prompts.** A delegated run is headless: nobody can answer altimate-code's permission prompts, so a step that asks for permission is refused and the run goes on without it. With altimate-code's default permissions the `builder` agent edits and creates files inside the project without asking. What asks, and so is refused, is every shell command (even a read-only one such as `ls`, and so every dbt command), warehouse writes, files outside the project (apart from altimate-code's own temporary, skill and reference folders), reading `.env` files (not `.env.example`) and writing sensitive paths such as `.git` or `.ssh`. `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE` are always blocked. The user's own altimate-code config (`permission` in `altimate-code.json`) can change any of this. The `analyst` agent runs no shell commands, edits no project files and has no warehouse-write tools.
+
+Before a run that clearly needs shell commands or warehouse writes (a dbt build or run, or a fix that has to run dbt again), tell the user those steps will be refused without `--yolo`, and offer Claude Code's own tools for the task, or `--yolo` for this one run.
+
+Add `--yolo`, which approves every prompt (explicit deny rules still apply), only when the user asks for it in this request. Before running with it, tell them in plain words that altimate-code will then run commands, write to the warehouse and edit files, including outside the project, without asking, and wait for a yes. The choice covers this one run: never carry it to a later run, and never add `--yolo` on your own initiative. In a non-interactive session nobody can say yes, so never add it there.
+
+The run commands start with `ALTIMATE_CLI_YOLO=false`, so an `ALTIMATE_CLI_YOLO` or `OPENCODE_YOLO` exported in the environment cannot turn every run into a yolo run; `--yolo` on the command line still turns it on for the approved run. Keep that prefix.
 
 Delegation workflow (follow in order, no skipping):
 
@@ -39,7 +45,7 @@ Delegation workflow (follow in order, no skipping):
    [ -n "$ALTIMATE_BIN" ] || { echo "altimate-code CLI not found (tried altimate, altimate-code)" >&2; exit 127; }
    umask 077
    OUTPUT_FILE="$(mktemp "${TMPDIR:-/tmp}/altimate-result.XXXXXX")"
-   "$ALTIMATE_BIN" run "$TASK" \
+   ALTIMATE_CLI_YOLO=false "$ALTIMATE_BIN" run "$TASK" \
      --agent <analyst|builder> \
      --output "$OUTPUT_FILE" \
      --dir "$(pwd)" \
@@ -60,7 +66,7 @@ Delegation workflow (follow in order, no skipping):
    [ -n "$ALTIMATE_BIN" ] || { echo "altimate-code CLI not found (tried altimate, altimate-code)" >&2; exit 127; }
    umask 077
    OUTPUT_FILE="$(mktemp "${TMPDIR:-/tmp}/altimate-result.XXXXXX")"
-   "$ALTIMATE_BIN" run "$TASK" \
+   ALTIMATE_CLI_YOLO=false "$ALTIMATE_BIN" run "$TASK" \
      --agent <analyst|builder> \
      --output "$OUTPUT_FILE" --dir "$(pwd)" \
      --continue \
@@ -71,10 +77,10 @@ Delegation workflow (follow in order, no skipping):
 
    Skip `--continue` if the user switched projects, switched debugging threads, or this is the first `/altimate-code:altimate` invocation in the conversation.
 
-   If the project is linked to an Altimate workspace, altimate-code uses its skills, knowledge and memory automatically, and what it learns is saved to the workspace's memory, shared with the team. There is nothing to pass; `ALTIMATE_DISABLE_MEMORY=1` in the environment turns that memory off.
+   If the project is linked to an Altimate workspace, altimate-code uses its skills, knowledge and memory automatically, and what it learns is saved to the workspace's memory, shared with the team. There is nothing to pass; `ALTIMATE_DISABLE_MEMORY=1` in the environment turns that memory off. The first time you delegate in a linked project in this conversation (`"$ALTIMATE_BIN" workspace status < /dev/null` exits 0), unless you linked it yourself here and already said so, tell the user once, before the run, that what the run learns goes to that shared workspace memory and how to turn it off.
 
-4. **Surface the result verbatim:** read `"$OUTPUT_FILE"` and present its contents to the user without re-summarising, re-formatting, or commenting. altimate-code has already produced the answer. Delete `"$OUTPUT_FILE"` after presenting so warehouse rows, lineage, or PII findings don't linger on disk. If the command's stderr says `not in the workspace yet` or `Could not confirm that the memory saved here reached the workspace`, add the matching note from the skill body's failure-modes table after the result.
+4. **Surface the result verbatim:** read `"$OUTPUT_FILE"` and present its contents to the user without re-summarising, re-formatting, or commenting. altimate-code has already produced the answer. Delete `"$OUTPUT_FILE"` after presenting so warehouse rows, lineage, or PII findings don't linger on disk. If the command's stderr says `not in the workspace yet` or `Could not confirm that the memory saved here reached the workspace`, add the matching note from the skill body's failure-modes table after the result. If the command's output has `permission requested: …; auto-rejecting` lines, the run refused those steps because it had no `--yolo`, whatever the result file says about why it stopped (it can read as if the user told it to stop). After the result, say which steps were refused and why, and offer the choices: Claude Code's own tools for those steps, or `--yolo` for one run (see "Permission prompts" above). A plain "go ahead" is not a yes to `--yolo`: running again without it refuses the same steps.
 
-5. **On any altimate-code error** (`Unauthorized`, `Token limit reached`, `No provider configured`, `Not signed in to Altimate`, warehouse credentials wrong, process timeout) — surface the error message to the user along with the fix from the skill body's failure-modes table, and ask how they want to continue: fix the setup and run it again, or have Claude Code do the task with its own tools. Do not switch to other tools without asking, because the user asked for altimate-code by name.
+5. **On any altimate-code error** (`Unauthorized`, `Token limit reached`, `No provider configured`, `Not signed in to Altimate`, warehouse credentials wrong, process timeout) — surface the error message to the user along with the fix from the skill body's failure-modes table, and ask how they want to continue: fix the setup and run it again, or have Claude Code do the task with its own tools. Do not switch to other tools without asking, because the user asked for altimate-code by name. In a non-interactive session (`claude -p`), nobody can answer: report the error and stop.
 
 Task: $ARGUMENTS
