@@ -28,13 +28,16 @@ export interface Catalog {
 
 const KEYWORD = 'where|on|using|group|order|having|limit|union|except|intersect|left|right|full|inner|cross|outer|join|natural|window|qualify|lateral|tablesample|pivot|unpivot|offset|fetch|for|with|select|from|semi|anti|asof'
 
+// What follows a table and is no alias: a clause keyword, or the time-travel forms `as of`, `at (...)` and `before (...)`.
+const ALIAS_STOP = `(?!(?:${KEYWORD}|as|of)\\b|(?:at|before)\\s*\\()`
 // A time-travel clause after a table, read so the alias after it is kept: `[for] [timestamp|version|...] as of [timestamp|version|...] <value>[::type]`, `at(...)` or `before(...)` (one level of nested parentheses).
 // A string value is blanked to spaces in the SQL this reads, so two or more spaces after `as of` stand for it.
 const TIME_KIND = 'timestamp|version|scn|system_time|system_version'
-const AS_OF_VALUE = `(?:\\s+(?:${TIME_KIND}))?(?:\\s{2,}?|\\s+(?!(?:${TIME_KIND})\\b)[\\w.$-]+(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?)(?:\\s*::\\s*\\w+(?:\\s*\\(\\s*\\d+\\s*\\))?)?`
+const AS_OF_WORD = `\\s+(?!(?:${TIME_KIND})\\b)[\\w.$-]+(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?`
+const AS_OF_CAST = '(?:\\s*::\\s*\\w+(?:\\s*\\(\\s*\\d+\\s*\\))?)?'
+// A value word that an alias follows is the value whatever the spacing before it; two spaces with no such word stand for a blanked string.
+const AS_OF_VALUE = `(?:\\s+(?:${TIME_KIND}))?(?:(?!\\s+(?:${KEYWORD})\\b)${AS_OF_WORD}${AS_OF_CAST}(?=\\s+(?:as\\s+)?${ALIAS_STOP}[A-Za-z_"\`])|\\s{2,}?${AS_OF_CAST}|${AS_OF_WORD}${AS_OF_CAST})`
 const TIME_TRAVEL = `(?:(?:\\s+for)?(?:\\s+(?:${TIME_KIND}))?\\s+as\\s+of${AS_OF_VALUE}|\\s+(?:at|before)\\s*\\((?:[^()]|\\([^()]*\\))*\\))`
-// What follows a table and is no alias: a clause keyword, or the time-travel forms `as of`, `at (...)` and `before (...)`.
-const ALIAS_STOP = `(?!(?:${KEYWORD}|as|of)\\b|(?:at|before)\\s*\\()`
 
 /** The patterns that read names, built once for each way `[` can be read: a quoted name (T-SQL) or SQL of its own (an array, a subscript). */
 const grammar = (brackets: boolean) => {

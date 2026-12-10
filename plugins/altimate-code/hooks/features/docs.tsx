@@ -615,6 +615,13 @@ const nodeOf = (manifest: LoadedManifest, id: string | undefined, model: string)
 const inProject = (project: { package?: string }, node: RawNode | undefined) => !project.package || !node?.package_name || node.package_name === project.package
 const patchFileOf = (project: { root: string; package?: string }, node: RawNode | undefined): string | null =>
   node?.patch_path && inProject(project, node) ? `${project.root}/${node.patch_path.replace(/^[^:]*:\/\//, '')}` : null
+/** Whether the model's schema file lists the column. */
+async function declaresColumn($: EngineInterface, project: Project, node: RawNode, column: string, scan: SchemaScan): Promise<boolean> {
+  const patch = patchFileOf(project, node)
+  const text = patch ? await readScanned($, scan, patch) : null
+  return !!text && describedColumns(text, pickOf(node), scan.parsed).some(one => sameName(one.model, node.name ?? '') && sameName(one.column, column))
+}
+
 const columnOf = (node: RawNode | undefined, column: string) => Object.entries(node?.columns ?? {}).find(([name]) => sameName(name, column))?.[1]
 
 /**
@@ -1587,10 +1594,14 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   }
   const models = Object.values(manifest.nodes).filter(node => node.resource_type === 'model' && (!project.package || node.package_name === project.package))
   let node: RawNode | undefined
-  for (const reading of readings) {
+  // One walk of the schema folders, and each file read and parsed once, for every lookup of this request.
+  const scan = newScan()
+  for (const [index, reading] of readings.entries()) {
     ;({ version: wantedVersion, column } = reading)
     const ofVersion = (one: RawNode) => wantedVersion === undefined || String(one.version) === wantedVersion
     node = newestOf(models.filter(one => one.name === model && ofVersion(one))) ?? newestOf(models.filter(one => sameName(one.name ?? '', model) && ofVersion(one)))
+    // The dotted-column reading stands in for a version that is not there only when the model really has that column (in the manifest or its schema file).
+    if (node && index > 0 && readings[0]!.version !== undefined && !(columnOf(node, column) || (await declaresColumn($, project, node, column, scan)))) node = undefined
     if (node) break
   }
   // No reading found the model: the first one, a version label, is what the messages below speak of.
@@ -1604,8 +1615,6 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     return `No model ${model}${near ? `; did you mean ${near}.${column}?` : `: the project has ${models.length} models, e.g. ${models.slice(0, 4).map(one => one.name).join(', ')}.`}`
   }
   const ownName = node.name!
-  // One walk of the schema folders, and each file read and parsed once, for every lookup of this request.
-  const scan = newScan()
   let patch = patchFileOf(project, node)
   let yamlText = patch ? await readScanned($, scan, patch) : null
   let written = yamlText ? describedColumns(yamlText, pickOf(node), scan.parsed).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined

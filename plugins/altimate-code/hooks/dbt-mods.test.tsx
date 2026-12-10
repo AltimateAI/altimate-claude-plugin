@@ -42,7 +42,7 @@ import {
   versionInfo,
 } from './dbt-mods-core'
 import { cells } from './query-wide'
-import { MANIFEST_SLICE, PROFILE_REDACT, PROFILE_TYPE, RUN_FAILURES } from './dbt-mods'
+import { MANIFEST_SLICE, PROFILE_REDACT, PROFILE_TYPE, RUN_FAILURES, SCRUB_WAIT_MS } from './dbt-mods'
 
 // The dbt helpers on; the lineage half reads no manifest in these tests that it would draw.
 // The kit's `$` and `on`, loosely typed: the tests drive engine events with only the fields the helpers read.
@@ -2445,7 +2445,7 @@ test('a profile that cannot be loaded does not hold a failed run past the wait f
   expect(redactSent).toEqual([])
 })
 
-test('the wait for an unloadable profile ends well inside the after-call phase, so the run is still recorded in time', async ($, on) => {
+test('a profile that never loads costs each phase of the call one bounded wait, and the run is still recorded without messages', async ($, on) => {
   const now = clockOf()
   const { clock, setBash, store } = await start($, on, { redact: [SECRET], holdRedact: new Promise<void>(() => {}), runResultsAt: 1, now, runView: runViewAt(now) })
   setBash({ stdout: 'Database Error', isError: true })
@@ -2456,11 +2456,20 @@ test('the wait for an unloadable profile ends well inside the after-call phase, 
   const flush = async () => {
     for (let i = 0; i < 50; i++) await Promise.resolve()
   }
-  // Short of the phase deadline (5 s): the wait has given up and the call is done, with its after-call work kept.
-  await clock.advance(PHASE_TIMEOUT_MS - 1_500)
+  // Before the call: the wait for the profile is bounded, and the call goes on. The after-call phase then waits once for all its features, not once each.
+  await clock.advance(SCRUB_WAIT_MS - 1)
+  await flush()
+  expect(finished).toBe(false)
+  await clock.advance(1)
+  await flush()
+  await clock.advance(SCRUB_WAIT_MS - 1)
+  await flush()
+  expect(finished).toBe(false)
+  await clock.advance(1)
   await flush()
   expect(finished).toBe(true)
   await call
+  expect(SCRUB_WAIT_MS).toBeLessThan(PHASE_TIMEOUT_MS)
   expect(recorded(store)).toContain('orders')
   expect(recorded(store)).not.toContain('Database Error')
 })

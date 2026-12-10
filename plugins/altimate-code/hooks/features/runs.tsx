@@ -547,26 +547,30 @@ function maskedWord(word: string): string {
   return `${quote}${maskedEnvironment(quoted[1] ?? quoted[2]!)}${quote}`
 }
 
-/** A command with the value of each environment assignment before dbt masked: a stored line may hold a secret under a name no one can tell. */
+// A word of a command line, and what separates one statement from the next (a pipe, a list, a group, a background `&`, a newline).
+const LINE_WORD = new RegExp(String.raw`^(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&|()])+`)
+const STATEMENT_END = /^\s*(?:&&|\|\||[;|&(\n])\s*/
+
+/**
+ * A command with the value of each shell assignment (`NAME=value`) masked, in every statement of the line: a stored line may hold a secret under a name no one can tell.
+ * Each statement is read up to its dbt word, and the words after dbt (its options and quoted arguments) are left as written until the statement ends.
+ */
 export function maskedEnvironment(line: string): string {
   let rest = line.trim()
   let out = ''
-  for (;;) {
-    const lead = rest.match(/^(?:cd\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\;&])+\s*(?:&&|;)\s*|export\s+)/)?.[0] ?? launcherRun(rest)
-    const set = lead ? null : rest.match(/^([A-Za-z_][A-Za-z0-9_]*)=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\;&])*(\s*(?:&&|;)\s*|\s+|$)/)
-    if (lead) out += lead.replace(SPLIT_STRING, (_all, option: string, value: string) => `${option}${maskedWord(value)}`)
-    else if (set) out += `${set[1]}=***${set[2]}`
-    else {
-      // Another word before dbt (`timeout 60`, `doas`, `uv run`, `bash -c '…'`) may still lead to an assignment: it is read, not skipped over.
-      const word = WORD_THEN_SPACE.exec(rest)
-      const bare = word ? word[1]! : /^(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&])+$/.exec(rest)?.[0]
-      if (!bare || DBT_WORD.test(bare)) return out + rest
-      out += maskedWord(bare) + (word ? rest.slice(bare.length, word[0].length) : '')
-      rest = rest.slice(word ? word[0].length : bare.length)
-      continue
-    }
-    rest = rest.slice((lead ?? set?.[0])!.length)
+  let afterDbt = false
+  while (rest) {
+    const end = STATEMENT_END.exec(rest)
+    const space = end ? null : /^\s+/.exec(rest)
+    const lead = end || space || afterDbt ? null : launcherRun(rest)
+    const word = end || space || lead ? null : LINE_WORD.exec(rest)?.[0]
+    const taken = end?.[0] ?? space?.[0] ?? lead ?? word ?? rest[0]!
+    if (end) afterDbt = false
+    out += lead ? lead.replace(SPLIT_STRING, (_all, option: string, value: string) => `${option}${maskedWord(value)}`) : word && !afterDbt ? (DBT_WORD.test(word) ? word : maskedWord(word)) : taken
+    if (word && DBT_WORD.test(word)) afterDbt = true
+    rest = rest.slice(taken.length)
   }
+  return out
 }
 
 /** What Explain sends: the failed nodes of a run with their messages, cleaned of profile values first. */
@@ -735,7 +739,7 @@ async function record($: EngineInterface, e: BashCall, result?: ToolCallResult):
     return null
   }
   // The profile's values are loaded before any message is kept: a load still running (the call's own start gave up waiting for it) is waited for here.
-  const scrubbed = await dbtModsScrubReady($, e.command, began.cwd ?? root)
+  const scrubbed = await dbtModsScrubReady($, e, began.cwd ?? root)
   // The wait for the values is not part of the read's time.
   const until = (await $.clock.now()) + READ_MS
   const mine = [...new Set(invocations.map(folderOf))]

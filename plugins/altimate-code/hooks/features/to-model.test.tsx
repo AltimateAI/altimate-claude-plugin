@@ -1336,19 +1336,35 @@ test('a shell command that removes the model takes the pane back from Created to
   expect(after.failed).toBe(false)
 })
 
-test('the model files are read around a Bash call only when the command can write one', async ($, on) => {
+test('around a Bash call only the conversion\'s own file is read, until the command can write another model', async ($, on) => {
   const { clock, fileReads } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED } })
   await written($, clock)
   const readsOf = async (command: string) => {
-    const before = fileReads.filter(path => path === MODEL_FILE).length
+    const before = fileReads.length
     await $.tool.call({ tool: 'Bash', command })
     await clock.settle()
-    return fileReads.filter(path => path === MODEL_FILE).length - before
+    return fileReads.slice(before).filter(path => path.includes('/models/'))
   }
-  expect(await readsOf('dbt run -s other_model')).toBe(0)
-  expect(await readsOf('ls -la && dbt test -s other_model 2>&1 | tail -5')).toBe(0)
-  for (const command of ['rm models/marts/order_totals.sql', 'git stash', 'echo x > $F.sql', 'sed -i s/a/b/ models/marts/order_totals.sql']) expect(await readsOf(command)).toBeGreaterThan(0)
+  for (const command of ['dbt run -s other_model', 'ls -la && dbt test -s other_model 2>&1 | tail -5']) expect((await readsOf(command)).every(path => path === MODEL_FILE)).toBe(true)
+  expect((await readsOf('cp /tmp/x.sql models/marts/order_totals.sql')).length).toBeGreaterThan(0)
 })
+
+for (const [kind, command, removes, writes] of [
+  ['sed --in-place on a variable', 'sed --in-place s/old/new/ "$MODEL"', false, true],
+  ['an absolute-path git stash', '/usr/bin/git stash', true, false],
+  ['an absolute-path generator that knows its output', '/usr/local/bin/generate-model --all', false, true],
+] as const) {
+  test(`${kind} that changes or removes the known model file takes the pane out of Created`, async ($, on) => {
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, writes: c => (writes && c === command ? { [MODEL_FILE]: 'select 2' } : undefined), removes: c => (removes && c === command ? [MODEL_FILE] : []) })
+    await written($, clock)
+    await $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals' })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(true)
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.settle()
+    expect((await paneText($)).created).toBe(false)
+  })
+}
 
 test('the same text written again over the model is not a change', async ($, on) => {
   const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, bash: { stdout: COMPILED }, writes: command => (command.startsWith('cp') ? { [MODEL_FILE]: MODEL_TEXT } : undefined) })

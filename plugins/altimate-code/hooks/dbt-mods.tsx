@@ -2250,7 +2250,7 @@ async function placeOf($: EngineInterface, base: string, one: DbtCommand, roots?
 const NO_WAREHOUSE_VERBS = new Set(['clean', 'deps', 'init'])
 // The longest the failure path waits for the profile values; the load itself goes on, and the next caller reuses it.
 // Well inside the shared after-call phase (tool-chain.ts), whose deadline drops every feature's work for the call.
-const SCRUB_WAIT_MS = 3_000
+export const SCRUB_WAIT_MS = 3_000
 
 /** Loads the profile values of every run in a command, each from the profiles.yml its own words name. */
 async function ensureForRuns($: EngineInterface, base: string, runs: DbtCommand[]): Promise<boolean> {
@@ -2266,10 +2266,26 @@ async function ensureForRuns($: EngineInterface, base: string, runs: DbtCommand[
   return all
 }
 
-/** Whether the profile values of every dbt invocation in the command are loaded (waiting for a load under way): false when any could not be, so a caller that saves dbt's messages keeps none. */
-export async function dbtModsScrubReady($: EngineInterface, command: string, cwd: string): Promise<boolean> {
-  // The wait is bounded: past it nothing of dbt's text is kept.
-  return (await within($, SCRUB_WAIT_MS, ensureForRuns($, cwd, dbtCommands(command).filter(one => one.verb)))) ?? false
+// One readiness wait per call, keyed as the calls are: the features that each need the values after a call share it, so
+// their waits are one deadline that began at the first of them, not one after another.
+const scrubWaits = new Map<string, Promise<boolean>>()
+
+/** Whether the profile values of every dbt invocation in the call are loaded (waiting for a load under way): false when any could not be, so a caller that saves dbt's messages keeps none. */
+export function dbtModsScrubReady($: EngineInterface, e: { tool: string; command: string; agentId?: string }, cwd: string): Promise<boolean> {
+  const key = startKey(e, e.command)
+  let wait = scrubWaits.get(key)
+  if (!wait) {
+    // The wait is bounded, and its time starts now: past it nothing of dbt's text is kept.
+    wait = within($, SCRUB_WAIT_MS, ensureForRuns($, cwd, dbtCommands(e.command).filter(one => one.verb))).then(ready => ready ?? false)
+    while (scrubWaits.size > 50) scrubWaits.delete(scrubWaits.keys().next().value as string)
+    scrubWaits.set(key, wait)
+  }
+  return wait
+}
+
+/** The call's after-call work is over (or it was refused): its shared wait is let go, so the same command later waits afresh. */
+export function dbtModsScrubDone(e: { tool: string; command: string; agentId?: string }): void {
+  scrubWaits.delete(startKey(e, e.command))
 }
 
 // The dbt verbs that compile the models they select: a shell edit in a command that runs one is left to that run, whichever models it selects.
@@ -2287,7 +2303,8 @@ export async function dbtModsLoadValues($: EngineInterface, e: { tool: string })
   const invocations = dbtCommands(bash.command).filter(one => one.verb)
   if (invocations.length === 0) return
   const cwd = await $.session.cwd().catch(() => null)
-  await ensureForRuns($, cwd ?? ((await $.session.root().catch(() => '.')) as string), invocations)
+  // Bounded like the after-call wait: this runs before the call, inside a phase with its own deadline. The load goes on, and its callers reuse it.
+  await within($, SCRUB_WAIT_MS, ensureForRuns($, cwd ?? ((await $.session.root().catch(() => '.')) as string), invocations))
 }
 
 /** Before a call runs: the conversation it is in; for a dbt command also the folder, the time and the run artifact as they are now. */
@@ -2398,6 +2415,7 @@ export async function dbtModsBashAfter($: EngineInterface, e: { tool: string; co
 /** A Bash call that never reaches its after phase (a gate refused it): the start it noted is let go. */
 export function dbtModsBashDropped(e: { tool: string; command: string; agentId?: string }): void {
   takeStart(startKey(e, e.command))
+  dbtModsScrubDone(e)
 }
 
 /** The notes that missed their own tool result, for this agent, as context lines. */

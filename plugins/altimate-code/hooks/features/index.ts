@@ -25,6 +25,7 @@ import {
   dbtModsCallStart,
   dbtModsEditAfter,
   dbtModsLoadValues,
+  dbtModsScrubDone,
   dbtModsReadOrEditAfter,
   endDbtMods,
   newTurnDbtMods,
@@ -409,16 +410,20 @@ export async function featuresBashDropped($: EngineInterface, e: BashCall): Prom
 /** The context lines every feature adds after a Bash call ran. */
 export async function featuresBashAfter($: EngineInterface, e: BashCall, result: ToolCallResult): Promise<string[]> {
   const lines: string[] = []
-  addLines(lines, await attempt($, 'runs', 'bashAfter', () => runsBashAfter($, e, result)))
-  addLines(lines, await attempt($, 'defer', 'bashAfter', () => deferBashAfter($, e, result)))
-  addLines(lines, await attempt($, 'toModel', 'bashAfter', () => toModelBashAfter($, e, result)))
-  addLines(lines, await attemptWorkspace($, 'comments', 'bashAfter', () => commentsBashAfter($, e, result)))
-  addLines(lines, await attempt($, 'cost', 'bashAfter', () => costBashAfter($, e, result)))
-  addLines(lines, await attempt($, 'health', 'bashAfter', () => healthBashAfter($, e, result)))
-  addLines(lines, await attempt($, 'sqlGraph', 'bashAfter', () => sqlGraphBashAfter($, e, result)))
-  addLines(lines, await attempt($, 'docs', 'bashAfter', () => docsBashAfter($, e, result)))
-  addLines(lines, await attempt($, 'cteProfile', 'bashAfter', () => cteProfileBashAfter($, e, result)))
-  addLines(lines, await attempt($, 'dbtMods', 'bashAfter', () => dbtModsBashAfter($, e, result)))
+  try {
+    addLines(lines, await attempt($, 'runs', 'bashAfter', () => runsBashAfter($, e, result)))
+    addLines(lines, await attempt($, 'defer', 'bashAfter', () => deferBashAfter($, e, result)))
+    addLines(lines, await attempt($, 'toModel', 'bashAfter', () => toModelBashAfter($, e, result)))
+    addLines(lines, await attemptWorkspace($, 'comments', 'bashAfter', () => commentsBashAfter($, e, result)))
+    addLines(lines, await attempt($, 'cost', 'bashAfter', () => costBashAfter($, e, result)))
+    addLines(lines, await attempt($, 'health', 'bashAfter', () => healthBashAfter($, e, result)))
+    addLines(lines, await attempt($, 'sqlGraph', 'bashAfter', () => sqlGraphBashAfter($, e, result)))
+    addLines(lines, await attempt($, 'docs', 'bashAfter', () => docsBashAfter($, e, result)))
+    addLines(lines, await attempt($, 'cteProfile', 'bashAfter', () => cteProfileBashAfter($, e, result)))
+    addLines(lines, await attempt($, 'dbtMods', 'bashAfter', () => dbtModsBashAfter($, e, result)))
+  } finally {
+    dbtModsScrubDone(e)
+  }
   return lines
 }
 

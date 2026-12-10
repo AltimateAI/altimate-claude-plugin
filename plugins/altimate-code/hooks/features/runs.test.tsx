@@ -1542,6 +1542,20 @@ test('an assignment is masked in a split string, behind a duration or a runner, 
     expect(maskedEnvironment(line)).toBe(want)
     expect(explainPrompt(line, [])).not.toContain('hunter2')
   }
+  // Every statement of the line, whatever joins them, not only the one before the first dbt.
+  const compound: [string, string][] = [
+    [`bash -c "true; MY_VALUE=hunter2 dbt run"`, `bash -c "true; MY_VALUE=*** dbt run"`],
+    [`true && env MY_VALUE=hunter2 dbt run`, `true && env MY_VALUE=*** dbt run`],
+    [`true; MY_VALUE=hunter2 dbt run`, `true; MY_VALUE=*** dbt run`],
+    [`false || MY_VALUE=hunter2 dbt run`, `false || MY_VALUE=*** dbt run`],
+    [`dbt run -s a | cat; MY_VALUE=hunter2 dbt test`, `dbt run -s a | cat; MY_VALUE=*** dbt test`],
+    [`dbt run --vars '{a: 1}' -s env; MY_VALUE=hunter2 dbt test`, `dbt run --vars '{a: 1}' -s env; MY_VALUE=*** dbt test`],
+    [`bash -c 'cd /repo; A=1 B="two words" dbt run && C=hunter2 dbt test || D=3 dbt build'`, `bash -c 'cd /repo; A=*** B=*** dbt run && C=*** dbt test || D=*** dbt build'`],
+  ]
+  for (const [line, want] of compound) {
+    expect(maskedEnvironment(line)).toBe(want)
+    expect(explainPrompt(line, [])).not.toContain('hunter2')
+  }
   // What follows dbt is the command's own words, as it was.
   expect(maskedEnvironment(`timeout 60 uv run dbt run --vars 'a: 1' -s env`)).toBe(`timeout 60 uv run dbt run --vars 'a: 1' -s env`)
   expect(maskedEnvironment(`bash -c 'dbt run --vars x=1'`)).toBe(`bash -c 'dbt run --vars x=1'`)
