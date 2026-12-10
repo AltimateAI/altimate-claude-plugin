@@ -2249,7 +2249,8 @@ async function placeOf($: EngineInterface, base: string, one: DbtCommand, roots?
 // The dbt verbs that never open a warehouse connection, so no error of theirs can echo a value of the profile.
 const NO_WAREHOUSE_VERBS = new Set(['clean', 'deps', 'init'])
 // The longest the failure path waits for the profile values; the load itself goes on, and the next caller reuses it.
-const SCRUB_WAIT_MS = 5_000
+// Well inside the shared after-call phase (tool-chain.ts), whose deadline drops every feature's work for the call.
+const SCRUB_WAIT_MS = 3_000
 
 /** Loads the profile values of every run in a command, each from the profiles.yml its own words name. */
 async function ensureForRuns($: EngineInterface, base: string, runs: DbtCommand[]): Promise<boolean> {

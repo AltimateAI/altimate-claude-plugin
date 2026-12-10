@@ -70,6 +70,7 @@ import {
   bandLine as toModelBandLine,
   bashRewrite as toModelBashRewrite,
   bashGate as toModelBashGate,
+  bashDropped as toModelBashDropped,
   bashAfter as toModelBashAfter,
   editAfter as toModelEditAfter,
   readOrEditAfter as toModelReadOrEditAfter,
@@ -401,6 +402,7 @@ export async function featuresCallStart($: EngineInterface, e: ToolCallInput): P
 export async function featuresBashDropped($: EngineInterface, e: BashCall): Promise<void> {
   await attempt($, 'runs', 'bashDropped', () => runsBashDropped($, e))
   await attempt($, 'defer', 'bashDropped', () => deferBashDropped($, e))
+  await attempt($, 'toModel', 'bashDropped', () => toModelBashDropped($, e))
   await attempt($, 'dbtMods', 'bashDropped', async () => dbtModsBashDropped(e))
 }
 

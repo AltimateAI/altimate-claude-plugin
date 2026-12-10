@@ -1,5 +1,7 @@
 import { expect, mock, test as kitTest } from 'claude-code/testing'
 
+import { PHASE_TIMEOUT_MS } from './tool-chain'
+
 import {
   columnDrift,
   undocumentedByEdit,
@@ -2441,6 +2443,26 @@ test('a profile that cannot be loaded does not hold a failed run past the wait f
   await $.tool.call({ tool: 'Bash', command: 'dbt clean' })
   await clock.settle()
   expect(redactSent).toEqual([])
+})
+
+test('the wait for an unloadable profile ends well inside the after-call phase, so the run is still recorded in time', async ($, on) => {
+  const now = clockOf()
+  const { clock, setBash, store } = await start($, on, { redact: [SECRET], holdRedact: new Promise<void>(() => {}), runResultsAt: 1, now, runView: runViewAt(now) })
+  setBash({ stdout: 'Database Error', isError: true })
+  let finished = false
+  const call = $.tool.call({ tool: 'Bash', command: 'dbt build -s orders' }).then(() => {
+    finished = true
+  })
+  const flush = async () => {
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+  }
+  // Short of the phase deadline (5 s): the wait has given up and the call is done, with its after-call work kept.
+  await clock.advance(PHASE_TIMEOUT_MS - 1_500)
+  await flush()
+  expect(finished).toBe(true)
+  await call
+  expect(recorded(store)).toContain('orders')
+  expect(recorded(store)).not.toContain('Database Error')
 })
 
 test('asking the doctor to check again finds a project that installs the package repo and was set up since', async ($, on) => {

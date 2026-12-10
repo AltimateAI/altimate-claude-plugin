@@ -302,9 +302,12 @@ async function gate($: EngineInterface, e: BashCall, mine: { note?: object }): P
     }
     seenDir = dir
   }
-  // What is estimated is the command as Claude wrote it: the flags the plugin added (defer state, target) are not Claude's own, and do not make it a different command.
+  // Which commands count as plain is read from the command as Claude wrote it: the flags the plugin added are not Claude's own choice.
+  // What runs is not that command, though: the estimate asks about the default target and the project's own relations,
+  // so an invocation the rewrite gave a target or a defer state is not estimated.
   const written = e.asWritten ?? e.command
   const all = parseDbtCommand(written)
+  const rewritten = e.asWritten === undefined || e.asWritten === e.command ? all : parseDbtCommand(e.command)
   const invocations = all.filter(i => i.subcommand !== null && SCANNING.has(i.subcommand))
   if (invocations.length === 0) return null
   // Which project this is cannot be told, so nothing is estimated for it (two estimates could start dbt in one project together) and nothing is let through.
@@ -352,7 +355,9 @@ async function gate($: EngineInterface, e: BashCall, mine: { note?: object }): P
   const taken = new Map<string, Answer>()
   let failed = false
   for (const invocation of invocations) {
-    const target = targetOf(written, invocation, all)
+    const at = all.indexOf(invocation)
+    const named = targetOf(written, invocation, all)
+    const target = (named.model || named.sql !== undefined) && rewrittenBy(rewritten, all, at, e.command, written) ? { why: PLUGIN_FLAGS_WHY } : named
     if (!target.model && target.sql === undefined) {
       lines.push(`cost · no estimate for this selection (${target.why})`)
       continue
@@ -646,6 +651,21 @@ function isPlainInvocation(command: string, invocation: DbtInvocation, all: DbtI
     else return false
   }
   return true
+}
+
+const PLUGIN_FLAGS_WHY = "the session's target or defer state is set on it, and the estimate is of the default target without it"
+
+/** The words of an invocation that choose a target or a defer state. */
+const TARGET_OR_DEFER = /^(?:--target(?:=.*)?|-t|--defer|--state(?:=.*)?|--favor-state)$/
+
+/** Whether the rewrite gave invocation `at` of the line flags that choose a target or defer state that Claude's own text did not have. */
+function rewrittenBy(rewritten: DbtInvocation[], written: DbtInvocation[], at: number, command: string, asWritten: string): boolean {
+  if (command === asWritten) return false
+  const now = rewritten[at]
+  // The rewrite only inserts flags; a line that no longer parses the same is not one this can compare.
+  if (rewritten.length !== written.length || !now) return true
+  const count = (text: string, one: DbtInvocation) => shellWords(text.slice(one.start, one.end)).filter(word => TARGET_OR_DEFER.test(word)).length
+  return count(command, now) > count(asWritten, written[at]!)
 }
 
 /** What a scanning invocation names to estimate: its inline SQL, or one plain model; else why not. */

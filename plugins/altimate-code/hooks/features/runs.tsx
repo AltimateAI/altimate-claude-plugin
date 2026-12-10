@@ -532,6 +532,21 @@ function launcherRun(rest: string): string | null {
   return at > 0 ? rest.slice(0, at) : null
 }
 
+const DBT_WORD = /(?:^|[\\/])dbt$/
+const SPLIT_STRING = new RegExp(`(\\s-S\\s+|\\s--split-string(?:=|\\s+))(${SHELL_WORD})`, 'g')
+const QUOTED_WORD = /^(?:'([^']*)'|"((?:[^"\\]|\\.)*)")$/
+
+/** A word that is one quoted command line, as a nested shell takes it (`bash -c '…'`, `env -S '…'`), with its assignments masked; any other word as it is. */
+function maskedWord(word: string): string {
+  const split = /^(--split-string=)(.+)$/s.exec(word)
+  if (split) return split[1] + maskedWord(split[2]!)
+  const quoted = QUOTED_WORD.exec(word)
+  // An unquoted word is an assignment (`-S A=v`, taken apart by the caller's own scan) or is left as it is.
+  if (!quoted) return word.replace(/^([A-Za-z_][A-Za-z0-9_]*)=.+$/s, '$1=***')
+  const quote = word[0]!
+  return `${quote}${maskedEnvironment(quoted[1] ?? quoted[2]!)}${quote}`
+}
+
 /** A command with the value of each environment assignment before dbt masked: a stored line may hold a secret under a name no one can tell. */
 export function maskedEnvironment(line: string): string {
   let rest = line.trim()
@@ -539,10 +554,18 @@ export function maskedEnvironment(line: string): string {
   for (;;) {
     const lead = rest.match(/^(?:cd\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\;&])+\s*(?:&&|;)\s*|export\s+)/)?.[0] ?? launcherRun(rest)
     const set = lead ? null : rest.match(/^([A-Za-z_][A-Za-z0-9_]*)=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\;&])*(\s*(?:&&|;)\s*|\s+|$)/)
-    const hit = lead ?? set?.[0]
-    if (!hit) return out + rest
-    out += set ? `${set[1]}=***${set[2]}` : hit
-    rest = rest.slice(hit.length)
+    if (lead) out += lead.replace(SPLIT_STRING, (_all, option: string, value: string) => `${option}${maskedWord(value)}`)
+    else if (set) out += `${set[1]}=***${set[2]}`
+    else {
+      // Another word before dbt (`timeout 60`, `doas`, `uv run`, `bash -c '…'`) may still lead to an assignment: it is read, not skipped over.
+      const word = WORD_THEN_SPACE.exec(rest)
+      const bare = word ? word[1]! : /^(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&])+$/.exec(rest)?.[0]
+      if (!bare || DBT_WORD.test(bare)) return out + rest
+      out += maskedWord(bare) + (word ? rest.slice(bare.length, word[0].length) : '')
+      rest = rest.slice(word ? word[0].length : bare.length)
+      continue
+    }
+    rest = rest.slice((lead ?? set?.[0])!.length)
   }
 }
 

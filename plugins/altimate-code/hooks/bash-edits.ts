@@ -71,6 +71,9 @@ export function projectsBelow($: EngineInterface, start: string, depth = 4): Pro
   return started
 }
 
+/** Whether a path starts at a root: a `/` or a backslash, or a drive letter (`C:\proj`, `C:/proj`). */
+export const isAbsolute = (path: string) => /^([\\/]|[A-Za-z]:)/.test(path)
+
 // Where a shell command reads from: the session folder, moved by each `cd` in the command. Blanks after a
 // separator stop at any line break, which starts a line itself, so a long run of blank lines is read once, not once per line.
 const CD = /(?:^|[;&|(\n\r\u2028\u2029][^\S\n\r\u2028\u2029]*)cd\s+("[^"]+"|'[^']+'|[^\s;&|)]+)/gm
@@ -78,7 +81,7 @@ export function commandDir(command: string, cwd: string): string {
   let dir = cwd
   for (const match of command.matchAll(CD)) {
     const target = match[1]!.replace(/^['"]|['"]$/g, '')
-    dir = target.startsWith('/') ? target : `${dir}/${target}`
+    dir = isAbsolute(target) ? target : `${dir}/${target}`
   }
   return normalize(dir)
 }

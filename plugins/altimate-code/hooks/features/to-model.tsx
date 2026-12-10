@@ -6,7 +6,7 @@ import type { Args, EngineInterface, EventResult, On, RenderElement, ToolCallRes
 
 import { MISSING_BINARY, later, runTool } from '../altimate-cli'
 import { parseDbtCommand } from '../dbt-command'
-import { commandDir, normalize, projectRoot } from '../bash-edits'
+import { commandDir, isAbsolute, normalize, projectRoot } from '../bash-edits'
 import { fileBrackets } from '../sql-graph-source'
 import { dbtModsScrubReady } from '../dbt-mods'
 import { dbtPieces, dbtVerdict, launcherMoves, projectDirOf, scrubDbt, stripAnsi, targetFolder } from '../dbt-mods-core'
@@ -48,8 +48,6 @@ function atRoot(source: string, projectDir: string | undefined, root: string | n
   if (!full.includes('/')) return true
   return full.replace(/\/[^/]*$/, '') === norm(projectDir ?? root ?? '')
 }
-
-const isAbsolute = (path: string) => /^([\\/]|[A-Za-z]:)/.test(path)
 
 /** `<name> [path]`: the model name, then an optional SQL file. */
 export function parseArgs(args: string): { name: string; path: string | null } | { error: string } {
@@ -618,6 +616,26 @@ export async function bashGate($: EngineInterface, e: BashCall): Promise<{ deny:
   while (shellStart.size > 50) shellStart.delete(shellStart.keys().next().value as string)
   shellStart.set(startKey(e), [...(shellStart.get(startKey(e)) ?? []), { cwd, epoch, files }])
   return null
+}
+
+/** A call a later gate refused never reaches bashAfter: the snapshot its gate took is let go, so an identical command with no call id never reads it. */
+export async function bashDropped(_$: EngineInterface, e: BashCall): Promise<void> {
+  const started = shellStart.get(startKey(e))
+  // The refused call is the newest start of its key: the gate took it just before the refusal.
+  if (started && started.length > 1) shellStart.set(startKey(e), started.slice(0, -1))
+  else shellStart.delete(startKey(e))
+}
+
+/** Other commands that change files without naming one: a shell that removes or moves them, a version-control change, a script or a formatter. */
+const OTHER_WRITERS = /(?:^|[\s;&|(])(?:rm|rmdir|git|make|sh|bash|zsh|xargs|find|awk|ed|ex|vi|vim|nano|dd|rsync|tar|unzip|sqlfmt|sqlfluff|dbt-osmosis)(?=[\s;&|)]|$)|(?:^|[\s;&|(])(?:\.{1,2}\/|~\/)/
+
+/**
+ * Whether a Bash command can write the model: it names a path of it, has a redirect, or runs a known writer. A command that
+ * does none of these (a dbt run, a read, a listing) is not compared against the model file, which keeps the cost of an open conversion to the calls that need it.
+ */
+function canWrite(command: string, view: ToModelState): boolean {
+  const text = withoutHeredocs(command).replace(/\d*>&\d+|\d*>\s*\/dev\/null/g, '')
+  return mentionedPaths(command, view.name, view.modelsDir).length > 0 || />/.test(text) || WRITES.test(text) || OTHER_WRITERS.test(text)
 }
 
 /** What a file holds now; null when it cannot be read (it is not there). */

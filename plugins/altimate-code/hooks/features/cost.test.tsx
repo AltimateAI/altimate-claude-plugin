@@ -646,19 +646,61 @@ test('a scan just over the limit reads as over it, not as equal to it', async ($
   await clock.settle()
 })
 
-test('the flags the plugin adds (defer state, target) do not stop the command Claude wrote from being estimated; ones Claude wrote still do', async ($, on) => {
+const NOT_ESTIMATED = "the session's target or defer state is set on it, and the estimate is of the default target without it"
+
+test('a command the plugin gave a defer state is not estimated, and is again once defer is off', async ($, on) => {
   const deferred = { enabled: true, favorState: false, mode: 'local', stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] }
   const { clock, estimates, ran } = await start($, on, { answers: { orders: OVER }, defer: deferred })
-  const added: any = await $.tool.call(bash('dbt run -s orders'))
-  expect(added.deny).toContain('20.0 GiB')
+  // The run reads the production relations for unbuilt parents: an estimate of the project's own relations is not of it.
+  const deferring: any = await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  expect(deferring.deny).toBeUndefined()
+  expect(deferring.context.join('\n')).toContain(NOT_ESTIMATED)
+  expect(deferring.context.join('\n')).not.toContain('would scan')
+  expect(estimates).toEqual([])
+  expect(ran).toEqual(['dbt run --defer --state /work/prod-state -s orders'])
+  await $.command.run({ command: 'defer', args: 'off' } as any)
+  const plain: any = await $.tool.call(bash('dbt run -s orders'))
+  expect(plain.deny).toContain('20.0 GiB')
   expect(estimates).toEqual(['orders'])
-  expect(ran).toEqual([])
-  // The same flag written by Claude is not the plugin's to ignore: the command is not estimated.
+  expect(ran).toHaveLength(1)
+})
+
+test('with /target prod, a command is not estimated at the default target: dev and prod are the targets, dev the default', async ($, on) => {
+  const deferred = { enabled: true, favorState: false, mode: 'local', stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] }
+  const { clock, estimates, ran } = await start($, on, { answers: { orders: OVER }, defer: deferred })
+  await $.command.run({ command: 'target', args: 'prod' } as any)
+  const result: any = await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  expect(result.deny).toBeUndefined()
+  expect(result.context.join('\n')).toContain(NOT_ESTIMATED)
+  expect(result.context.join('\n')).not.toContain('would scan')
+  expect(estimates).toEqual([])
+  expect(ran).toHaveLength(1)
+  expect(ran[0]).toMatch(/^dbt run .*--target prod -s orders$/)
+  // With defer off the target alone still moves it.
+  await $.command.run({ command: 'defer', args: 'off' } as any)
+  const targetOnly: any = await $.tool.call(bash('dbt build -s orders'))
+  await clock.settle()
+  expect(targetOnly.deny).toBeUndefined()
+  expect(targetOnly.context.join('\n')).toContain(NOT_ESTIMATED)
+  expect(estimates).toEqual([])
+  expect(ran[1]).toBe('dbt build --target prod -s orders')
+  // Back at the default target, with nothing added, the same command is estimated and held.
+  await $.command.run({ command: 'target', args: 'reset' } as any)
+  const back: any = await $.tool.call(bash('dbt run -s orders'))
+  expect(back.deny).toContain('20.0 GiB')
+  expect(estimates).toEqual(['orders'])
+})
+
+test('a target Claude wrote itself is not estimated either', async ($, on) => {
+  const deferred = { enabled: true, favorState: false, mode: 'local', stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] }
+  const { clock, estimates, ran } = await start($, on, { answers: { orders: OVER }, defer: deferred })
   const own: any = await $.tool.call(bash('dbt run -s customers --target prod'))
   await clock.settle()
   expect(own.deny).toBeUndefined()
   expect(own.context.join('\n')).toContain('it sets its own target, defer state, vars, project or refresh mode')
-  expect(estimates).toEqual(['orders'])
+  expect(estimates).toEqual([])
   expect(ran).toEqual(['dbt run --defer --state /work/prod-state -s customers --target prod'])
 })
 

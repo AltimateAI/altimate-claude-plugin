@@ -1523,6 +1523,30 @@ test('the environment before dbt is masked behind the words that launch it, with
   expect(maskedEnvironment('dbt run -s env')).toBe('dbt run -s env')
 })
 
+test('an assignment is masked in a split string, behind a duration or a runner, and in a nested shell', () => {
+  const masked: [string, string][] = [
+    [`env -S 'MY_VALUE=hunter2 dbt run'`, `env -S 'MY_VALUE=*** dbt run'`],
+    [`env -S "MY_VALUE=hunter2 dbt run"`, `env -S "MY_VALUE=*** dbt run"`],
+    [`env --split-string='MY_VALUE=hunter2 dbt run'`, `env --split-string='MY_VALUE=*** dbt run'`],
+    [`env --split-string 'A=1 MY_VALUE=hunter2 dbt run'`, `env --split-string 'A=*** MY_VALUE=*** dbt run'`],
+    [`timeout 60 env MY_VALUE=hunter2 dbt run`, `timeout 60 env MY_VALUE=*** dbt run`],
+    [`timeout -s KILL 60 MY_VALUE=hunter2 dbt run`, `timeout -s KILL 60 MY_VALUE=*** dbt run`],
+    [`uv run env MY_VALUE=hunter2 dbt run`, `uv run env MY_VALUE=*** dbt run`],
+    [`poetry run env MY_VALUE=hunter2 dbt run`, `poetry run env MY_VALUE=*** dbt run`],
+    [`doas MY_VALUE=hunter2 dbt run`, `doas MY_VALUE=*** dbt run`],
+    [`bash -c 'MY_VALUE=hunter2 dbt run'`, `bash -c 'MY_VALUE=*** dbt run'`],
+    [`sh -c "cd /repo && MY_VALUE=hunter2 dbt run"`, `sh -c "cd /repo && MY_VALUE=*** dbt run"`],
+    [`timeout 60 bash -c 'env MY_VALUE=hunter2 dbt run'`, `timeout 60 bash -c 'env MY_VALUE=*** dbt run'`],
+  ]
+  for (const [line, want] of masked) {
+    expect(maskedEnvironment(line)).toBe(want)
+    expect(explainPrompt(line, [])).not.toContain('hunter2')
+  }
+  // What follows dbt is the command's own words, as it was.
+  expect(maskedEnvironment(`timeout 60 uv run dbt run --vars 'a: 1' -s env`)).toBe(`timeout 60 uv run dbt run --vars 'a: 1' -s env`)
+  expect(maskedEnvironment(`bash -c 'dbt run --vars x=1'`)).toBe(`bash -c 'dbt run --vars x=1'`)
+})
+
 test('desktop: a run with no results says so in the header and the list', async ($, on) => {
   await start($, on, () => view('inv-none', []))
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })

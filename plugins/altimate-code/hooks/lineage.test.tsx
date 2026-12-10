@@ -2768,6 +2768,14 @@ test("the pane's MCP column trace that never answers is given up on, and the CLI
   expect(debug.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
 })
 
+test('a cd to a Windows drive path is absolute, not joined to the folder before it', () => {
+  expect(commandDir("cd 'C:\\proj'", '/repo')).toBe('C:/proj')
+  expect(commandDir('cd C:/proj', '/repo')).toBe('C:/proj')
+  expect(commandDir('cd sub && cd C:\\proj && cd models', '/repo')).toBe('C:/proj/models')
+  expect(commandDir('cd c:\\a', '/repo')).toBe('c:/a')
+  expect(commandDir('cd sub', '/repo')).toBe('/repo/sub')
+})
+
 test('each cd in a command moves the folder it reads from, after any separator or blank line', () => {
   expect(commandDir('cd a && cd "b c"; cd /abs\n  cd rel', '/repo')).toBe('/abs/rel')
   expect(commandDir('ls;\n\n   cd models | cat', '/repo')).toBe('/repo/models')
