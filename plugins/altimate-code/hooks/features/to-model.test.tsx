@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { parseDbtCommand } from '../dbt-command'
 import { cells } from '../query-wide'
-import { bashDropped, bashGate, mentionedPaths, runDir, selectsModel } from './to-model'
+import { mentionedPaths, runDir, selectsModel } from './to-model'
 
 const ROOT = '/repo'
 const SQL = 'select o.id, c.name from analytics.public.orders o join "PUBLIC"."CUSTOMERS" c on c.id = o.customer_id join raw.events e on e.id = o.id'
@@ -22,7 +22,7 @@ const PANE = {
   props: { title: 'Raw SQL to dbt model', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
-type Setup = { holdRun?: Promise<void>; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdSecondBash?: Promise<void>; shell?: { at: string }; holdRoot?: () => Promise<void> | undefined; holdMap?: Promise<void>; writes?: (command: string) => Record<string, string> | undefined; removes?: (command: string) => string[] }
+type Setup = { holdRun?: Promise<void>; refuse?: (command: string) => boolean; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdSecondBash?: Promise<void>; shell?: { at: string }; holdRoot?: () => Promise<void> | undefined; holdMap?: Promise<void>; writes?: (command: string) => Record<string, string> | undefined; removes?: (command: string) => string[] }
 
 /** A session with a CLI that answers dbt_map_relations, a file at /repo/q.sql, and the prompts the mod submits. */
 async function start($: any, on: any, setup: Setup = {}) {
@@ -75,6 +75,7 @@ async function start($: any, on: any, setup: Setup = {}) {
   if (setup.shell) on('session.cwd', () => ({ value: setup.shell!.at }))
   let bashCalls = 0
   on('tool.call', async (_: unknown, e: any) => {
+    if (e.tool === 'Bash' && setup.refuse?.(e.command)) return { deny: 'refused by a later check' }
     if (e.tool === 'Bash' && setup.holdBash) await setup.holdBash
     if (e.tool === 'Bash' && ++bashCalls === 2 && setup.holdSecondBash) await setup.holdSecondBash
     if (e.tool === 'Bash') Object.assign(disk, setup.writes?.(e.command))
@@ -914,17 +915,25 @@ for (const [kind, write] of WRITES) {
 }
 
 test('a call a later gate refused leaves no snapshot: the same command without a call id then reads its own', async ($, on) => {
-  const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: 'select 1' }, exists: [MODEL_FILE], bash: { stdout: '' }, writes: command => (command.startsWith('echo changed') ? { [MODEL_FILE]: MODEL_TEXT } : undefined) })
+  // The first `cat` is refused after /to-model's gate took its snapshot; the second runs.
+  let refusals = 0
+  const reading = 'cat models/marts/order_totals.sql'
+  const { clock } = await start($, on, {
+    mappings: CLEAN,
+    reads: { [MODEL_FILE]: 'select 1' },
+    exists: [MODEL_FILE],
+    bash: { stdout: '' },
+    refuse: command => command === reading && refusals++ === 0,
+    writes: command => (command.startsWith('echo changed') ? { [MODEL_FILE]: MODEL_TEXT } : undefined),
+  })
   await run($, 'order_totals q.sql')
   await clock.settle()
   // No call id: the call is told apart by its command text.
-  const reading = { tool: 'Bash' as const, command: 'cat models/marts/order_totals.sql' } as any
-  // Its gate took a snapshot of the model as it was, and another gate then refused the call.
-  await bashGate($ as any, reading)
-  await bashDropped($ as any, reading)
+  expect(await $.tool.call({ tool: 'Bash', command: reading })).toHaveProperty('deny')
+  await clock.settle()
   // Something else changes the model; the same command then runs and only reads it.
   await $.tool.call({ tool: 'Bash', command: 'echo changed' })
-  await $.tool.call(reading)
+  await $.tool.call({ tool: 'Bash', command: reading })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: '● Writing order_totals.sql…' })).toBeDefined()
