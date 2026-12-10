@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, PluginOptions, Register, RenderElement, ToolCallInput, ToolCallResult } from 'claude-code'
-import type { AnswerModel, Busy, CheckView, ColumnLineage, ColumnReachView, CommentsState, CommentsThread, CostState, CteProfileState, CteRow, CteTier, DeferState, DocsCandidate, DocsCoverageView, DocsGroup, DocsState, DoctorCheck, DoctorView, Expanded, FailureView, Form, GraphNode, HealthInsight, HealthState, IntegrationsStatus, LineageFocus, LineageGraph, PlanImpactView, Provider, ProviderId, QueryResult, RunRecord, SavedQuery, SqlGraphState, SqlGraphView, TaskSummaryView, ToModelState, WarehouseView, WorkspaceChoice } from '../types'
+import type { AnswerModel, Busy, CheckView, ColumnLineage, ColumnReachView, CommentsState, CommentsThread, CostState, CteProfileState, CteRow, CteTier, DeferState, DocsCandidate, DocsCoverageView, DocsGroup, DocsState, DoctorCheck, DoctorView, Expanded, FailureView, Form, GraphNode, HealthInsight, HealthState, IntegrationsStatus, LineageFocus, LineageGraph, PlanImpactView, Provider, ProviderId, QueryResult, RunRecord, SavedQuery, SqlGraphState, SqlGraphView, TaskSummaryView, ToModelState, WarehouseView, WorkspaceChoice, SavingsConnection, SavingsFinding, SavingsFixLine, SavingsKept, SavingsPlatform, SavingsView, SavingsWarehouseRef } from '../types'
 import { CLI_NAMES, compareVersions, fileUriPath, isPreviewBuild, MIN_ALTIMATE_CODE, MISSING_BINARY, NOT_FOUND, parseJson, parseVersion, persistedPath, textOf } from './altimate-cli'
 import { type DbtInvocation, parseDbtCommand } from './dbt-command'
 import { budgetHistory, causeLine, cellText, columnDrift, columnWidths, type DbtCommand, dbtCommands, dbtPieces, dbtVerdict, debugInfo, doctorNote, dropOldest, envNames, explainPrompt, failuresFrom, failuresFromText, failureTouches, fitSaved, fixPrompt, flagOf, HEALTH_SCRATCH, heldRedactions, isVersioned, labelled, listedFiles, listedNames, logErrors, modelContext, modelContextNote, modelPaths, nodeForFile, PROFILES_UNREADABLE, profilesDirOf, profilesError, projectDirOf, projectPaths, redactionValues, redactValues, replayArgv, RUN_VERBS, sameFailure, savedRows, SCRATCH_TARGET, scrubDbt, setRedactions, sha256Hex, showArgument, showBody, showPreview, stripAnsi, targetFolder, targetPath, textTable, undocumentedByEdit, versionInfo, whenText, withoutDropped } from './dbt-mods-core'
@@ -25,6 +25,13 @@ import { cellFit, clampOffset, columnsLabel, drawRow, lastOffset, recordLines, R
 import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
 import { blanked, bracketNames, cellWidth, CLAUSE, clip, collapseBlankLines, columnSources, cteSpan, cutNote, fitMiddle, flowRows, flowSummary, type Fold, foldGraph, nameKey, paneBudget, plain, plainLines, shortPath, sourceText, tableLines, windowOf, wrapSql } from './sql-graph-view'
 import { workspaceModsShown } from './workspace-mods'
+import { changedSettings, comparable, configLabel, configOf, covers, fillUnknown, learns, loadConfig } from './savings-config'
+import { checksNotRun, HOSTED_CHECK_COUNT, LOCAL_CHECK_COUNT } from './savings-checks'
+import { FIX_PREFIX, fixChanged, fixConfig, fixKey, fixProgress, isFixRecord, readsAllKnown, sameWorkspace, type FixRecord } from './savings-fixes'
+import { amount, cleanText, cleanTree, combinedTotal, compared, dollars, isWarehouse, known as savingsKnown, limitedText, OBSERVED_NOTE, oneLine, PLATFORM_NAME, PLATFORMS, range, resourceKey, size, windowDays } from './savings-format'
+import { savingsReportHtml } from './savings-report'
+import { type ConnectionFacts, dbtFlag, dbtInline, dbtMovesFirst, dbtRunOf, factsOfConnections, findingOn, identityOf, parseWarehouseList, readYaml, refOfConnection, refOfProfile, rowNote, scopeOf, sqlCallOf, withFacts } from './savings-rows'
+import { BAND_READ_LIMIT, type Baseline, baselineKey, BUSY_UNKNOWN, busyFor, busyOf, checkedText, checkName, checksNotRunCount, type Claim, COMPUTE_WORDS, CONNECTION_NAME, dayOf, errorText, explain, findingCount, fitLine, FIX_KEEP_MS, fixLinesOf, fixRequest, isDatabricksConfig, isDatabricksPath, isSourceBuild, KEEP_MS, keptViews, keyOf, kindOf, LIST_BUDGET_MS, liveKept, loadBaseline, LOCAL_ONLY, mentions, nothingFound, PANE_SIZE, paneTitle, PERSON_ORIGINS, releaseOf, replacedKeys, REPORT_PREFIX, RUN_BUDGET_MS, runsDatabricksCompute, sameAccount, sameResource, SAVINGS_INSTALL, SAVINGS_MIN_ALTIMATE_CODE, savingsArgs, type SavingsChecked, savingsStatusText, savingsSummary, type SavingsTarget, shownName, SIGNUP_URL, SLIM_WIDTH, slimFindings, slimTitle, smallerLine, STILL_READING_BUSY, stillReading, supportsSavings, targetsFor, targetsKnown, type ToolMetadata, type ToolRow, TOOLS, type ToolWarehouse, tooOldCli, toView, unpriced, VERSION_TIMEOUT_MS, withLatestRow, savingsEditReadsBefore } from './features/savings-pure'
 
 // The commands and panes this module registers, named here so each registration reads its own name.
 export const CHECK_PANE = 'altimate-check'
@@ -49,7 +56,10 @@ export const TO_MODEL_PANE = 'altimate-to-model'
 
 // The altimate CLI as both halves of the plugin call it.
 
-/** Runs the altimate CLI under the first name that is installed; 90 s unless the caller says otherwise. */
+/**
+ * Runs the altimate CLI under the first name that is installed; 90 s unless the caller says otherwise.
+ * `env` is set over the session's environment for this run only.
+ */
 export async function runAltimate($: EngineInterface, args: string[], timeoutMs = 90_000, env?: Record<string, string>) {
   let lastError: unknown = null
   for (const bin of CLI_NAMES) {
@@ -155,8 +165,13 @@ export type RunToolOptions = {
    * before it adds `--allow-write` itself.
    */
   write?: boolean
-  /** Variables set for the CLI process (CLI route only, so a call that sets them never goes over MCP). */
+  /** Variables set for a CLI run (`cliOnly`), over the session's environment. */
   env?: Record<string, string>
+  /**
+   * Run the tool in the CLI's own process (`--no-daemon`). A reused tool daemon keeps the environment
+   * it started with, so a run that sets `env` for itself must not be served by one.
+   */
+  noDaemon?: boolean
 }
 
 /**
@@ -167,7 +182,8 @@ export type RunToolOptions = {
  */
 export async function runTool($: EngineInterface, name: string, args: Record<string, unknown>, options: RunToolOptions = {}) {
   const { until, write = false } = options
-  const cliOnly = options.cliOnly === true || write || options.env !== undefined
+  // An environment or a daemon bypass is only honoured by the CLI: the MCP server would drop both silently.
+  const cliOnly = options.cliOnly === true || write || options.noDaemon === true || options.env !== undefined
   // With a deadline, nothing starts once it has passed, and the CLI is stopped at it.
   const left = async () => {
     let ms = TOOL_TIMEOUT_MS
@@ -220,7 +236,7 @@ export async function runTool($: EngineInterface, name: string, args: Record<str
       serverName = null
     }
   }
-  const argv = ['tool', 'run', name, '--args', JSON.stringify(args), '--json', ...(write ? ['--allow-write'] : [])]
+  const argv = ['tool', 'run', name, '--args', JSON.stringify(args), '--json', ...(write ? ['--allow-write'] : []), ...(options.noDaemon ? ['--no-daemon'] : [])]
   const result = await runAltimate($, argv, await left(), options.env)
   if ((result as { isStdoutTruncated?: boolean }).isStdoutTruncated) {
     return { metadata: null as any, text: `${name}'s answer was larger than the 4 MiB a plugin can read`, ok: false }
@@ -233,9 +249,13 @@ export async function runTool($: EngineInterface, name: string, args: Record<str
   }
   // A crash, or a failure the CLI prints as plain text, has no answer object: its first line is what to show.
   // An answer cut off mid-JSON is no message, so only what the CLI printed to stderr is shown for it.
+  // The whole output also comes back as `raw` (an altimate-code too old to have the command prints its
+  // usage instead of an answer), so the caller can say what went wrong.
   const out = result.stdout.trim()
-  const said = data && typeof data === 'object' ? '' : ((out.startsWith('{') ? '' : out) || String(result.stderr ?? '').trim()).split('\n')[0]!.slice(0, 500)
-  return { metadata: (data?.metadata ?? null) as any, text: data?.output ?? said, ok: result.exitCode === 0 && data?.status !== 'error' }
+  const answered = data && typeof data === 'object'
+  const said = answered ? '' : ((out.startsWith('{') ? '' : out) || String(result.stderr ?? '').trim()).split('\n')[0]!.slice(0, 500)
+  const raw = answered ? undefined : `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim().slice(0, 4000)
+  return { metadata: (data?.metadata ?? null) as any, text: data?.output ?? said, ok: result.exitCode === 0 && data?.status !== 'error', raw }
 }
 
 /** A call the server refused because the workspace has no credits left: what to tell the person, and the page that fixes it when one is known. */
@@ -428,7 +448,7 @@ export function featureUsed($: EngineInterface, feature: Feature, outcome: Usage
 // Each part is set by its owner; setting one draws the whole line again.
 
 /** The features, in the order the plugin calls them (the "features: the one place that calls them" section calls each by name in this order). */
-export const FEATURE_IDS = ['runs', 'defer', 'toModel', 'comments', 'cost', 'health', 'sqlGraph', 'docs', 'cteProfile'] as const
+export const FEATURE_IDS = ['runs', 'defer', 'toModel', 'comments', 'cost', 'health', 'sqlGraph', 'docs', 'cteProfile', 'savings'] as const
 export type FeatureId = (typeof FEATURE_IDS)[number]
 export type StatusPartId = 'integrations' | 'altimateCode' | FeatureId
 
@@ -6681,6 +6701,1210 @@ export async function cteProfileReadOrEditAfter($: EngineInterface, e: FileCall,
 export const cteProfileEditReadsBefore = false
 
 // ---------------------------------------------------------------------------
+// feature: savings
+// ---------------------------------------------------------------------------
+
+// Savings: /savings checks the Databricks and Snowflake connections altimate-code has for savings with
+// Altimate's rules.
+//
+// The check is altimate-code's `finops_databricks_savings` or `finops_snowflake_savings` tool: it measures
+// each resource's usage with the person's own connection, and altimate-core decides what qualifies, what it
+// saves, and what each flagged warehouse would cost instead. This feature only asks for it and draws the
+// answer, with telemetry off for that run, so nothing about the run reaches Altimate.
+//
+// A run queries the person's warehouse and can start a stopped one, which costs them money, so nothing here
+// runs the check unless they asked: the status line, the notes under tool rows and the pane all read the
+// last answer, kept on this machine for seven days.
+
+const SAVINGS_COMMAND = 'savings'
+const SAVINGS_PANE = 'altimate-savings'
+
+const reportsAtom = atom({ plugin: 'altimate-code', key: 'savingsReports' } as const, {} as Record<string, SavingsKept>, { shape: 'savings-reports-1' })
+
+const busyAtom = atom({ plugin: 'altimate-code', key: 'savingsBusy' } as const, null as { label: string; detail: string; carryover?: boolean } | null)
+
+// A refusal about no one platform (a connection name that is neither) carries none.
+const messagesAtom = atom({ plugin: 'altimate-code', key: 'savingsMessages' } as const, [] as { platform: SavingsPlatform | null; text: string; recovery: string }[])
+
+const bandAtom = atom({ plugin: 'altimate-code', key: 'savingsBand' } as const, null as { text: string } | null)
+
+// The alternative pressed in the pane's what-if row: which warehouse, and which choice.
+// A warehouse id can repeat across the workspaces one connection reads, and two connections can list the same
+// warehouse: the pressed choice keeps its connection and workspace too.
+const whatIfAtom = atom({ plugin: 'altimate-code', key: 'savingsWhatIf' } as const, null as { connection: string | null; workspaceId: string | null; resourceId: string; label: string } | null)
+
+const connectionsAtom = atom({ plugin: 'altimate-code', key: 'savingsConnections' } as const, null as SavingsConnection[] | null)
+
+const rowsAtom = atom({ plugin: 'altimate-code', key: 'savingsRows' } as const, {} as Record<string, SavingsWarehouseRef>)
+
+const sharedAtom = atom({ plugin: 'altimate-code', key: 'savingsShared' } as const, null as { text: string } | null)
+
+const savingsExpandedAtom = atom({ plugin: 'altimate-code', key: 'savingsExpanded' } as const, false as boolean)
+
+// Each run takes a number; /clear, a resume or a reload moves it on, so a run still waiting on
+// its warehouse when the conversation changed never writes its report into the new one.
+let generation = 0
+
+let savingsLastAsked: string | null = null
+
+// The conversation's number: a /clear, a resume or a logout starts the next. What a press or a tool call writes into
+// the conversation (the prompt box, the band, a toast) is dropped once it moved on. A run starting does not move it.
+let conversation = 0
+
+// The once-a-session offer of /savings when the session first touches Databricks config.
+let offered = false
+
+// While Claude is working a finished run says nothing: its result is on the status line and in the pane,
+// and a notice waits for the turn's end.
+let turnRunning = false
+
+let heldNotices: string[] = []
+
+// The check claimed or running, with what it was asked for: from the moment /savings or a press decides to start
+// one, with no await between that decision and this claim, until its run ends or a /clear drops it. Starting a run
+// is decided here, not from the running flag in `$.state`, which only draws the pane and the status line: a hook's
+// read of that flag can answer as it was when the hook started.
+let claim: Claim | null = null
+
+/**
+ * Lets go of the claim if `mine` still holds it: when its run ends, and when a step before its run fails, since no
+ * run was started to let go of it then.
+ */
+const letGo = (mine: object) => {
+  if (claim === mine) claim = null
+}
+
+/** For a step before a run starts: lets go of `mine`'s claim if the step fails, and fails as it did. */
+const letGoOnFailure = (mine: object) => (error: unknown): never => {
+  letGo(mine)
+  throw error
+}
+
+/**
+ * Each flagged warehouse's state is kept the first time a run flags it. A later run that finds its
+ * size or type changed reports its observed spend a month then and now, from the two windows' billed
+ * cost. The windows are different weeks, so a change in workload moves the amounts too: they are not a
+ * saving measured with the workload held constant.
+ */
+export async function trackChanges(
+  $: EngineInterface,
+  view: SavingsView,
+  warehouses: ToolWarehouse[],
+  today: string,
+  live: () => boolean = () => true,
+): Promise<SavingsView['changes']> {
+  // Without the connection's name one connection's baselines could be read as another's, so none are kept.
+  const connection = view.connection
+  if (!connection) return []
+  const flaggedWarehouses = view.findings.filter(one => isWarehouse(one.resourceType))
+  const several = view.checked.workspaces > 1
+  const changes: SavingsView['changes'] = []
+  const seen = new Set<string>()
+  for (const warehouse of warehouses) {
+    // Across several workspaces an id is only unique with its workspace: without one, nothing is compared.
+    if (several && !warehouse.workspace_id) continue
+    const key = baselineKey(view.platform === 'snowflake' ? keyOf(view) : connection, warehouse)
+    // A warehouse listed twice is compared once, not with the baseline its first listing just wrote.
+    if (seen.has(key)) continue
+    seen.add(key)
+    const storedPending = $.store.get(key)
+    const stored = loadBaseline(await storedPending.catch(() => undefined))
+    // A /clear while the baselines were read: this run keeps nothing.
+    if (!live()) return []
+    const now = configOf(warehouse)
+    // A cost the answer did not give is no amount: no line is drawn from it, and a baseline keeps it unknown.
+    const windowCost = savingsKnown(warehouse.window_cost) ? Number(warehouse.window_cost) : null
+    // Only a setting both runs read can have changed, and the line names only those.
+    const changed = stored ? changedSettings(stored.config, now) : []
+    // The baseline is one run's read: its settings, date and cost all come from that run, so a setting is never
+    // paired with another run's spend. A run that reads every setting and the cost it knew, finds none changed and
+    // reads one more (a setting, or the cost) replaces it whole; any other run leaves it as it was.
+    const baseline = { date: today, config: now, windowCost, days: windowDays(view.window) }
+    const readsAll = stored && covers(stored.config, now) && (stored.windowCost === null || windowCost !== null)
+    const readsMore = stored && (learns(stored.config, now) || (stored.windowCost === null && windowCost !== null))
+    if (stored && changed.length === 0 && readsAll && readsMore) {
+      const setPending = $.store.set(key, baseline satisfies Baseline)
+      await setPending.catch(() => undefined)
+    }
+    // A cost the answer did not give, then or now, is not shown as $0: the change goes unremarked.
+    if (stored && changed.length > 0 && stored.windowCost !== null && windowCost !== null) {
+      const named = comparable(stored.config, now)
+      changes.push({
+        resourceId: warehouse.id,
+        workspaceId: warehouse.workspace_id ?? null,
+        // Names repeat across workspaces, so with several read the line names its own.
+        name: `${shownName(warehouse.name, warehouse.id)}${several ? ` (workspace ${oneLine(warehouse.workspace_id)})` : ''}`,
+        from: configLabel(stored.config, named),
+        to: configLabel(now, named),
+        since: stored.date,
+        monthlyBefore: (stored.windowCost * 30) / (stored.days ?? windowDays(view.window)),
+        monthlyNow: (windowCost * 30) / windowDays(view.window),
+      })
+    }
+    // The finding's warehouse, matched as a drafted fix's is (`sameWorkspace`): with one workspace read, a side that
+    // names no workspace matches, but two that name different ones do not.
+    const isFlagged = flaggedWarehouses.some(one => one.resourceId === warehouse.id && sameWorkspace(warehouse.workspace_id, one.workspaceId, several))
+    if (!stored && isFlagged) {
+      const setPending = $.store.set(key, baseline satisfies Baseline)
+      await setPending.catch(() => undefined)
+    }
+  }
+  return changes
+}
+
+/** A notice now, or at the end of the turn when Claude is working: a finished run does not interrupt it. */
+function notify($: EngineInterface, text: string) {
+  if (turnRunning) heldNotices.push(text)
+  else $.ui.toast(cleanText(text))
+}
+
+/** The session's project folder; null where there is no session to ask. */
+async function savingsSessionRoot($: EngineInterface): Promise<string | null> {
+  return Promise.resolve()
+    .then(() => $.session.root())
+    .catch(() => null)
+}
+
+/** The answers of this project's connections still within their seven days, with what has run out dropped from the store. */
+async function loadKept($: EngineInterface) {
+  const now = await $.clock.now()
+  const kept: Record<string, SavingsKept> = {}
+  // The store is shared by every project on the machine: another project's answer stays out of this one.
+  const facts = await configuredFacts($)
+  const root = await savingsSessionRoot($)
+  const belongsHere = (view: SavingsView) => view.identity === identityOf(view.platform, view.connection ? facts[view.connection] : undefined, root)
+  const keysPending = $.store.keys()
+  const keys = await keysPending.catch(() => [] as string[])
+  for (const key of keys) {
+    if (key.startsWith(REPORT_PREFIX)) {
+      const valuePending = $.store.get(key)
+      const value = (await valuePending.catch(() => undefined)) as SavingsKept | undefined
+      const usable = value && typeof value.savedAt === 'number' && now - value.savedAt < KEEP_MS && Array.isArray(value.view?.findings) && Array.isArray(value.view?.inventory) && Array.isArray(value.view?.fixes) && typeof value.view?.identity === 'string'
+      if (!usable) {
+        const deletePending = $.store.delete(key)
+        await deletePending.catch(() => undefined)
+      } else if (belongsHere(value.view)) kept[key.slice(REPORT_PREFIX.length)] = value
+    } else if (key.startsWith(FIX_PREFIX)) {
+      const fixPending = $.store.get(key)
+      const fix = await fixPending.catch(() => undefined)
+      if (!isFixRecord(fix) || now - Date.parse(fix.date) > FIX_KEEP_MS) {
+        const deletePending = $.store.delete(key)
+        await deletePending.catch(() => undefined)
+      }
+    }
+  }
+  await update($, reportsAtom, () => kept)
+}
+
+async function savingsDrawStatus($: EngineInterface) {
+  const reports = await read($, reportsAtom)
+  const connections = await read($, connectionsAtom)
+  const busy = !!(await read($, busyAtom))
+  const now = await $.clock.now()
+  const text = savingsStatusText(reports, connections, busy, now)
+  await setStatusPart($, 'savings', text && cleanText(text)).catch(() => undefined)
+}
+
+/** What the config files say about each connection. Only that is taken from them: they hold credentials. */
+async function configuredFacts($: EngineInterface): Promise<Record<string, ConnectionFacts>> {
+  const homePending = $.env.get('HOME')
+  const home = await homePending.catch(() => undefined)
+  const root = await savingsSessionRoot($)
+  const facts: Record<string, ConnectionFacts> = {}
+  // The project's file wins over the global one, as altimate-code reads them.
+  for (const dir of [home, root]) {
+    if (!dir) continue
+    const readPending = $.fs.read(`${dir}/.altimate-code/connections.json`)
+    Object.assign(facts, factsOfConnections(String((await readPending.catch(() => '')) ?? '')))
+  }
+  return facts
+}
+
+/** altimate-code's connections, from its own list; null when it could not say. Reads config and reaches no warehouse. */
+async function listConnections($: EngineInterface): Promise<SavingsConnection[] | null> {
+  const startedAt = await $.clock.now()
+  const until = startedAt + LIST_BUDGET_MS
+  const result = await runTool($, 'warehouse_list', {}, { cliOnly: true, until, env: LOCAL_ONLY, noDaemon: true }).catch(() => null)
+  // The tool reports its own failure in its metadata, with an answer that would read as no connections.
+  if (!result?.ok || (result.metadata as { error?: unknown } | null)?.error) return null
+  const connections = withFacts(parseWarehouseList(String(result.text ?? '')), await configuredFacts($))
+  await update($, connectionsAtom, () => connections)
+  return connections
+}
+
+/** At session start: which platforms could be checked, for the status line. Runs no check. */
+async function detectPlatforms($: EngineInterface) {
+  const mine = generation
+  const printed = await runAltimate($, ['--version'], VERSION_TIMEOUT_MS, LOCAL_ONLY).catch(() => null)
+  // An altimate-code too old for assessment mode is not started at all, as for the check itself.
+  const release = printed ? releaseOf(printed) : null
+  if (!release || !supportsSavings(release) || mine !== generation) return
+  await listConnections($)
+  if (mine === generation) await savingsDrawStatus($)
+}
+
+async function savingsOpenPane($: EngineInterface) {
+  const title = paneTitle(await read($, connectionsAtom))
+  const openPending = $.ui.open({ id: SAVINGS_PANE, title, ...PANE_SIZE, focus: true, closeOnEscape: true })
+  return openPending.catch(() => null)
+}
+
+/** What became of each fix drafted on this connection, as of this run, noting the run that first sees a change. */
+async function fixesFor($: EngineInterface, view: SavingsView, today: string, live: () => boolean = () => true): Promise<SavingsFixLine[]> {
+  const lines: SavingsFixLine[] = []
+  const prefix = `${FIX_PREFIX}${keyOf(view)}:`
+  const keysPending = $.store.keys()
+  const keys = await keysPending.catch(() => [] as string[])
+  for (const key of keys) {
+    if (!key.startsWith(prefix)) continue
+    const heldPending = $.store.get(key)
+    const held = await heldPending.catch(() => undefined)
+    // The key is checked whole: a connection named `a` does not read the fixes of one named `a:b`.
+    if (!isFixRecord(held) || held.platform !== view.platform || fixKey(keyOf(view), held) !== key) continue
+    const changed = fixChanged(held, view)
+    let fix = held
+    if (changed === true && !held.changedSeen) fix = { ...held, changedSeen: today }
+    // A run that cannot tell leaves the day as it was, and so does one that did not read every setting the fix
+    // knows: the change it saw may be in the one this run did not read.
+    if (changed === false && held.changedSeen && readsAllKnown(held, view)) {
+      const { changedSeen: _gone, ...rest } = held
+      fix = rest
+    }
+    // The line compares this run with what the draft knew. A setting the draft did not read stays unread: the
+    // change most likely to have happened since is the fix itself, so a later read is not what it was drafted against.
+    const line = fixProgress(fix, view)
+    // A /clear while the fixes were read: this run writes nothing back.
+    if (!live()) return []
+    if (fix !== held) {
+      const setPending = $.store.set(key, fix)
+      await setPending.catch(() => undefined)
+    }
+    lines.push(line)
+  }
+  return lines
+}
+
+/** One platform's check: its answer, or why there is none. Null when the conversation moved on. */
+async function checkOne($: EngineInterface, target: SavingsTarget, connections: readonly SavingsConnection[] | null, until: number, live: () => boolean): Promise<SavingsChecked | null> {
+  const { platform, connection } = target
+  try {
+    // Typing /savings is the user's go-ahead, which the tool asks for before it queries the warehouse.
+    const result = await runTool($, TOOLS[platform], savingsArgs(connection), { cliOnly: true, until, env: LOCAL_ONLY, noDaemon: true })
+    if (!live()) return null
+    const metadata = result.metadata as ToolMetadata | null
+    const view = toView(metadata, platform)
+    if (!view) {
+      // The CLI's text is only the first line of what it printed; an old altimate-code is told by its whole usage.
+      const raw = ('raw' in result ? result.raw : '') || ''
+      // The CLI's reason is text; anything else is read as text too, never as a script error.
+      return { platform, why: explain(errorText((metadata?.error === undefined || metadata.error === null || metadata.error === '' ? (tooOldCli(raw) ? raw : result.text || raw) : metadata.error) || 'no answer'), connection, platform, kindOf(connection, connections)) }
+    }
+    const checkedAt = await $.clock.now()
+    const today = dayOf(checkedAt)
+    if (!live()) return null
+    view.scope = scopeOf(platform, connections?.find(one => one.name === view.connection), view.connection)
+    view.identity = identityOf(platform, view.connection ? (await configuredFacts($))[view.connection] : undefined, await savingsSessionRoot($))
+    if (!live()) return null
+    view.changes = await trackChanges($, view, metadata?.warehouses ?? [], today, live)
+    if (!live()) return null
+    view.fixes = await fixesFor($, view, today, live)
+    if (!live()) return null
+    // A drafted fix says what became of that warehouse; the older "since first flagged" line would repeat it. A fix
+    // matches its own warehouse's line by id and workspace (`sameWorkspace`): one that names another workspace is
+    // another warehouse, whose line stays.
+    const several = view.checked.workspaces > 1
+    view.changes = view.changes.filter(
+      change => !view.fixes.some(fix => isWarehouse(fix.resourceType) && fix.resourceId === change.resourceId && sameWorkspace(change.workspaceId, fix.workspaceId, several)),
+    )
+    return live() ? { view } : null
+  } catch (error) {
+    if (!live()) return null
+    return {
+      platform,
+      why: MISSING_BINARY.test(String(error))
+        ? {
+            text: 'altimate-code is not installed.',
+            recovery: `Install it (\`${SAVINGS_INSTALL}\`), add a ${targetsKnown(connection, connections) ? PLATFORM_NAME[platform] : 'Databricks or Snowflake'} connection, then run /savings again.`,
+          }
+        : explain(String(error), connection, platform, kindOf(connection, connections)),
+    }
+  }
+}
+
+/**
+ * Runs the check the person asked for, under the claim it was started with. Only `/savings` and the buttons they
+ * press come here. A /clear or a session end since the claim (even in the same tick, before this scheduled run
+ * started) dropped it, so a late run never lands in the new conversation.
+ */
+async function runCheck($: EngineInterface, mine: Claim) {
+  if (claim !== mine) return
+  const asked = mine.asked
+  const at = ++generation
+  const live = () => at === generation
+  savingsLastAsked = asked
+  offered = true
+  // Every write of this run lands only while it is current, checked inside the write, and every notice only
+  // then: a /clear at any await below leaves the new conversation's state as the clear left it.
+  const refuse = async (platform: SavingsPlatform | null, name: string, why: { text: string; recovery: string }) => {
+    await update($, messagesAtom, now => (live() ? [{ platform, ...why }] : now))
+    if (live()) notify($, `${name.charAt(0).toUpperCase()}${name.slice(1)}: ${why.text} ${why.recovery}`)
+  }
+  try {
+    // Every run opens slim again, whether it answers or is refused.
+    await update($, savingsExpandedAtom, now => (live() ? false : now))
+    await update($, messagesAtom, now => (live() ? [] : now))
+    await update($, bandAtom, now => (live() ? null : now))
+    await update($, sharedAtom, now => (live() ? null : now))
+    if (!live()) return
+    await savingsDrawStatus($)
+    const startedAt = await $.clock.now()
+    const until = startedAt + RUN_BUDGET_MS
+    const knownConnections = await read($, connectionsAtom)
+    if (!live()) return
+    // A CLI that cannot be started at all goes to the install message below; one that does not answer is unreadable.
+    const printed = await runAltimate($, ['--version'], VERSION_TIMEOUT_MS, LOCAL_ONLY).catch(error => {
+      if (MISSING_BINARY.test(String(error))) throw error
+      return { stdout: '', stderr: '' }
+    })
+    if (!live()) return
+    // A source build prints `local`, whatever version a runtime note on stderr names; a probe that failed
+    // reads as no version.
+    const source = isSourceBuild(printed)
+    const version = releaseOf(printed)
+    if (source || !version || !supportsSavings(version)) {
+      const targets = targetsFor(asked, knownConnections)
+      // A platform is named, and the refusal filed under it, only when the list was read, the run covered that one
+      // alone and the connection asked for is in the list: otherwise it is a guess and could be the wrong one.
+      const one = targetsKnown(asked, knownConnections) && targets.length === 1
+      const name = one ? checkName(targets) : 'savings check'
+      const noCheck = `This altimate-code has no ${name}.`
+      await refuse(
+        one ? targets[0]!.platform : null,
+        name,
+        source
+          ? {
+              text: noCheck,
+              recovery: `It is a source build, which does not show whether it has assessment mode; use a released altimate-code ${SAVINGS_MIN_ALTIMATE_CODE} or later, then run /savings again.`,
+            }
+          : version
+            ? isPreviewBuild(version)
+              ? {
+                  text: noCheck,
+                  recovery: `It is a preview build (${version}), which does not show whether it has assessment mode; use a released altimate-code ${SAVINGS_MIN_ALTIMATE_CODE} or later, then run /savings again.`,
+                }
+              : { text: noCheck, recovery: `It is ${version}; update it to ${SAVINGS_MIN_ALTIMATE_CODE} or later (\`altimate upgrade\`), then run /savings again.` }
+            : {
+                text: "altimate-code's version could not be read, so the savings check was not started.",
+                recovery: `Run \`altimate --version\` in a terminal: if it prints no version, or one older than ${SAVINGS_MIN_ALTIMATE_CODE}, update altimate-code (\`altimate upgrade\`), then run /savings again.`,
+              },
+      )
+      return
+    }
+    // Asked afresh: a connection added since the session started counts. Only this read's own list can say a
+    // name is not a connection: an older one may predate it.
+    const listedNow = await listConnections($)
+    const connections = listedNow ?? knownConnections
+    if (!live()) return
+    const listed = asked && listedNow ? listedNow.find(one => one.name === asked) : undefined
+    // A name the list does not hold, or holds as another kind, is no connection the check can read: nothing runs.
+    if (asked && listedNow && listed?.platform == null) {
+      const usable = listedNow.filter(one => one.platform !== null).map(one => one.name)
+      await refuse(null, 'savings check', {
+        text: listed ? `altimate-code's connection ${asked} is neither a Databricks nor a Snowflake one.` : `altimate-code has no connection named ${asked}.`,
+        recovery: usable.length > 0 ? `Run /savings for every connection, or /savings <connection> with one of: ${usable.join(', ')}.` : 'Add a Databricks or Snowflake connection to altimate-code, then run /savings again.',
+      })
+      return
+    }
+    const targets = targetsFor(asked, connections)
+    // The tool runs for what is asked: a check with no connection named is the platform its tool reads, but a named
+    // connection the list does not show the kind of is checked as Databricks only as a guess, so nothing names one.
+    const sure = !asked || kindOf(asked, connections)
+    mine.name = sure ? checkName(targets) : 'savings check'
+    await update($, busyAtom, now => (live() ? (sure ? busyFor(targets) : BUSY_UNKNOWN) : now))
+    if (!live()) return
+    mine.reading = true
+    const answers = await Promise.all(targets.map(target => checkOne($, target, connections, until, live))).finally(() => {
+      mine.reading = false
+    })
+    if (!live()) return
+    const now = await $.clock.now()
+    if (!live()) return
+    const notices: string[] = []
+    const refusals: { platform: SavingsPlatform | null; text: string; recovery: string }[] = []
+    const fresh: Record<string, SavingsKept> = {}
+    // The answers the store took: only their earlier answers are deleted from it.
+    const stored: Record<string, SavingsKept> = {}
+    let unsaved = false
+    for (const answer of answers) {
+      if (!answer) continue
+      if ('view' in answer) {
+        const kept: SavingsKept = { savedAt: now, view: answer.view }
+        fresh[keyOf(answer.view)] = kept
+        // Each answer is offered to the store, whether or not an earlier one fit; none after a /clear.
+        if (!live()) return
+        const setPending = $.store.set(`${REPORT_PREFIX}${keyOf(answer.view)}`, kept)
+        const saved = await setPending.then(() => true, () => false)
+        if (saved) stored[keyOf(answer.view)] = kept
+        else unsaved = true
+        notices.push(savingsSummary(answer.view))
+      } else {
+        refusals.push({ platform: sure ? answer.platform : null, ...answer.why })
+        notices.push(`${sure ? `${PLATFORM_NAME[answer.platform]} savings check` : 'Savings check'}: ${answer.why.text} ${answer.why.recovery}`)
+      }
+    }
+    await update($, whatIfAtom, now => (live() ? null : now))
+    await update($, messagesAtom, now => (live() ? refusals : now))
+    if (!live()) return
+    const before = await read($, reportsAtom)
+    if (!live()) return
+    const replaced = replacedKeys(before, fresh)
+    for (const key of replacedKeys(before, stored)) {
+      const deletePending = $.store.delete(`${REPORT_PREFIX}${key}`)
+      await deletePending.catch(() => undefined)
+    }
+    await update($, reportsAtom, kept => (live() ? { ...Object.fromEntries(Object.entries(kept).filter(([key]) => !replaced.includes(key))), ...fresh } : kept))
+    if (unsaved) await update($, sharedAtom, now => (live() ? { text: 'This answer could not be kept on this machine (the plugin store is full): the next session shows the last one that was, if any.' } : now))
+    if (notices.length > 0 && live()) notify($, notices.join(' '))
+  } catch (error) {
+    if (!live()) return
+    const knownConnections = await read($, connectionsAtom)
+    const targets = targetsFor(asked, knownConnections)
+    const platform = targets[0]!.platform
+    if (!live()) return
+    // A platform is named only when the list was read, the run covered that one alone and the connection asked for
+    // is in the list: otherwise it is a guess and could be the wrong one.
+    const one = targetsKnown(asked, knownConnections) && targets.length === 1
+    const why = MISSING_BINARY.test(String(error))
+      ? { text: 'altimate-code is not installed.', recovery: `Install it (\`${SAVINGS_INSTALL}\`), add a ${one ? PLATFORM_NAME[platform] : 'Databricks or Snowflake'} connection, then run /savings again.` }
+      : explain(String(error), asked, platform, kindOf(asked, knownConnections))
+    await refuse(one ? platform : null, one ? checkName(targets) : 'savings check', why)
+  } finally {
+    // A dropped run leaves the running flag as the /clear left it. The claim is let go only once the flag is
+    // cleared, so a run claimed next never has its flag cleared by this one, and is let go even when that write
+    // or the status line fails.
+    try {
+      // A run from before a /clear clears the flag the /clear left for it: no other run can start while it holds
+      // its claim.
+      let carried = false
+      await update($, busyAtom, now => {
+        carried = !!now?.carryover
+        return live() || carried ? null : now
+      })
+      // The flag a /clear left is on the new conversation's status line too: it is redrawn when that flag clears.
+      if (live() || carried) await savingsDrawStatus($)
+    } finally {
+      letGo(mine)
+    }
+  }
+}
+
+/**
+ * A run a button asked for. It can start the warehouse, which bills, so of presses that land together, and of a
+ * press and a typed /savings, only the first to claim starts one.
+ */
+async function startPressedRun($: EngineInterface, asked: string | null, at: number) {
+  // A /clear since the press drops it; a check claimed or running starts nothing more.
+  if (at !== generation) return
+  if (claim) {
+    // A press in the new conversation while a check from before the /clear still reads the warehouse.
+    if (claim.conversation !== conversation) $.ui.toast(stillReading(claim.name))
+    return
+  }
+  const mine: Claim = { asked, conversation }
+  claim = mine
+  const connections = await read($, connectionsAtom).catch(letGoOnFailure(mine))
+  // What "already running" calls this check: no platform until the list is read.
+  mine.name = connections ? checkName(targetsFor(asked, connections)) : 'savings check'
+  await update($, busyAtom, now => (claim === mine ? busyOf(asked, connections) : now)).catch(letGoOnFailure(mine))
+  await runCheck($, mine)
+}
+
+/** Keeps what "saved since" needs: the resource, what it cost a day, and the date. False when it could not be kept. */
+async function rememberFix($: EngineInterface, view: SavingsView, finding: SavingsFinding): Promise<boolean> {
+  const key = fixKey(keyOf(view), finding)
+  const heldPending = $.store.get(key)
+  const held = await heldPending.catch(() => undefined)
+  const config = fixConfig(finding)
+  // Asked again before anything changed: the first draft's date and cost still stand.
+  const heldConfig = isFixRecord(held) && held.config != null ? loadConfig(held.config) : null
+  const sameConfig = isFixRecord(held) && (heldConfig === null ? config === null : config !== null && changedSettings(heldConfig, config).length === 0)
+  if (isFixRecord(held) && sameConfig && (config !== null || held.checkId === finding.checkId)) {
+    // Drafted again by the person, so this row is what the fix is drafted against now: a setting the first draft
+    // did not read takes its value. A later run never fills one (its read may be the fix, applied since).
+    const filled = heldConfig && config ? fillUnknown(heldConfig, config) : heldConfig
+    if (filled === heldConfig) return true
+    const setPending = $.store.set(key, { ...held, config: filled })
+    return setPending.then(() => true, () => false)
+  }
+  // A fix that can be measured is not given up for one on the same warehouse that cannot.
+  if (isFixRecord(held) && held.config !== null && config === null) return true
+  const draftedAt = await $.clock.now()
+  const fix: FixRecord = {
+    date: dayOf(draftedAt),
+    platform: view.platform,
+    checkId: finding.checkId,
+    resourceType: finding.resourceType,
+    resourceId: finding.resourceId,
+    workspaceId: finding.workspaceId,
+    resourceName: finding.resourceName,
+    title: finding.title,
+    config,
+    dailyCost: finding.dailyCost,
+    pricing: view.pricing,
+  }
+  const setPending = $.store.set(key, fix)
+  return setPending.then(() => true, () => false)
+}
+
+/**
+ * A press runs on the clock after the event that delivered it, so one landing just before a /clear would act in the
+ * new conversation: it runs only if the conversation it was pressed in is still the current one, and is given it.
+ */
+function whenPressed($: EngineInterface, work: (pressedIn: number) => Promise<unknown>) {
+  const pressedIn = conversation
+  later($, async () => {
+    if (pressedIn === conversation) await work(pressedIn)
+  })
+}
+
+/** Puts the finding's fix request in the prompt box; nothing is sent until the person presses Enter. */
+async function draftFix($: EngineInterface, view: SavingsView, finding: SavingsFinding, pressedIn: number) {
+  const fillPending = $.prompt.fill({ text: finding.fixRequest })
+  const filled = await fillPending.catch(() => null)
+  // A /clear while the box was filled replaced its text: the request is not followed and nothing is said.
+  if (pressedIn !== conversation) return
+  const remembered = filled?.isFilled ? await rememberFix($, view, finding) : true
+  if (pressedIn !== conversation) return
+  notify(
+    $,
+    filled?.isFilled
+      ? `The fix request is in your prompt box: edit it, or press Enter to have Claude draft the change.${remembered ? '' : ' It could not be noted on this machine, so a later /savings will not follow it.'}`
+      : `There is no prompt box here. Ask Claude to draft the fix for ${finding.resourceName}'s ${finding.title} finding from /savings.`,
+  )
+}
+
+/** Writes the kept answers as a local page and opens it. Nothing is uploaded. */
+async function shareReport($: EngineInterface, at: number) {
+  // The page is written whatever happens; what it says about it goes only to the conversation it was asked in.
+  const say = (text: string) => update($, sharedAtom, now => (at === conversation ? { text } : now))
+  const reports = await read($, reportsAtom)
+  const now = await $.clock.now()
+  const kept = keptViews(liveKept(reports, now))
+  if (kept.length === 0) return
+  const project = await findProject($).catch(() => null)
+  const homePending = $.env.get('HOME')
+  const home = await homePending.catch(() => undefined)
+  const dir = project ? `${project}/target/.altimate-lineage` : home ? `${home}/.altimate-code` : null
+  if (!dir) return void (await say('The report could not be written: no project or home folder is known here.'))
+  const path = `${dir}/savings-report.html`
+  const builtNow = await $.clock.now()
+  const builtAt = `${new Date(builtNow).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+  try {
+    const mkdirPending = $.process.run(['mkdir', '-p', dir], { timeoutMs: 5_000 })
+    await mkdirPending.catch(() => null)
+    await $.fs.write(path, savingsReportHtml(kept, builtAt, SIGNUP_URL, await read($, messagesAtom)))
+  } catch (error) {
+    return void (await say(`The report could not be written: ${oneLine(error).slice(0, 200)}`))
+  }
+  const opened = await openReport($, path).catch(() => false)
+  await say(`${opened ? 'Report opened' : 'No browser could be opened. Report'}: ${path}. It stays on this machine until you send it.`)
+}
+
+/** Opens Altimate's sign-up page; the address alone, with nothing from this run in it. */
+async function openAltimate($: EngineInterface, at: number) {
+  const opened = await openReport($, SIGNUP_URL).catch(() => false)
+  if (!opened) await update($, sharedAtom, now => (at === conversation ? { text: `No browser could be opened. Altimate is at ${SIGNUP_URL}` } : now))
+}
+
+/** The band's line for a Databricks config file or command: a finding it names, else the once-a-session offer. */
+async function bandFor($: EngineInterface, text: string, aboutCompute: boolean): Promise<{ text: string; offer: boolean } | null> {
+  const reports = await read($, reportsAtom)
+  const now = await $.clock.now()
+  const kept = keptViews(liveKept(reports, now))
+  // An id only counts where it is long enough to mean something: a Snowflake id is a small number, a job's too.
+  const matches = kept
+    .flatMap(({ view }) => view.findings.map(one => ({ one, view, byId: view.platform === 'databricks' && one.resourceType !== 'job' && one.resourceType !== 'workload' })))
+    .filter(({ one, byId }) => mentions(text, one.matchName) || (byId && mentions(text, one.resourceId)))
+  const named = matches[0]?.one
+  // A file does not say which workspace or account it deploys to: a name flagged in several is not pinned on one of them.
+  // Two connections that read the same workspace list its findings twice; they count once.
+  // The same warehouse by name where it has one (two unnamed ones are not the same), or by id where an id means
+  // something (a Databricks warehouse or cluster).
+  const same = matches.filter(({ one, byId }) => one.resourceType === named?.resourceType && ((named.matchName !== '' && one.matchName === named.matchName) || (byId && one.resourceId === named.resourceId)))
+  const places = new Set(same.map(({ one, view }) => `${view.platform}:${view.scope ?? ''}:${one.workspaceId ?? ''}`))
+  if (named && places.size > 1) {
+    const platforms = new Set(same.map(({ view }) => view.platform))
+    const where = platforms.size > 1 ? 'places' : platforms.has('snowflake') ? 'Snowflake accounts' : 'workspaces'
+    return { text: `${named.resourceName} has findings in ${places.size} ${where}. /savings shows each.`, offer: false }
+  }
+  if (named) return { text: `${named.resourceName}${named.workspace ? ` (workspace ${named.workspace})` : ''}: ${named.title}, ${named.monthlyMax > 0 ? `${range(named.monthlyMin, named.monthlyMax)} a month to save` : 'no dollar estimate'}. /savings shows why.`, offer: false }
+  if (kept.length > 0 || offered || !aboutCompute) return null
+  return { text: 'Databricks compute in play: check its warehouses, clusters and jobs for savings with /savings (read-only, on your own connection; it starts the SQL warehouse if it is stopped, which bills).', offer: true }
+}
+
+/**
+ * Puts a band line above the prompt, unless the conversation `at` names has ended since: the line, and the spending
+ * of the once-a-session offer, belong to the conversation the file or command was in.
+ */
+async function showBand($: EngineInterface, band: { text: string; offer: boolean } | null, at: number) {
+  if (!band || at !== conversation) return
+  if (band.offer) offered = true
+  await update($, bandAtom, now => (at === conversation ? { text: band.text } : now))
+}
+
+/** The kept finding a tool call runs into: on a dbt run's target, or on the connection a SQL call names. */
+async function findingOfCall($: EngineInterface, kept: Record<string, SavingsKept>, call: ToolRow): Promise<SavingsFinding | null> {
+  const dbt = call.tool === 'Bash' && call.tool_use_id ? (await read($, rowsAtom))[call.tool_use_id] : undefined
+  if (dbt) return findingOn(dbt, kept)
+  const asked = sqlCallOf(call.tool, call.input)
+  if (!asked) return null
+  const connections = (await read($, connectionsAtom)) ?? []
+  for (const name of asked) {
+    const ref = refOfConnection(name, connections, kept)
+    const finding = ref ? findingOn(ref, kept) : null
+    if (finding) return finding
+  }
+  return null
+}
+
+/** The line for these tool calls: the finding with the largest saving among them, or null. */
+async function noteForCalls($: EngineInterface, calls: readonly ToolRow[]): Promise<string | null> {
+  const reports = await read($, reportsAtom)
+  const now = await $.clock.now()
+  const kept = liveKept(reports, now)
+  if (!Object.values(kept).some(one => one.view.findings.length > 0)) return null
+  let best: SavingsFinding | null = null
+  for (const call of calls) {
+    const finding = await findingOfCall($, kept, call)
+    if (finding && (!best || finding.monthlyMax > best.monthlyMax)) best = finding
+  }
+  return best ? rowNote(best) : null
+}
+
+/** A tool row with its note under it; the row alone when there is none. */
+function withNote($: EngineInterface, e: Args<'ui.render'>, row: RenderElement, note: string | null): RenderElement {
+  if (!note) return row
+  const { Box, Text } = $.ui.resolve(e)
+  return (
+    <Box flexDirection="column">
+      {row}
+      <Text dimColor>{cleanText(`  ⎿  ${note}`)}</Text>
+    </Box>
+  )
+}
+
+/** The compute a `dbt run` or `dbt build` runs on, from dbt's own project and profile files. */
+async function refOfDbtRun($: EngineInterface, command: string, invocation: DbtInvocation): Promise<SavingsWarehouseRef | null> {
+  // After a `cd` the project dbt reads is not the session's, and which one it is cannot be told from here.
+  if (dbtMovesFirst(command, invocation)) return null
+  const root = await savingsSessionRoot($)
+  const homePending = $.env.get('HOME')
+  const home = await homePending.catch(() => undefined)
+  const absolute = (path: string) => (path.startsWith('~/') && home ? `${home}/${path.slice(2)}` : path.startsWith('/') || !root ? path : `${root}/${path}`)
+  let flagged: string | null | undefined = dbtFlag(command, invocation, 'project-dir') ?? dbtInline(command, invocation, 'DBT_PROJECT_DIR')
+  if (flagged == null) {
+    const envPending = $.env.get('DBT_PROJECT_DIR')
+    flagged = await envPending.catch(() => undefined)
+  }
+  const project = flagged ? absolute(flagged) : await findProject($)
+  if (!project) return null
+  const projectPending = $.fs.read(`${project}/dbt_project.yml`)
+  const declared = readYaml(String((await projectPending.catch(() => '')) ?? '')).profile
+  const profile = dbtFlag(command, invocation, 'profile') ?? (typeof declared === 'string' ? declared : null)
+  if (!profile) return null
+  let target: string | null | undefined = invocation.target
+  if (target == null) {
+    const envPending = $.env.get('DBT_TARGET')
+    target = (await envPending.catch(() => undefined)) ?? null
+  }
+  // dbt's own order: the flag, the environment variable, the working folder, then ~/.dbt. A folder
+  // named outright is the only one dbt reads, so one that cannot be read gives no answer.
+  let named: string | null | undefined = dbtFlag(command, invocation, 'profiles-dir') ?? dbtInline(command, invocation, 'DBT_PROFILES_DIR')
+  if (named == null) {
+    const envPending = $.env.get('DBT_PROFILES_DIR')
+    named = await envPending.catch(() => undefined)
+  }
+  for (const dir of named ? [named] : [root ?? project, home ? `${home}/.dbt` : null]) {
+    if (!dir) continue
+    const profilesPending = $.fs.read(`${absolute(dir)}/profiles.yml`)
+    const text = String((await profilesPending.catch(() => '')) ?? '')
+    if (text) return refOfProfile(text, profile, target)
+  }
+  return null
+}
+
+/** Adds this feature's own hooks. */
+export function savingsRegister(on: On, _context: FeatureContext) {
+  on('command.run', { command: SAVINGS_COMMAND }, async ($, e) => {
+    if (!PERSON_ORIGINS.has(e.origin.kind)) {
+      return { text: 'The savings check runs only when you type /savings: it queries your warehouse, which starts if it is stopped and bills while it runs.' }
+    }
+    const asked = e.args.trim()
+    if (asked && !CONNECTION_NAME.test(asked)) {
+      return { text: `"${asked}" is not a connection name. Run /savings, or /savings <connection> with an altimate-code connection.` }
+    }
+    // One check at a time, decided before anything waits.
+    const going = claim
+    if (going && going.conversation !== conversation) return { text: stillReading(going.name) }
+    const inConversation = conversation
+    const mine: Claim = { asked: asked || null, conversation }
+    if (!going) claim = mine
+    const connections = await read($, connectionsAtom).catch(letGoOnFailure(mine))
+    const targets = targetsFor(asked || null, connections)
+    // Until the list is read (a run reads it first) no platform is named: it could be the wrong one.
+    const name = connections ? checkName(targets) : 'savings check'
+    mine.name = name
+    // A /clear at any await from here on: no run, and no claim that one is running.
+    const cleared = { text: `The conversation was cleared before the ${name} started. Run /savings again.` }
+    if (going) {
+      await savingsOpenPane($)
+      // While the list was read or the pane opened, a /clear dropped that check, or it ended (and another may have
+      // started).
+      // The running check is named as it was asked for, not as this request would be: the one holding the claim
+      // now, which may have started while the pane opened.
+      const current = claim ?? going
+      const running = current.name ?? 'savings check'
+      if (conversation !== inConversation) return { text: `The conversation was cleared while the ${running} ran. Run /savings again.` }
+      if (claim === null) return { text: `The ${running} just finished: its result is in the side pane.` }
+      // One asked for a connection the running check is not reading, typed or not, is to be asked again.
+      const other = (asked || null) !== current.asked ? ` Run /savings${asked ? ` ${asked}` : ''} again when it finishes.` : ''
+      return { text: `The ${running} is already running in the side pane.${other}` }
+    }
+    if (claim !== mine) return cleared
+    await update($, busyAtom, now => (claim === mine ? busyOf(asked || null, connections) : now)).catch(letGoOnFailure(mine))
+    if (claim !== mine) return cleared
+    const opened = await savingsOpenPane($)
+    if (claim !== mine) return cleared
+    later($, () => runCheck($, mine))
+    if (opened && opened.isPlaced === false) {
+      return { text: `Running the ${name}. The terminal is too narrow for the side pane, so the result comes as a notice; widen the window to see the details.` }
+    }
+    const scope = !connections ? 'your own connection' : targets.length === 1 ? `your own ${PLATFORM_NAME[targets[0]!.platform]} connection` : 'your own connections'
+    return { text: `Running the ${name} in the side pane: read-only queries on ${scope}. Nothing is sent to Altimate.` }
+  })
+
+  // One quiet line under a tool call on a warehouse with a kept finding. It reads the kept answer and
+  // never queries; whatever goes wrong here, the row is drawn as it would have been.
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    const row = await next(e)
+    return withNote($, e, row, await noteForCalls($, [e.props]).catch(() => null))
+  })
+  // Claude Code folds a run of calls into one count line, so the folded line gets the note instead.
+  // Unfolded, each call is its own row and has its own.
+  on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
+    const row = await next(e)
+    if (e.props.isExpanded) return row
+    return withNote($, e, row, await noteForCalls($, e.props.calls).catch(() => null))
+  })
+
+  on('ui.render', { component: 'Pane', requestId: SAVINGS_PANE }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const now = await $.clock.now()
+    const kept = keptViews(liveKept(await read($, reportsAtom), now))
+    const running = await read($, busyAtom)
+    const messages = await read($, messagesAtom)
+    const picked = await read($, whatIfAtom)
+    const shared = await read($, sharedAtom)
+    const connections = await read($, connectionsAtom)
+    const expanded = await read($, savingsExpandedAtom)
+    const today = dayOf(now)
+    const again = () => {
+      const at = generation
+      later($, () => startPressedRun($, savingsLastAsked, at))
+    }
+    const close = () => later($, () => $.ui.close({ id: SAVINGS_PANE }))
+    const share = () => whenPressed($, at => shareReport($, at))
+    const altimate = () => whenPressed($, at => openAltimate($, at))
+    const buttons = (
+      <Box gap={1} key="buttons" flexWrap="wrap">
+        {kept.length > 0 ? <Button key="fewer" label="Show fewer" onPress={() => whenPressed($, pressedIn => update($, savingsExpandedAtom, now => (pressedIn === conversation ? false : now)))} /> : null}
+        <Button key="again" label="Run again" onPress={again} />
+        {kept.length > 0 ? <Button key="share" label="Share report" onPress={share} /> : null}
+        {kept.length > 0 ? <Button key="altimate" label="See every check in Altimate" onPress={altimate} /> : null}
+        <Button key="close" label="Close" onPress={close} />
+      </Box>
+    )
+    const refusals = messages.map((one, at) => (
+      <Box key={`message-${at}`} flexDirection="column">
+        <Text color="warning">{one.text}</Text>
+        <Text>{one.recovery}</Text>
+      </Box>
+    ))
+
+    if (running) {
+      return cleanTree(
+        <Box flexDirection="column" gap={1}>
+          <Text bold>{paneTitle(connections)} check</Text>
+          <Text dimColor>{running.label}</Text>
+          <Text dimColor>{running.detail}</Text>
+        </Box>,
+      )
+    }
+
+    if (kept.length === 0) {
+      const names = PLATFORMS.filter(platform => connections?.some(one => one.platform === platform)).map(platform => PLATFORM_NAME[platform])
+      return cleanTree(
+        <Box flexDirection="column" gap={1}>
+          <Text bold>{paneTitle(connections)} check</Text>
+          {refusals.length > 0 ? refusals : <Text dimColor>{`Run /savings, or /savings <connection>, to check ${names.length > 0 ? names.join(' and ') : 'a Databricks workspace'}.`}</Text>}
+          {buttons}
+        </Box>,
+      )
+    }
+
+    if (!expanded) {
+      // The slim view: the largest few findings, each with one fact to check, and the rest behind Show all.
+      const views = kept.map(one => one.view)
+      const slim = slimFindings(views)
+      const top = slim.top
+      const findings = top.length + slim.hidden
+      const smaller = smallerLine(slim)
+      const total = combinedTotal(views)
+      const days = [...new Set(views.map(view => windowDays(view.window)))].sort((a, b) => a - b)
+      const names = views.map(view => view.connection ?? PLATFORM_NAME[view.platform])
+      const oldest = dayOf(Math.min(...kept.map(one => one.savedAt)))
+      const platforms = new Set(views.map(view => view.platform)).size
+      // A drafted fix's line goes under its resource; one whose resource has no finding now (the fix may
+      // have cleared it) is shown on its own, after the top findings.
+      // A fix whose resource is not among the findings shown (not flagged now, or below the top few) is listed on its own.
+      // A line of another connection that reads the same workspace belongs to the copy shown, not to the list.
+      // Two connections that read one account list the same fix: it is shown once (`resourceKey`).
+      const listed = new Set<string>()
+      const unflagged = views.flatMap(view =>
+        view.fixes.filter(line => {
+          if (top.some(one => sameAccount(one.view, view) && sameResource(view, one.finding, line))) return false
+          const key = resourceKey(view, line)
+          if (listed.has(key)) return false
+          listed.add(key)
+          return true
+        }),
+      )
+      return cleanTree(
+        <Box flexDirection="column" gap={1}>
+          {refusals}
+          <Box flexDirection="column">
+            <Text bold>{fitLine(`Savings check · last ${days.join(' and ')} days · ${names.join(', ')}`, SLIM_WIDTH)}</Text>
+            <Text dimColor>{`Read-only, on your own connection${views.length === 1 ? '' : 's'}. Nothing was sent to Altimate.`}</Text>
+            {oldest !== today ? <Text dimColor>{`Kept from ${oldest}: nothing is checked again until you run /savings.`}</Text> : null}
+          </Box>
+          {total.resources > 0 ? (
+            <Box gap={1}>
+              <Text bold color="success">
+                {range(total.min, total.max)} a month
+              </Text>
+              <Text dimColor>each resource counted once, at its largest saving</Text>
+            </Box>
+          ) : findings > 0 ? (
+            <Text bold>{findingCount(findings)}</Text>
+          ) : (
+            <Box flexDirection="column">
+              {views.map((view, at) => {
+                const said = limitedText(view) && view.skipped.length === 0 ? 'No savings found by the checks that ran, in what they read.' : nothingFound(view)
+                return <Text key={`nothing-${at}`}>{views.length > 1 ? `${PLATFORM_NAME[view.platform]}: ${said}` : said}</Text>
+              })}
+            </Box>
+          )}
+          {top.map(({ view, finding, at }) => (
+            <Box key={`finding-${at}`} flexDirection="column">
+              <Text bold>{slimTitle(view, finding)}</Text>
+              <Box flexDirection="column" paddingLeft={2}>
+                {finding.evidence[0] ? <Text dimColor>{fitLine(finding.evidence[0], SLIM_WIDTH - 2)}</Text> : null}
+                {fixLinesOf(views, view, finding).map((line, row) => (
+                    <Text key={`fix-line-${at}-${row}`} color={line.state === 'measuring' || line.state === 'lower' ? undefined : 'warning'} dimColor={line.state === 'measuring'}>
+                      {line.text}
+                    </Text>
+                  ))}
+                <Box>
+                  <Button
+                    key={`fix-${at}`}
+                    label="Draft the fix"
+                    onPress={() => whenPressed($, pressedIn => draftFix($, view, finding, pressedIn))}
+                  />
+                </Box>
+              </Box>
+            </Box>
+          ))}
+          {unflagged.map((line, at) => (
+            <Text key={`fix-line-unflagged-${at}`} color={line.state === 'measuring' || line.state === 'lower' ? undefined : 'warning'} dimColor={line.state === 'measuring'}>
+              {line.text}
+            </Text>
+          ))}
+          {views.flatMap((view, at) => {
+            const limited = limitedText(view)
+            return [
+              view.skipped.length > 0 ? <Text key={`skipped-${at}`} dimColor>{`Not checked: ${view.skipped.join('; ')}.`}</Text> : null,
+              limited ? <Text key={`limited-${at}`} dimColor>{limited}</Text> : null,
+            ]
+          })}
+          <Box gap={2} key="more">
+            {smaller ? <Text>{smaller}</Text> : null}
+            <Button key="more" label="Show all" onPress={() => whenPressed($, pressedIn => update($, savingsExpandedAtom, now => (pressedIn === conversation ? true : now)))} />
+          </Box>
+          <Box gap={2} key="pitch">
+            <Text dimColor>{`Altimate runs ${checksNotRunCount(views)} more checks on ${platforms === 1 ? 'this platform' : 'these platforms'}.`}</Text>
+            <Button key="altimate" label="See every check in Altimate" onPress={altimate} />
+          </Box>
+          {shared ? <Text dimColor>{shared.text}</Text> : null}
+          <Box gap={1} key="buttons">
+            <Button key="share" label="Share report" onPress={share} />
+            <Button key="close" label="Close" onPress={close} />
+          </Box>
+        </Box>,
+      )
+    }
+
+    // Numbered across the sections, so each button keeps one key however many there are.
+    let fixes = 0
+    let whatIfs = 0
+    return cleanTree(
+      <Box flexDirection="column" gap={1}>
+        {refusals}
+        {kept.map(({ savedAt, view }, section) => {
+          const name = PLATFORM_NAME[view.platform]
+          const days = windowDays(view.window)
+          const notRun = checksNotRun(view)
+          const hosted = HOSTED_CHECK_COUNT[view.platform]
+          const savedOn = dayOf(savedAt)
+          const limited = limitedText(view)
+          return (
+            <Box key={`section-${section}`} flexDirection="column" gap={1}>
+              <Box flexDirection="column">
+                <Text bold>{name} savings check</Text>
+                <Text dimColor>
+                  {checkedText(view)} · the {days} days{view.window.end ? ` to ${view.window.end}` : ''}
+                  {view.connection ? ` · connection ${view.connection}` : ''}
+                </Text>
+                <Text dimColor>Read-only, with your own connection. Nothing was sent to Altimate.</Text>
+                {savedOn !== today ? <Text dimColor>{`Kept from ${savedOn}: nothing is checked again until you run /savings.`}</Text> : null}
+              </Box>
+              {view.fixes.map((one, at) => (
+                <Text key={`fix-line-${section}-${at}`} color={one.state === 'measuring' || one.state === 'lower' ? undefined : 'warning'} dimColor={one.state === 'measuring'}>
+                  {one.text}
+                </Text>
+              ))}
+              {view.changes.length > 0 ? (
+                <Box key={`changes-${section}`} flexDirection="column">
+                  {view.changes.map((one, at) => {
+                    const amounts = compared(one.monthlyBefore, one.monthlyNow)
+                    return <Text key={`change-${section}-${at}`}>{`${one.name}: ${one.from} → ${one.to} since ${one.since}. Observed spend: ${amounts.was} a month before, ${amounts.now} after.`}</Text>
+                  })}
+                  <Text dimColor>{OBSERVED_NOTE}</Text>
+                </Box>
+              ) : null}
+              {view.total.resources > 0 ? (
+                <Box flexDirection="column">
+                  <Text bold color="success">
+                    {range(view.total.min, view.total.max)} a month
+                  </Text>
+                  <Text dimColor>
+                    on {view.total.resources} resource{view.total.resources === 1 ? '' : 's'}, at {view.pricing} and the last {days} days' rate, each counted once at its largest saving
+                    {unpriced(view) > 0 ? `; ${unpriced(view)} more with no dollar estimate` : ''}
+                  </Text>
+                </Box>
+              ) : view.findings.length > 0 ? (
+                <Text bold>{findingCount(view.findings.length)}</Text>
+              ) : (
+                <Text>{limited && view.skipped.length === 0 ? 'No savings found by the checks that ran, in what they read.' : nothingFound(view)}</Text>
+              )}
+              {view.findings.map(one => {
+                const at = fixes++
+                return (
+                  <Box key={`finding-${at}`} flexDirection="column">
+                    <Text bold>{`${one.resourceName}${one.workspace ? ` (workspace ${one.workspace})` : ''} · ${one.title} · ${amount(one.monthlyMin, one.monthlyMax)}`}</Text>
+                    <Box flexDirection="column" paddingLeft={2}>
+                      {one.evidence.map((line, row) => (
+                        <Text key={`finding-${at}-${row}`} dimColor>
+                          {line}
+                        </Text>
+                      ))}
+                      <Box>
+                        <Button key={`fix-${at}`} label="Draft the fix" onPress={() => whenPressed($, pressedIn => draftFix($, view, one, pressedIn))} />
+                      </Box>
+                    </Box>
+                  </Box>
+                )
+              })}
+              {view.whatIf.map(one => {
+                const at = whatIfs++
+                const choice =
+                  picked && picked.connection === view.connection && picked.workspaceId === one.workspaceId && picked.resourceId === one.resourceId
+                    ? one.choices.find(c => c.label === picked.label)
+                    : undefined
+                const amounts = choice ? compared(one.currentMonthly, choice.monthlyCost) : undefined
+                return (
+                  <Box key={`whatif-${at}`} flexDirection="column">
+                    <Text bold>{`What if ${one.resourceName}${one.workspace ? ` in workspace ${one.workspace}` : ''} (${dollars(one.currentMonthly)} a month now) were…`}</Text>
+                    <Box gap={1} flexWrap="wrap">
+                      {one.choices.map((c, k) => (
+                        <Button
+                          key={`whatif-${at}-${k}`}
+                          label={`${c.label} ${dollars(c.monthlyCost)}${c.fits === false ? ' ⚠' : ''}`}
+                          onPress={() => whenPressed($, pressedIn => update($, whatIfAtom, now => (pressedIn === conversation ? { connection: view.connection, workspaceId: one.workspaceId, resourceId: one.resourceId, label: c.label } : now)))}
+                        />
+                      ))}
+                    </Box>
+                    {choice && amounts ? (
+                      <Text color={choice.fits !== false && choice.monthlySaving > 0 ? 'success' : 'warning'}>
+                        {choice.label === 'SERVERLESS'
+                          ? choice.monthlySaving > 0
+                            ? `As serverless: ${amounts.now} a month instead of ${amounts.was}, ${amounts.gap} less: it bills only while queries run.`
+                            : `As serverless: ${amounts.now} a month instead of ${amounts.was}, ${amounts.gap} more: its queries keep it busy most of the time.`
+                          : choice.fits
+                            ? `At ${choice.label}: ${amounts.now} a month instead of ${amounts.was}, ${amounts.gap} ${choice.monthlySaving > 0 ? 'less' : 'more'}. Its ${choice.cores} cores cover the ${choice.coresNeeded.toFixed(0)} its queries need (twice what 99% of them use).`
+                            : `At ${choice.label}: ${dollars(choice.monthlyCost)} a month, but its ${choice.cores} cores are short of the ${choice.coresNeeded.toFixed(0)} its queries need (twice what 99% of them use): queries would queue.`}
+                      </Text>
+                    ) : (
+                      <Text dimColor>Press a size to see what it would cost and whether it fits.</Text>
+                    )}
+                  </Box>
+                )
+              })}
+              {view.skipped.length > 0 ? <Text dimColor>{`Not checked: ${view.skipped.join('; ')}.`}</Text> : null}
+              {limited ? <Text dimColor>{limited}</Text> : null}
+              <Box flexDirection="column" key={`notrun-${section}`}>
+                <Text bold>{`Not run here: ${notRun.length} more of Altimate's ${hosted} ${name} checks`}</Text>
+                {notRun.map(one => (
+                  <Text key={`notrun-${section}-${one.id}`} dimColor>{`${one.name}: ${one.reads}`}</Text>
+                ))}
+              </Box>
+              <Text dimColor>
+                These were {LOCAL_CHECK_COUNT} of Altimate's {hosted} {name} checks
+                {view.platform === 'databricks' ? `, on ${view.checked.workspaces === 1 ? 'one workspace' : `${view.checked.workspaces} workspaces`}` : ''}. Altimate runs all {hosted} every day on everything you connect, tracks what each change saves, and its Auto Tune can
+                change a warehouse's size and auto-stop for you.
+              </Text>
+            </Box>
+          )
+        })}
+        {shared ? <Text dimColor>{shared.text}</Text> : null}
+        {buttons}
+      </Box>,
+    )
+  })
+}
+
+/** After the session started: the place to register commands. */
+export async function savingsSessionStart($: EngineInterface, e: Args<'session.start'>) {
+  // A run that was going when the last session ended can never finish, so its running flag must not block this one.
+  // A claim still held here is a run that is still going (the module, where it lives, starts afresh on its own
+  // reload), so its flag stays and the pane still shows it running.
+  await update($, busyAtom, now => (claim ? now : null))
+  await $.command.register({
+    name: SAVINGS_COMMAND,
+    description: "Check your Databricks and Snowflake connections for savings with Altimate's rules: read-only, on your own connections; starts a stopped warehouse, which bills",
+    argumentHint: '[altimate-code connection]',
+  })
+  await loadKept($)
+  await savingsDrawStatus($)
+  // Finding which platforms are configured starts the CLI, so only someone at the terminal pays for it.
+  if (e.isInteractive) later($, () => detectPlatforms($))
+}
+
+export async function savingsTurnStart($: EngineInterface, e: Args<'turn.start'>) {
+  // A subagent's turn is inside the main one: only the main loop says whether Claude is working.
+  if (e.agentId) return
+  turnRunning = true
+  // A session can stay open for days: each turn brings the answer's age up to date, or lets it go.
+  await savingsDrawStatus($)
+}
+
+export async function savingsTurnComplete($: EngineInterface, e: Args<'turn.complete'>, out: EventResult<'turn.complete'>) {
+  if (e.agentId) return
+  turnRunning = false
+  if (heldNotices.length > 0) $.ui.toast(cleanText(heldNotices.join(' ')))
+  heldNotices = []
+}
+
+/** A /clear, a resume or a logout: drop the run still waiting. The kept answers outlast the conversation. */
+export async function savingsSessionEnd($: EngineInterface, _e: Args<'session.end'>) {
+  generation += 1
+  savingsLastAsked = null
+  conversation += 1
+  offered = false
+  turnRunning = false
+  heldNotices = []
+  // A check whose CLI is reading a warehouse keeps its claim until it ends: its answer is dropped, but a second
+  // check must not run beside it. One that has not reached a warehouse is dropped with the conversation.
+  if (!claim?.reading) claim = null
+  await update($, bandAtom, () => null)
+  await update($, whatIfAtom, () => null)
+  // The pane in the new conversation says a kept check is still reading, rather than offering Run again.
+  await update($, busyAtom, () => (claim ? STILL_READING_BUSY : null))
+  await update($, messagesAtom, () => [])
+  await update($, sharedAtom, () => null)
+  await update($, rowsAtom, () => ({}))
+  await update($, savingsExpandedAtom, () => false)
+  // The kept answers outlive the conversation. Reading them back waits on the session's root and the
+  // store, so it runs after the end hook returns: a /clear never waits on it.
+  later($, async () => {
+    await loadKept($)
+    await savingsDrawStatus($)
+  })
+}
+
+export async function savingsBandLine($: EngineInterface, ui: BandUi): Promise<RenderElement | null> {
+  const band = await read($, bandAtom)
+  if (!band) return null
+  const { Box, Button, Text } = ui
+  return cleanTree(
+    <Box gap={1}>
+      <Text>{band.text}</Text>
+      <Button
+        key="savings-run"
+        label="Run /savings"
+        onPress={() => {
+          const at = generation
+          later($, async () => {
+            if (at !== generation) return
+            await update($, bandAtom, now => (at === generation ? null : now))
+            if (at !== generation) return
+            await savingsOpenPane($)
+            await startPressedRun($, savingsLastAsked, at)
+          })
+        }}
+      />
+      <Button key="savings-hide" label="Hide" onPress={() => whenPressed($, pressedIn => update($, bandAtom, now => (pressedIn === conversation ? null : now)))} />
+    </Box>,
+  )
+}
+
+export async function savingsBashRewrite($: EngineInterface, e: BashCall): Promise<string | null> {
+  return null
+}
+
+/** Refuses nothing. A dbt run about to start is noted with its warehouse, for the line under its row. */
+export async function savingsBashGate($: EngineInterface, e: BashCall): Promise<{ deny: string } | null> {
+  const invocation = dbtRunOf(e.command)
+  if (!invocation || !e.tool_use_id) return null
+  // The conversation the run was asked in: a /clear from here on keeps its note out of the new one.
+  const at = conversation
+  if (!Object.values(await read($, reportsAtom)).some(one => one.view.findings.length > 0)) return null
+  const ref = await refOfDbtRun($, e.command, invocation)
+  const id = e.tool_use_id
+  if (ref) await update($, rowsAtom, rows => (at === conversation ? withLatestRow(rows, id, ref) : rows))
+  return null
+}
+
+export async function savingsBashAfter($: EngineInterface, e: BashCall, result: ToolCallResult): Promise<ContextLines> {
+  if (!runsDatabricksCompute(e.command)) return
+  // The conversation the command ran in: a /clear from here on keeps its line out of the new one.
+  const at = conversation
+  // A databricks warehouses, clusters, bundle or jobs command is about compute whatever its words.
+  await showBand($, await bandFor($, e.command, true), at)
+}
+
+export async function savingsEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: EditedFile): Promise<ContextLines> {
+  if (!isDatabricksPath(file.path)) return
+  // The conversation the edit was made in: a /clear from here on keeps its line out of the new one.
+  const at = conversation
+  const readPending = $.fs.read(file.path)
+  const text = String((await readPending.catch(() => '')) ?? '').slice(0, BAND_READ_LIMIT)
+  if (!isDatabricksConfig(file.path, text)) return
+  await showBand($, await bandFor($, text, COMPUTE_WORDS.test(text)), at)
+}
+
+export async function savingsReadOrEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: { path: string }): Promise<ContextLines> {}
+
+// ---------------------------------------------------------------------------
 // feature: docs
 // ---------------------------------------------------------------------------
 
@@ -12568,10 +13792,18 @@ export async function openReport($: EngineInterface, path: string): Promise<bool
   const platform = await platformOf($)
   let wsl = {}
   if (platform === 'wsl') {
-    const processRunPending16 = $.process.run(['wslpath', '-w', path], { timeoutMs: 5_000 })
-    const windows = await processRunPending16.catch(() => null)
+    // explorer.exe takes an address as it is: only a file needs its Windows form.
+    const address = /^https?:/.test(path)
+    let windows: { exitCode: number; stdout: string } | null = null
+    if (!address) {
+      const processRunPending16 = $.process.run(['wslpath', '-w', path], { timeoutMs: 5_000 })
+      windows = await processRunPending16.catch(() => null)
+    }
     const explorerPending = $.fs.exists(WINDOWS_EXPLORER)
-    wsl = { windowsPath: windows?.exitCode === 0 ? windows.stdout.trim() || null : null, explorerAtC: await explorerPending.catch(() => false) }
+    wsl = {
+      windowsPath: address ? path : windows?.exitCode === 0 ? windows.stdout.trim() || null : null,
+      explorerAtC: await explorerPending.catch(() => false),
+    }
   }
   // The first that starts and exits as it does on success; one that cannot start, or fails, gives way to the next.
   for (const opener of openersFor(platform, path, wsl)) {
@@ -13602,9 +14834,9 @@ export function feedbackSessionEnd() {
 // ---------------------------------------------------------------------------
 
 // The dbt Power User features, each in its own section above, and the one place that calls them, in a
-// fixed order: runs, defer, toModel, comments, cost, health, sqlGraph, docs, cteProfile. The dbt helpers
-// (the "dbt mods" section: compile and validate, Explain and Fix, the Query results pane, model context, the
-// doctor) are called last, in the same phases and band; they have no status-line part.
+// fixed order: runs, defer, toModel, comments, cost, health, sqlGraph, docs, cteProfile, savings. The dbt
+// helpers (the "dbt mods" section: compile and validate, Explain and Fix, the Query results pane, model
+// context, the doctor) are called last, in the same phases and band; they have no status-line part.
 //
 // A plugin hooks each shared event once (a second hook on an event without a matcher is refused), and
 // the engine refuses `$` handed to anything but a function it can name, so this file calls every
@@ -13684,6 +14916,9 @@ export function registerFeatures(on: On, context: FeatureContext) {
     cteProfileRegister(on, context)
   } catch {}
   try {
+    savingsRegister(on, context)
+  } catch {}
+  try {
     registerDbtMods(on, context)
   } catch {}
   try {
@@ -13701,6 +14936,7 @@ export async function featuresSessionStart($: EngineInterface, e: Args<'session.
   await featuresAttempt($, 'sqlGraph', 'sessionStart', () => sqlGraphSessionStart($, e))
   await featuresAttempt($, 'docs', 'sessionStart', () => docsSessionStart($, e))
   await featuresAttempt($, 'cteProfile', 'sessionStart', () => cteProfileSessionStart($, e))
+  await featuresAttempt($, 'savings', 'sessionStart', () => savingsSessionStart($, e))
   await featuresAttempt($, 'dbtMods', 'sessionStart', () => sessionStartDbtMods($, e))
   await featuresAttempt($, 'feedback', 'sessionStart', () => feedbackSessionStart($))
 }
@@ -13746,6 +14982,7 @@ export async function featuresTurnStart($: EngineInterface, e: Args<'turn.start'
   await featuresAttempt($, 'sqlGraph', 'turnStart', () => sqlGraphTurnStart($, e))
   await featuresAttempt($, 'docs', 'turnStart', () => docsTurnStart($, e))
   await featuresAttempt($, 'cteProfile', 'turnStart', () => cteProfileTurnStart($, e))
+  await featuresAttempt($, 'savings', 'turnStart', () => savingsTurnStart($, e))
   await featuresAttempt($, 'dbtMods', 'turnStart', () => newTurnDbtMods(e))
 }
 
@@ -13759,6 +14996,7 @@ export async function featuresTurnComplete($: EngineInterface, e: Args<'turn.com
   await featuresAttempt($, 'sqlGraph', 'turnComplete', () => sqlGraphTurnComplete($, e, out))
   await featuresAttempt($, 'docs', 'turnComplete', () => docsTurnComplete($, e, out))
   await featuresAttempt($, 'cteProfile', 'turnComplete', () => cteProfileTurnComplete($, e, out))
+  await featuresAttempt($, 'savings', 'turnComplete', () => savingsTurnComplete($, e, out))
 }
 
 export async function featuresSessionEnd($: EngineInterface, e: Args<'session.end'>) {
@@ -13776,6 +15014,7 @@ export async function featuresSessionEnd($: EngineInterface, e: Args<'session.en
   await featuresAttempt($, 'sqlGraph', 'sessionEnd', () => sqlGraphSessionEnd($, e))
   await featuresAttempt($, 'docs', 'sessionEnd', () => docsSessionEnd($, e))
   await featuresAttempt($, 'cteProfile', 'sessionEnd', () => cteProfileSessionEnd($, e))
+  await featuresAttempt($, 'savings', 'sessionEnd', () => savingsSessionEnd($, e))
   await featuresAttempt($, 'dbtMods', 'sessionEnd', () => endDbtMods($))
   feedbackSessionEnd()
 }
@@ -13795,6 +15034,7 @@ export async function featureBandLines($: EngineInterface, ui: BandUi): Promise<
   add('sqlGraph', await featuresAttempt($, 'sqlGraph', 'bandLine', () => sqlGraphBandLine($, ui)))
   add('docs', await featuresAttempt($, 'docs', 'bandLine', () => docsBandLine($, ui)))
   add('cteProfile', await featuresAttempt($, 'cteProfile', 'bandLine', () => cteProfileBandLine($, ui)))
+  add('savings', await featuresAttempt($, 'savings', 'bandLine', () => savingsBandLine($, ui)))
   add('dbtMods', await featuresAttempt($, 'dbtMods', 'bandLine', () => bandDbtMods($, ui)))
   return lines
 }
@@ -13814,6 +15054,7 @@ export async function featuresBashRewrite($: EngineInterface, e: BashCall): Prom
   take(await featuresAttempt($, 'sqlGraph', 'bashRewrite', () => sqlGraphBashRewrite($, { ...e, command })))
   take(await featuresAttempt($, 'docs', 'bashRewrite', () => docsBashRewrite($, { ...e, command })))
   take(await featuresAttempt($, 'cteProfile', 'bashRewrite', () => cteProfileBashRewrite($, { ...e, command })))
+  take(await featuresAttempt($, 'savings', 'bashRewrite', () => savingsBashRewrite($, { ...e, command })))
   return command
 }
 
@@ -13832,6 +15073,7 @@ export async function featuresBashGate($: EngineInterface, e: BashCall): Promise
   if (!gate) take(await featuresAttempt($, 'sqlGraph', 'bashGate', () => sqlGraphBashGate($, e)))
   if (!gate) take(await featuresAttempt($, 'docs', 'bashGate', () => docsBashGate($, e)))
   if (!gate) take(await featuresAttempt($, 'cteProfile', 'bashGate', () => cteProfileBashGate($, e)))
+  if (!gate) take(await featuresAttempt($, 'savings', 'bashGate', () => savingsBashGate($, e)))
   return gate
 }
 
@@ -13864,6 +15106,7 @@ export async function featuresBashAfter($: EngineInterface, e: BashCall, result:
   addLines(lines, await featuresAttempt($, 'sqlGraph', 'bashAfter', () => sqlGraphBashAfter($, e, result)))
   addLines(lines, await featuresAttempt($, 'docs', 'bashAfter', () => docsBashAfter($, e, result)))
   addLines(lines, await featuresAttempt($, 'cteProfile', 'bashAfter', () => cteProfileBashAfter($, e, result)))
+  addLines(lines, await featuresAttempt($, 'savings', 'bashAfter', () => savingsBashAfter($, e, result)))
   addLines(lines, await featuresAttempt($, 'dbtMods', 'bashAfter', () => dbtModsBashAfter($, e, result)))
   return lines
 }
@@ -13875,7 +15118,7 @@ export async function featuresBashAfter($: EngineInterface, e: BashCall, result:
 export const EDIT_AFTER_TIMEOUT_MS = CHECK_HOLD_MS + 5_000
 
 /** Whether any feature's `editAfter` needs the file's text from before the edit. */
-export const EDIT_READS_BEFORE: boolean = runsEditReadsBefore || deferEditReadsBefore || toModelEditReadsBefore || commentsEditReadsBefore || costEditReadsBefore || healthEditReadsBefore || sqlGraphEditReadsBefore || docsEditReadsBefore || cteProfileEditReadsBefore
+export const EDIT_READS_BEFORE: boolean = runsEditReadsBefore || deferEditReadsBefore || toModelEditReadsBefore || commentsEditReadsBefore || costEditReadsBefore || healthEditReadsBefore || sqlGraphEditReadsBefore || docsEditReadsBefore || cteProfileEditReadsBefore || savingsEditReadsBefore
 
 /** The context lines every feature adds after an edit landed. */
 export async function featuresEditAfter($: EngineInterface, e: FileCall, result: ToolCallResult, file: EditedFile): Promise<string[]> {
@@ -13889,6 +15132,7 @@ export async function featuresEditAfter($: EngineInterface, e: FileCall, result:
   addLines(lines, await featuresAttempt($, 'sqlGraph', 'editAfter', () => sqlGraphEditAfter($, e, result, sqlGraphEditReadsBefore ? file : { path: file.path, before: null })))
   addLines(lines, await featuresAttempt($, 'docs', 'editAfter', () => docsEditAfter($, e, result, docsEditReadsBefore ? file : { path: file.path, before: null })))
   addLines(lines, await featuresAttempt($, 'cteProfile', 'editAfter', () => cteProfileEditAfter($, e, result, cteProfileEditReadsBefore ? file : { path: file.path, before: null })))
+  addLines(lines, await featuresAttempt($, 'savings', 'editAfter', () => savingsEditAfter($, e, result, savingsEditReadsBefore ? file : { path: file.path, before: null })))
   addLines(lines, await featuresAttempt($, 'dbtMods', 'editAfter', () => dbtModsEditAfter($, e, result, file)))
   return lines
 }
@@ -13905,6 +15149,7 @@ export async function featuresReadOrEditAfter($: EngineInterface, e: FileCall, r
   addLines(lines, await featuresAttempt($, 'sqlGraph', 'readOrEditAfter', () => sqlGraphReadOrEditAfter($, e, result, file)))
   addLines(lines, await featuresAttempt($, 'docs', 'readOrEditAfter', () => docsReadOrEditAfter($, e, result, file)))
   addLines(lines, await featuresAttempt($, 'cteProfile', 'readOrEditAfter', () => cteProfileReadOrEditAfter($, e, result, file)))
+  addLines(lines, await featuresAttempt($, 'savings', 'readOrEditAfter', () => savingsReadOrEditAfter($, e, result, file)))
   addLines(lines, await featuresAttempt($, 'dbtMods', 'readOrEditAfter', () => dbtModsReadOrEditAfter($, e, result, file)))
   return lines
 }
