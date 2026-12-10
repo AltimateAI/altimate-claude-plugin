@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { EngineInterface } from 'claude-code'
 
-import { walkFiles } from './walk-files'
+import { walkFiles } from './integrations'
 
 type Listing = Record<string, { name: string; kind: 'file' | 'dir' }[]>
 

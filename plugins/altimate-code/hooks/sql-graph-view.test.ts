@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
-import { orderNodes } from './features/sql-graph'
+import { orderNodes } from './integrations'
 import { analyse, buildGraph } from './sql-graph-local'
-import { cellWidth, fit, collapseBlankLines, blanked, bracketNames, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, jinjaEnd, jinjaSpans, laneRows, nameParts, shortPath, tableLines, withoutJinja, wrapSql } from './sql-graph-view'
+import { jinjaEnd, jinjaSpans, nameParts, withoutJinja, cellWidth, fit, collapseBlankLines, blanked, bracketNames, cteSpan, fitMiddle, paneBudget, windowAround, windowOf, columnSources, flowRows, flowSummary, foldGraph, laneRows, shortPath, tableLines, wrapSql } from './sql-graph-view'
 
 const node = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, name: id, type, sql: '', columns: [], ...extra })
 // A model with two refs, four CTEs, a group by and a left join, and the final select.

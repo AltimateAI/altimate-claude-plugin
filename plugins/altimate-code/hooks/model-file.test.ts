@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { resolveModelFile } from './model-file'
+import { resolveModelFile } from './integrations'
 
 /** A session folder /repo whose file system holds only `present`; every call that looks around for projects is counted. */
 function session(present: string[]) {

@@ -1,7 +1,6 @@
 // What the dbt mods read from dbt's own output and files: dbt's JSON log lines, run_results.json, the
-// manifest, `dbt --version` and `dbt debug`. Almost all of it is pure; only appOnly and shortHome ask the
-// engine. Kept apart from the hooks so each reading is tested on dbt's real output.
-import type { EngineInterface } from 'claude-code'
+// manifest, `dbt --version` and `dbt debug`. All of it is pure: the two helpers that ask the engine live
+// in integrations.tsx. Kept apart from the hooks so each reading is tested on dbt's real output.
 
 import type { DbtFailure, DoctorCheck, ModelContext, QueryResult } from '../types'
 import { isDbtSubcommand, parseDbtCommand, type DbtInvocation } from './dbt-command'
@@ -104,7 +103,6 @@ export const clearRedactions = (): void => redactions.clear()
 
 /** The values held for one profile load, for a partial reload that must keep what a full one found. */
 export const heldRedactions = (root: string): string[] => redactions.get(root) ?? []
-
 
 /** Every value held, for a script that must cut them out of text before it truncates it. */
 export const redactionValues = (): string[] => [...new Set([...redactions.values()].flat())]
@@ -727,18 +725,6 @@ export function causeLine(text: string, max = 200): string {
   const header = /^(Encountered an error:?|(Compilation|Database|Runtime|Parsing|Binder|Catalog|Conversion|Invalid Input)? ?Error( in [^:]*)?:?)$/i
   const line = lines.find(one => !header.test(one)) ?? lines[0] ?? ''
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
-}
-
-/** Whether the session draws only on apps: a terminal's transcript is where routine lines go, an app's pane and band say it. */
-export async function appOnly($: EngineInterface): Promise<boolean> {
-  const surfaces = await $.session.surfaces().catch(() => [] as readonly string[])
-  return surfaces.length > 0 && !surfaces.includes('terminal')
-}
-
-/** A path with the home folder written `~`. */
-export async function shortHome($: EngineInterface, path: string): Promise<string> {
-  const home = (await $.env.get('HOME').catch(() => undefined))?.replace(/\/+$/, '')
-  return home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path
 }
 
 /** dbt's output as text, in the order it was printed: a `--log-format json` line becomes its message, a plain line stays. */

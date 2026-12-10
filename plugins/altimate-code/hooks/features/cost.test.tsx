@@ -3,7 +3,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 import type { EngineInterface } from 'claude-code'
 
 import { scalesLinearly } from '../scaling.testkit'
-import { formatBytes, inlineSql, newLook, sessionDir, setBudgetClock } from './cost'
+import { formatBytes, inlineSql, newLook, sessionDir, setBudgetClock } from '../integrations'
 
 const ROOT = '/repo'
 

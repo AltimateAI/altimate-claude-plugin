@@ -1,11 +1,11 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { FEATURE_IDS } from './features'
+import { FEATURE_IDS } from './integrations'
 import { register } from './integrations'
-import { COST_HELD, STATUS_ORDER, isStatusProblem, plainStatusLine, statusLineOf } from './status-line'
-import { within } from './altimate-cli'
+import { COST_HELD, STATUS_ORDER, isStatusProblem, plainStatusLine, statusLineOf } from './integrations'
+import { within } from './integrations'
 import { nothingToReport } from './inert-features'
-import { afterCall, beforeCall, PHASES, type ChainSteps } from './tool-chain'
+import { afterCall, beforeCall, PHASES, type ChainSteps } from './integrations'
 
 /** Steps that record each phase they run, in order. */
 function recording(overrides: Partial<ChainSteps> = {}) {

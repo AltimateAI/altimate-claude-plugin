@@ -1,9 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
 import { sha256Hex } from '../dbt-mods-core'
 
-import { PROFILE_TYPE } from '../dbt-mods'
+import { PROFILE_TYPE } from '../dbt-mods-pure'
 import { nothingToReport } from '../inert-features'
-import { cteCount, inputsOf, nodeLabel, orderNodes } from './sql-graph'
+import { cteCount, inputsOf, sqlGraphNodeLabel as nodeLabel, orderNodes } from '../integrations'
 
 const ROOT = '/repo'
 const FILE = `${ROOT}/models/fct_orders.sql`

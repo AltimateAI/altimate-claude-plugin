@@ -1,8 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { PHASE_TIMEOUT_MS } from '../tool-chain'
+import { PHASE_TIMEOUT_MS } from '../integrations'
 import { statusRowShows } from '../status-row.testkit'
-import { DEFER_ON_NOTICE, deferEnvName, explainAdded, effective, rewriteDefer, rewriteDeferCommand, runsHere, runsInProject, statusText } from './defer'
+import { DEFER_ON_NOTICE, deferEnvName, explainAdded, rewriteDefer, rewriteDeferCommand, runsInProject } from './defer-pure'
+import { effective, deferRunsHere as runsHere, statusText } from '../integrations'
 
 const on = { stateDir: '/work/prod-state' }
 
