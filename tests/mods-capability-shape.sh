@@ -111,6 +111,8 @@ function readFile({ fs }: any) { return fs.read('a') }
 export function go($: any) { return readFile($) }
 EOF
 cat > "$WORK/fx/property-names.ts" <<'EOF'
+import { on as subscribe, $ as capability } from './events'
+export { subscribe, capability }
 interface Options { on: boolean; $: number }
 export const adapter = { on() {}, $: 1 }
 export class Switch { on = false; get $() { return 1 } }
@@ -118,6 +120,10 @@ interface on<T = string> { enabled: boolean }
 interface $ {}
 export class Lamp implements on<string>, $ { enabled = true }
 interface Hooks extends on {}
+function register(on: any) {
+  on('event', () => {})
+}
+export { register as on, adapter as $ }
 export function go($: any, options: Options) { return options.on && adapter.$ }
 export type Toggle = [on: boolean, $: string]
 function work(this: void, $: any) { return $.fs.read('a') }
