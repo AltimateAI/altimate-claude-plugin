@@ -23,7 +23,7 @@ const PANE = {
   props: { title: 'Raw SQL to dbt model', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
-type Setup = { holdRun?: Promise<void>; refuse?: (command: string) => boolean; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdSecondBash?: Promise<void>; shell?: { at: string }; holdRoot?: () => Promise<void> | undefined; holdMap?: Promise<void>; writes?: (command: string) => Record<string, string> | undefined; removes?: (command: string) => string[] }
+type Setup = { holdRun?: Promise<void>; refuse?: (command: string) => boolean; rootProject?: boolean; mappings?: unknown; selection?: string | null; root?: string; rootYml?: string; metadata?: Record<string, unknown>; cli?: { exitCode: number; stdout: string }; noCli?: boolean; reads?: Record<string, string>; exists?: string[]; holdRead?: Promise<void>; bash?: { stdout: string; isError?: boolean; interrupted?: boolean }; holdBash?: Promise<void>; holdFirstBash?: { reached: () => void; hold: Promise<void> }; holdSecondBash?: Promise<void>; shell?: { at: string }; holdRoot?: () => Promise<void> | undefined; holdMap?: Promise<void>; writes?: (command: string) => Record<string, string> | undefined; removes?: (command: string) => string[] }
 
 /** A session with a CLI that answers dbt_map_relations, a file at /repo/q.sql, and the prompts the mod submits. */
 async function start($: any, on: any, setup: Setup = {}) {
@@ -78,7 +78,9 @@ async function start($: any, on: any, setup: Setup = {}) {
   on('tool.call', async (_: unknown, e: any) => {
     if (e.tool === 'Bash' && setup.refuse?.(e.command)) return { deny: 'refused by a later check' }
     if (e.tool === 'Bash' && setup.holdBash) await setup.holdBash
-    if (e.tool === 'Bash' && ++bashCalls === 2 && setup.holdSecondBash) await setup.holdSecondBash
+    const n = e.tool === 'Bash' ? ++bashCalls : 0
+    if (n === 1 && setup.holdFirstBash) { setup.holdFirstBash.reached(); await setup.holdFirstBash.hold }
+    if (n === 2 && setup.holdSecondBash) await setup.holdSecondBash
     if (e.tool === 'Bash') Object.assign(disk, setup.writes?.(e.command))
     if (e.tool === 'Bash') for (const path of setup.removes?.(e.command) ?? []) { delete disk[path]; setup.exists = (setup.exists ?? []).filter(one => one !== path); if (setup.reads) delete setup.reads[path] }
     return e.tool === 'Bash' && setup.bash ? { result: { stdout: setup.bash.stdout, stderr: '', interrupted: !!setup.bash.interrupted }, ...(setup.bash.isError ? { isError: true, text: setup.bash.stdout } : {}) } : { result: { ok: true } }
@@ -1688,14 +1690,20 @@ test('a build that fails in the model itself still fails it when selected with i
 for (const id of [true, false]) {
   test(`two identical compiles that overlap an edit: the earlier result does not complete the edited file (${id ? 'by call id' : 'by command'})`, async ($, on) => {
     let release = () => {}
+    let releaseFirst = () => {}
+    let reached = () => {}
     const holdSecondBash = new Promise<void>(resolve => (release = resolve))
-    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, holdSecondBash, bash: { stdout: COMPILED } })
+    const firstRunning = new Promise<void>(resolve => (reached = resolve))
+    const holdFirstBash = { reached: () => reached(), hold: new Promise<void>(resolve => (releaseFirst = resolve)) }
+    const { clock } = await start($, on, { mappings: CLEAN, reads: { [MODEL_FILE]: MODEL_TEXT }, holdFirstBash, holdSecondBash, bash: { stdout: COMPILED } })
     await written($, clock)
     const call = (n: number) => $.tool.call({ tool: 'Bash', command: 'dbt compile -s order_totals', ...(id ? { tool_use_id: `call-${n}` } : {}) })
-    // The first compile began before the edit; the second began after it and is still running when the first returns.
+    // The first compile is running (past every gate) before the edit; the second began after it and is still running when the first returns.
     const first = call(1)
+    await firstRunning
     await $.tool.call({ tool: 'Edit', file_path: MODEL_FILE, old_string: 'a', new_string: 'b' })
     const second = call(2)
+    releaseFirst()
     await first
     await clock.settle()
     expect((await paneText($)).created).toBe(false)
