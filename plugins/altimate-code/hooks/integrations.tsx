@@ -2,16 +2,16 @@ import { atom, read, update } from 'claude-code'
 import type { Args, EngineInterface, EventResult, On, PluginOptions, Register, RenderElement, ToolCallInput, ToolCallResult } from 'claude-code'
 import type { AnswerModel, Busy, CheckView, ColumnLineage, ColumnReachView, CommentsState, CommentsThread, CostState, CteProfileState, CteRow, CteTier, DeferState, DocsCandidate, DocsCoverageView, DocsGroup, DocsState, DoctorCheck, DoctorView, Expanded, FailureView, Form, GraphNode, HealthInsight, HealthState, IntegrationsStatus, LineageFocus, LineageGraph, PlanImpactView, Provider, ProviderId, QueryResult, RunRecord, SavedQuery, SqlGraphState, SqlGraphView, TaskSummaryView, ToModelState, WarehouseView, WorkspaceChoice, SavingsConnection, SavingsFinding, SavingsFixLine, SavingsKept, SavingsPlatform, SavingsView, SavingsWarehouseRef } from '../types'
 import { CLI_NAMES, compareVersions, fileUriPath, isPreviewBuild, MIN_ALTIMATE_CODE, MISSING_BINARY, NOT_FOUND, parseJson, parseVersion, persistedPath, textOf } from './altimate-cli'
-import { type DbtInvocation, parseDbtCommand } from './dbt-command'
+import { type DbtInvocation, parseDbtCommand, isDbtSubcommand } from './dbt-command'
 import { budgetHistory, causeLine, cellText, columnDrift, columnWidths, type DbtCommand, dbtCommands, dbtPieces, dbtVerdict, debugInfo, doctorNote, dropOldest, envNames, explainPrompt, failuresFrom, failuresFromText, failureTouches, fitSaved, fixPrompt, flagOf, HEALTH_SCRATCH, heldRedactions, isVersioned, labelled, listedFiles, listedNames, logErrors, modelContext, modelContextNote, modelPaths, nodeForFile, PROFILES_UNREADABLE, profilesDirOf, profilesError, projectDirOf, projectPaths, redactionValues, redactValues, replayArgv, RUN_VERBS, sameFailure, savedRows, SCRATCH_TARGET, scrubDbt, setRedactions, sha256Hex, showArgument, showBody, showPreview, stripAnsi, targetFolder, targetPath, textTable, undocumentedByEdit, versionInfo, whenText, withoutDropped } from './dbt-mods-core'
-import { absorbedAt, agentOf, type Artifact, bandTurn, basename, bashOf, BUILD_VERBS, builtColumns, cannotRun, cdTarget, CHECK_HOLD_MS, CHECK_TITLE, checkDetail, type Checked, checkEnded, checking, type CheckLanded, checkNote, checkSeq, checkWord, claimAnnouncement, claimDelivery, DBT_MODS_EDIT_TOOLS, DBT_MODS_MAX_MANIFEST_BYTES, DBT_MODS_SKIPPED, DBT_TIMEOUT_MS, dbtModsBashDropped, dbtModsContextGiven, dbtModsDirname, dbtModsRelative, dbtModsStartKey, dbtModsTitleOf, dbtTail, DEPS_MISSING, DOCTOR_TITLE, doctorSummary, editConcerns, editedFile, editedModels, editGaps, followUp, forgetRedactions, HISTORY_KEY, HISTORY_SHOWN, invocationOf, isNumeric, landedWaiters, lastReturned, latestCheck, MANIFEST_SLICE, MAX_SCANNED, MAX_SLICES, modelOfPath, NO_DBT, noteStart, oldGapsSaid, ownInvocation, pendingLines, pendingNotes, printedInvocation, type ProcessDone, PROFILE_REDACT, PROFILE_TYPE, PROFILE_TYPE_TTL_MS, type ProfileProblem, type ProfilesFrom, profileTypeSeen, queryId, queues, readThroughRefs, REDACTION_REFRESH_MS, redactionLoaded, RESULT_ROWS_SHOWN, RESULTS_SIZES, RESULTS_TAB, RESULTS_TITLE, type ResultView, ROOT_CONFIGS, RUN_FAILURES, runFor, schemaOf, scratchCompiled, SHOW_LIMIT, slices, startedOrder, STATUS_ICON, takeStart, trimHistory, unrunnable, type Waiter, WIDE_DESKTOP_MAX, withAddedFlags } from './dbt-mods-pure'
+import { absorbedAt, agentOf, type Artifact, bandTurn, basename, bashOf, BUILD_VERBS, builtColumns, cannotRun, cdTarget, CHECK_HOLD_MS, CHECK_TITLE, checkDetail, type Checked, checkEnded, checking, type CheckLanded, checkNote, checkSeq, checkWord, claimAnnouncement, claimDelivery, DBT_MODS_EDIT_TOOLS, DBT_MODS_MAX_MANIFEST_BYTES, DBT_MODS_SKIPPED, DBT_TIMEOUT_MS, dbtModsBashDropped, dbtModsContextGiven, dbtModsDirname, dbtModsRelative, dbtModsStartKey, dbtModsTitleOf, dbtTail, DEPS_MISSING, DOCTOR_TITLE, doctorSummary, editConcerns, editedFile, editedModels, editGaps, followUp, forgetRedactions, HISTORY_KEY, HISTORY_SHOWN, invocationOf, isNumeric, landedWaiters, lastReturned, latestCheck, MANIFEST_SLICE, MAX_SCANNED, MAX_SLICES, modelOfPath, NO_DBT, noteStart, oldGapsSaid, ownInvocation, pendingLines, pendingNotes, printedInvocation, type ProcessDone, PROFILE_REDACT, PROFILE_TYPE, PROFILE_TYPE_TTL_MS, type ProfileProblem, type ProfilesFrom, profileTypeSeen, queryId, queues, readThroughRefs, REDACTION_REFRESH_MS, redactionLoaded, RESULT_ROWS_SHOWN, RESULTS_SIZES, RESULTS_TAB, RESULTS_TITLE, type ResultView, ROOT_CONFIGS, RUN_FAILURES, runFor, schemaOf, scratchCompiled, SHOW_LIMIT, slices, startedOrder, STATUS_ICON, takeStart, trimHistory, unrunnable, type Waiter, WIDE_DESKTOP_MAX, withAddedFlags, type ScrubCall, scrubKey, scrubWaits, type ScrubWait, dbtModsScrubDone } from './dbt-mods-pure'
 import { emptyState, facts, isApp, notice, paneHeader, section } from './desktop-kit'
 import { type Cell, desktopTable } from './desktop-table'
-import { addedTo, DEFER_ON_NOTICE, type DeferAnswer, deferDirname, deferEditReadsBefore, deferEnvName, deferFlags, deferTargetOf, envOf, explainAdded, RETRY_MS, rewriteDefer, type RewriteOptions, runsInProject } from './features/defer-pure'
+import { addedTo, DEFER_ON_NOTICE, type DeferAnswer, deferDirname, deferEditReadsBefore, deferEnvName, deferFlags, deferTargetOf, envOf, explainAdded, RETRY_MS, rewriteDefer, type RewriteOptions, runsInProject, deferQuote } from './features/defer-pure'
 import { allChosen, applied, appliedKey, applyPrompt, candidateKey, candidatesFrom, canTake, changedDescriptions, CHECK_WAIT_MS, chosen, closest, collapse, columnDescriptions, columnWord, COMMAND_TRACE_MS, describedColumns, DOC_BLOCK, DOC_REF, docNote, DOCS_PANE_TITLE, docsClip, docsColumnOf, docsEditReadsBefore, docsInProject, docsModelPaths, docsOfferKey, docsPaths, docsPlural, type DocsRawNode, empty, groupKey, groupPrefix, LATE_MS, latestEdit, leftOver, listsColumn, type LoadedManifest, manifestIn, type ManifestModel, MAX_CANDIDATES, MAX_COLUMNS, MAX_EDITS_KEPT, MAX_GROUPS, MAX_NAMES, MAX_SHOWN, mentionsColumn, MISSING_TOOL, nameMatches, newestOf, newScan, nodeOf, normal, patchFileOf, pickOf, plainText, type Project, propagationLine, RECHECK_MS, releaseChosen, ROUND_MS, sameName, scanColumns, type SchemaScan, sentGroups, shownText, type Sorted, tidy, traceColumn, UNRATED, UNSURE, untracedNames, type Upstream, withWrittenDescriptions } from './features/docs-pure'
 import { bandText, CHANGES_FOLDER, CHECK_MS, configPathProblem, filesWrittenBy, fresh, HEALTH_COMMAND_WAIT_MS, HEALTH_GATE_WAIT_MS, HEALTH_NO_CLI, healthEditReadsBefore, type HealthRun, hold, isGitPush, mergeKept, modelsOfFiles, NEEDS_CLI, NEEDS_DATAPILOT, newIssues, norm, pairKey, projects, pushRefusal, type RealPath, reportText, ROOT_FILES, SAME_NAMED_COLUMNS, shellBefore, SKIPPED_DIRS, toolArgs } from './features/health-pure'
 import { asked, CLOCK_SLACK_MS, fitStore, folderOf, type Held, hostBackgrounded, IN_FLIGHT_MS, type Invocation, isFailure, isOperation, MAY_WARN, middleCut, orderedRows, outcomeParts, OVERLAP_LINE, PANE_TAB, READ_MS, readable, resultsInvocations, RUNS_PANE_SIZE, RUNS_PANE_TITLE, runsDbt, runsEditReadsBefore, runsExplainPrompt, runsFinished, runsNodeLabel, runsOperation, seconds, shortCommand, shortWhen, SHOWN_ROWS, started, statusMark, STORE_KEY, summaryLine, toRecord, warnedOf, withRun, wrapCommand, writer, WRITES_RESULTS, writesResults } from './features/runs-pure'
-import { alignedRows, atRoot, buildPrompt, clipLine, columnNames, DBT_ERROR, decisionFor, errorLine, failsModel, isAbsolute, judge, listWithMore, mappedLine, named, parseArgs, readRows, refsIn, runDir, sameParts, type SelectorTarget, shellStart, shellWrite, shownPath, sortRows, splitCommand, STATUS, summary, TO_MODEL_NO_CLI, TO_MODEL_PANE_TITLE, TO_MODEL_TOOL, toModelEditReadsBefore, toModelOneLine, toModelWithoutComment, UNREADABLE, UPGRADE, USAGE, withoutHeredocs, writtenAfterDbt } from './features/to-model-pure'
+import { alignedRows, atRoot, buildPrompt, clipLine, columnNames, DBT_ERROR, decisionFor, errorLine, failsModel, isAbsolute, judge, listWithMore, mappedLine, named, parseArgs, readRows, refsIn, runDir, sameParts, type SelectorTarget, shellStart, shownPath, sortRows, splitCommand, STATUS, summary, TO_MODEL_NO_CLI, TO_MODEL_PANE_TITLE, TO_MODEL_TOOL, toModelEditReadsBefore, toModelOneLine, UNREADABLE, UPGRADE, USAGE, withoutHeredocs, mentionedPaths, wildcard, isWildcard, matchesPart, withoutVersion, versionLabel, otherPackage, type ToModelGraphNode } from './features/to-model-pure'
 import { type Ask, CANCEL, cleanDescription, CONFIRM, type Draft, DRY_RUN_ENV, escapeRegex, type Facts, FEEDBACK_OS, feedbackFirstLine, feedbackQuote, feedbackTitleOf, GH_REPO, issueUrl, LABEL, MAX_INPUT, preview, redactAll, REPO, SETTINGS, usage, WITH_ERROR } from './feedback-pure'
 import { answerOf, appPlanLines, carriersOf, changedColumnsAll, type ColumnAnswer, columnReportData, type ColumnTrace, consumersOf, fingerprint, MAX_TASK_COLUMNS, type ModelChange, modelLevelOf, openersFor, outputColumnCount, planLines, type Platform, reachOf, reportData, reportHtml, sameModel, summaryLines, summaryOf, unknownReach, valueCandidates, WINDOWS_EXPLORER } from './impact-report'
 import { asVersion, type DoctorFacts, doctorFacts, forgetProblem, noteProblem, problemNoted } from './last-problem'
@@ -21,10 +21,10 @@ import { BOX_CAP, capped, checkPath, colNote, columnsKey, DBT_LINEAGE, DESKTOP_L
 import { modelContextToastText } from './model-context-copy'
 import { normalize } from './package-runner'
 import { forgetTerminal, noteTerminal, paneRequest, paneTerminalColumns } from './pane-size'
-import { cellFit, clampOffset, columnsLabel, drawRow, lastOffset, recordLines, ROW_WINDOW, rowWindowTop, scrollsByColumn, SELECT_GUTTER, SELECT_MARK, visibleColumns, wideWidths } from './query-wide'
+import { cellFit, clampOffset, columnsLabel, drawRow, lastOffset, recordLines, ROW_WINDOW, rowWindowTop, scrollsByColumn, SELECT_GUTTER, SELECT_MARK, visibleColumns, wideWidths, padCells, cells as cellsOf } from './query-wide'
 import { buildGraph, type Catalog, type ManifestNode } from './sql-graph-local'
-import { blanked, bracketNames, cellWidth, CLAUSE, clip, collapseBlankLines, columnSources, cteSpan, cutNote, fitMiddle, flowRows, flowSummary, type Fold, foldGraph, nameKey, paneBudget, plain, plainLines, shortPath, sourceText, tableLines, windowOf, wrapSql } from './sql-graph-view'
-import { workspaceModsShown } from './workspace-mods'
+import { blanked, bracketNames, cellWidth, CLAUSE, clip, collapseBlankLines, columnSources, cteSpan, cutNote, fitMiddle, flowRows, flowSummary, type Fold, foldGraph, nameKey, paneBudget, plain, plainLines, shortPath, sourceText, tableLines, windowOf, wrapSql, nameParts, wrapWords } from './sql-graph-view'
+import { integrationsBandOn, workspaceModsShown } from './workspace-mods'
 import { changedSettings, comparable, configLabel, configOf, covers, fillUnknown, learns, loadConfig } from './savings-config'
 import { checksNotRun, HOSTED_CHECK_COUNT, LOCAL_CHECK_COUNT } from './savings-checks'
 import { FIX_PREFIX, fixChanged, fixConfig, fixKey, fixProgress, isFixRecord, readsAllKnown, sameWorkspace, type FixRecord } from './savings-fixes'
@@ -639,7 +639,7 @@ export function commandDir(command: string, cwd: string): string {
   let dir = cwd
   for (const match of command.matchAll(BASH_EDITS_CD)) {
     const target = match[1]!.replace(/^['"]|['"]$/g, '')
-    dir = target.startsWith('/') ? target : `${dir}/${target}`
+    dir = isAbsolute(target) ? target : `${dir}/${target}`
   }
   return bashEditsNormalize(dir)
 }
@@ -778,6 +778,9 @@ async function findProject($: EngineInterface): Promise<string | null> {
   return below.length === 1 ? below[0]! : null
 }
 
+// The options of a dbt show that take their value as the next word.
+const VALUED = new Set(['--inline', '--select', '-s', '-m', '--models', '--exclude', '--selector', '--vars', '--args', '--limit', '--target', '-t'])
+
 /**
  * Whether the command's dbt runs in the project: `runsInProject`, with the folders it asks about checked
  * for a dbt_project.yml of their own. A folder below the project that holds one has its own settings, at any
@@ -908,20 +911,35 @@ async function announceOn($: EngineInterface, state: DeferState) {
 }
 
 /**
+ * The index of the `show` subcommand in a dbt argv without its executable, or -1 when the subcommand is another. The argv is read as
+ * a dbt command line so every dbt option that takes a value (`--profile show`, `--profiles-dir show`, `--target show`) keeps its value
+ * from being taken for the subcommand.
+ */
+function showAt(args: string[]): number {
+  let line = 'dbt'
+  const ends: number[] = []
+  for (const word of args) {
+    line += ` ${deferQuote(word)}`
+    ends.push(line.length)
+  }
+  const one = parseDbtCommand(line)[0]
+  return one && one.subcommand === 'show' && isDbtSubcommand(one.subcommand) ? ends.indexOf(one.subcommandEnd) : -1
+}
+
+/**
  * The argv of the plugin's own `dbt show` with the flags Claude's dbt commands get from /defer and /target, and
  * what was added as a line ("defer to prod · target dev") and as the flags themselves. The argv as given when the project is not the one
  * the settings were read for, the state could not be read, or defer and target are off (covered by fallback:
  * without a state folder it runs without defer).
  */
 export async function deferShowArgs($: EngineInterface, root: string, args: string[]): Promise<{ args: string[]; note: string | null; added: string[] }> {
-  const at = args.indexOf('show')
+  const at = showAt(args)
   if (at < 0) return { args, note: null, added: [] }
   const state = await ensure($, false).catch(() => null)
   if (!state?.projectDir || state.projectDir.replace(/[\\/]+$/, '') !== root.replace(/[\\/]+$/, '')) return { args, note: null, added: [] }
   const options = effective(state)
   // A word that is the value of an option (inline SQL starting with "--target=prod") is not a flag.
-  const valued = new Set(['--inline', '--select', '-s', '-m', '--models', '--exclude', '--selector', '--vars', '--args', '--limit'])
-  const flagWords = args.filter((word, at) => !(at > 0 && valued.has(args[at - 1]!)))
+  const flagWords = args.filter((word, at) => !(at > 0 && VALUED.has(args[at - 1]!)))
   const has = (names: string[]) => flagWords.some(word => names.some(name => word === name || word.startsWith(`${name}=`)))
   // A replay that keeps a target of its own runs somewhere the notice would not name.
   const ownTarget = has(['--target', '-t']) || flagWords.some(word => /^-t.+/.test(word))
@@ -1160,6 +1178,11 @@ export async function packageRunnerProjectName($: EngineInterface, root: string)
 
 // The project below a package's folder that installs it, by package folder: found once a session.
 const runners = new Map<string, Promise<string | null>>()
+
+/** Forgets the projects found so far, so a runner installed since is found: a Refresh calls it with the other caches it clears. */
+export function forgetRunners() {
+  runners.clear()
+}
 
 /**
  * A dbt project in a folder below `root`, a level or two down (a package's `integration_tests`), whose
@@ -1981,7 +2004,7 @@ async function recordRun($: EngineInterface, command: string, verb: string, sele
         // A test goes with the model it is attached to, when the pass ran tests (a model run proves none); a version (`orders.v2`) is a node of its own, told by the unique id, so a
         // failure that records none is not taken for it, and a model's tests are not cleared by one of its versions.
         const named = new Set(select.split(/[\s|]+/).map(one => one.replace(/^[+@]+|\+\d*$/g, '')).filter(Boolean))
-        const answers = (one: (typeof current.failures)[number]) => [...named].some(word => (one.kind === 'test' ? (verb === 'test' || verb === 'build') && (word === (one.model ?? one.name) || word === one.model?.split('.')[0] || word === one.name) : word === one.name || (/\.v\d+$/.test(word) && one.id.endsWith(`.${word}`))))
+        const answers = (one: (typeof current.failures)[number]) => [...named].some(word => (one.kind === 'test' ? (verb === 'test' || verb === 'build') && (word === (one.model ?? one.name) || word === one.model?.split('.')[0] || word === one.name) : word === one.name || (/\.v\S+$/.test(word) && one.id.endsWith(`.${word}`))))
         const left = current.failures.filter(one => one.kind === 'project' || !answers(one))
         if (left.length === 0) await update($, failureAtom, () => null)
         else if (left.length < current.failures.length) await update($, failureAtom, view => (view ? { ...view, failures: left } : view))
@@ -2475,6 +2498,8 @@ async function doctorNow($: EngineInterface): Promise<DoctorView | null> {
 }
 
 async function runDoctor($: EngineInterface, root: string, connection = false): Promise<DoctorView> {
+  // A check the person asked for looks again for the project that installs a package repo: one set up since is found.
+  if (connection) forgetRunners()
   const previous = await read($, doctorAtom)
   await update($, doctorAtom, () => ({ root, place: previous?.root === root ? (previous.place ?? root) : root, checks: previous?.root === root ? previous.checks : [], at: previous?.at ?? 0, staleFiles: previous?.staleFiles ?? [], busy: connection ? 'Testing the connection…' : 'Checking the dbt environment…' }))
   const checks: DoctorCheck[] = []
@@ -2579,6 +2604,12 @@ async function runDoctor($: EngineInterface, root: string, connection = false): 
   return view
 }
 
+/** Runs the doctor for a pane button and gives Claude its note with the next prompt, as the other doctor paths do. */
+async function recheckDoctor($: EngineInterface, root: string, connection = false) {
+  const asked = dbtModsGeneration
+  noteDoctor(root, await runDoctor($, root, connection), asked)
+}
+
 async function parseNow($: EngineInterface, root: string) {
   const asked = dbtModsGeneration
   const current = await read($, doctorAtom)
@@ -2615,8 +2646,8 @@ export function dbtBusyNow($: EngineInterface) {
   return read($, dbtRunning)
 }
 
-/** Runs `dbt parse` or `dbt compile` where the doctor runs dbt, and says how it ended or why it did not start; true when the manifest was written. */
-export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string): Promise<boolean> {
+/** Runs `dbt parse` or `dbt compile` where the doctor runs dbt (a model's compile selects `select`, one word each, `+model` when none is given), and says how it ended or why it did not start; true when the manifest was written. */
+export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string, select?: string[]): Promise<boolean> {
   let busy: string | null = null
   await update($, dbtRunning, current => {
     busy = current
@@ -2628,7 +2659,7 @@ export async function runDbtSubcommand($: EngineInterface, root: string, sub: 'p
     return false
   }
   try {
-    return await runDbtSubcommandNow($, root, sub, model)
+    return await runDbtSubcommandNow($, root, sub, model, select)
   } finally {
     await update($, dbtRunning, () => null)
   }
@@ -2647,24 +2678,28 @@ export async function compiledScratch($: EngineInterface, root: string): Promise
   // No model compile has run in this session: nothing to look up.
   if (scratchCompiled.size === 0) return null
   const place = await doctorPlaceOf($, root)
-  const folder = await graphScratchOf($, place, (await sessionTarget($, place)) ?? null)
+  const folder = await graphScratchOf($, place, (await sessionTarget($, root)) ?? null)
   return scratchCompiled.has(folder) ? folder : null
 }
 
-async function runDbtSubcommandNow($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string): Promise<boolean> {
+async function runDbtSubcommandNow($: EngineInterface, root: string, sub: 'parse' | 'compile', model?: string, select?: string[]): Promise<boolean> {
   const place = await doctorPlaceOf($, root)
   // A model's graph reads the compiled SQL of its ancestors too: they are compiled with it, at the session's target when /target chose one.
-  const target = model ? ((await sessionTarget($, place)) ?? null) : null
+  const target = model ? ((await sessionTarget($, root)) ?? null) : null
   const folder = model ? await graphScratchOf($, place, target) : null
   // A model's compile writes to the plugin's own folder: a selective compile would otherwise replace the project's manifest, and with it the compiled SQL of every model outside the selection.
-  const args = [sub, ...(model ? ['--select', `+${model}`] : []), ...(target ? ['--target', target] : []), ...(model ? ['--target-path', folder!] : []), '--log-format', 'text']
+  const args = [sub, ...(model ? ['--select', ...(select ?? [`+${model}`])] : []), ...(target ? ['--target', target] : []), ...(model ? ['--target-path', folder!] : []), '--log-format', 'text']
   const run = await runDbt($, place, args, 300_000, undefined, !!model).catch(error => ({ exitCode: -1, stdout: '', stderr: String(error) }))
   if (run.exitCode !== 0) {
     const reason = dbtTail({ stdout: run.stdout || run.stderr, stderr: '' }, 3, true, ' ').slice(0, 200)
     $.ui.toast(`✖ dbt ${sub} failed · ${reason}`, { timeoutMs: 10000 })
     return false
   }
-  if (folder) scratchCompiled.add(folder)
+  // An engine that ignores --target-path writes the project's own folder: the scratch folder counts as compiled only when the manifest is there.
+  if (folder) {
+    const fsExistsPendingScratch = $.fs.exists(`${folder}/manifest.json`)
+    if (await fsExistsPendingScratch.catch(() => false)) scratchCompiled.add(folder)
+  }
   infoToast($, `✓ dbt ${sub} finished${model ? ` · ${model} and its ancestors, target ${target ?? 'profile default'}` : ''}`, 6000)
   return true
 }
@@ -2809,7 +2844,7 @@ export async function dbtModsBand($: EngineInterface, ui: { Box: any; Button: an
               .filter(Boolean)
               .join(' · ')
     // The terminal says the time first, where a wrapped line never leaves it alone on the last row.
-    const took = !app && check.status === 'ok' || !app && check.status === 'warn' ? `${(check.ms / 1000).toFixed(1)}s · ` : ''
+    const took = !app && (check.status === 'ok' || check.status === 'warn' || check.status === 'error') ? `${(check.ms / 1000).toFixed(1)}s · ` : ''
     rows.push(
       <Box key="dbt-check" {...(app ? {} : { flexDirection: 'column' as const })}>
         {app && check.status === 'error' ? (
@@ -2911,11 +2946,19 @@ async function placeOf($: EngineInterface, base: string, one: DbtCommand, roots?
   return root ? { dir, root } : null
 }
 
+// The dbt verbs that never open a warehouse connection, so no error of theirs can echo a value of the profile.
+const NO_WAREHOUSE_VERBS = new Set(['clean', 'deps', 'init'])
+// The longest the failure path waits for the profile values; the load itself goes on, and the next caller reuses it.
+// Well inside the shared after-call phase (tool-chain.ts), whose deadline drops every feature's work for the call.
+export const SCRUB_WAIT_MS = 3_000
+
 /** Loads the profile values of every run in a command, each from the profiles.yml its own words name. */
 async function ensureForRuns($: EngineInterface, base: string, runs: DbtCommand[]): Promise<boolean> {
   let all = true
   const roots = new Map<string, Promise<string | null>>()
   for (const one of runs) {
+    // A verb that never opens a warehouse connection prints no value of the profile.
+    if (NO_WAREHOUSE_VERBS.has(one.verb)) continue
     const place = await placeOf($, base, one, roots)
     // A project that cannot be told has no profile to load.
     if (!place || !(await ensureRedactions($, place.root, { dir: place.dir, profilesDir: one.profilesDir, profile: one.profile, env: one.assignments }))) all = false
@@ -2923,10 +2966,28 @@ async function ensureForRuns($: EngineInterface, base: string, runs: DbtCommand[
   return all
 }
 
-/** Whether the profile values of every dbt invocation in the command are loaded (waiting for a load under way): false when any could not be, so a caller that saves dbt's messages keeps none. */
-export async function dbtModsScrubReady($: EngineInterface, command: string, cwd: string): Promise<boolean> {
-  return ensureForRuns($, cwd, dbtCommands(command).filter(one => one.verb)).catch(() => false)
+/** Whether the profile values of every dbt invocation in the call are loaded (waiting for a load under way): false when any could not be, so a caller that saves dbt's messages keeps none. */
+export function dbtModsScrubReady($: EngineInterface, e: ScrubCall, cwd: string): Promise<boolean> {
+  const key = scrubKey(e)
+  const known = scrubWaits.get(key)
+  if (known) return known.bounded.then(ready => ready || known.late === true)
+  const entry: ScrubWait = { bounded: Promise.resolve(false), late: null }
+  const load = ensureForRuns($, cwd, dbtCommands(e.command).filter(one => one.verb))
+  load.then(
+    ready => {
+      entry.late = ready
+    },
+    () => {
+      entry.late = false
+    },
+  )
+  // The wait is bounded, and its time starts now: past it nothing of dbt's text is kept, unless the load has finished by the time it is asked again.
+  entry.bounded = dbtModsWithin($, SCRUB_WAIT_MS, load).then(ready => ready ?? false)
+  while (scrubWaits.size > 50) scrubWaits.delete(scrubWaits.keys().next().value as string)
+  scrubWaits.set(key, entry)
+  return entry.bounded
 }
+
 /** Whether a shell command may write model files. A subagent's is left out, as the lineage notes leave it out. */
 const writesModels = (e: { agentId?: string }, command: string) => !e.agentId && WRITES.test(command)
 
@@ -2934,11 +2995,10 @@ const writesModels = (e: { agentId?: string }, command: string) => !e.agentId &&
  * Loads the profile values of every dbt command a call runs, whether or not dbt-mods is on: the run history and its Explain
  * prompt scrub dbt's messages with them, and they record compile and clone runs as well as the verbs dbt-mods watches.
  */
-export async function dbtModsLoadValues($: EngineInterface, e: { tool: string }): Promise<void> {
+export async function dbtModsLoadValues($: EngineInterface, e: { tool: string; agentId?: string; tool_use_id?: string }): Promise<void> {
   const bash = bashOf(e)
   if (!bash) return
-  const invocations = dbtCommands(bash.command).filter(one => one.verb)
-  if (invocations.length === 0) return
+  if (dbtCommands(bash.command).filter(one => one.verb).length === 0) return
   const sessionCwdPending2 = $.session.cwd()
   const cwd = await sessionCwdPending2.catch(() => null)
   let startFolder = cwd
@@ -2946,11 +3006,12 @@ export async function dbtModsLoadValues($: EngineInterface, e: { tool: string })
     const sessionRootPending = $.session.root()
     startFolder = (await sessionRootPending.catch(() => '.')) as string
   }
-  await ensureForRuns($, startFolder, invocations)
+  // The call's one bounded wait, shared with its start and its after phase: the load goes on past it, and its callers reuse it.
+  await dbtModsScrubReady($, { ...e, ...bash }, startFolder)
 }
 
 /** Before a call runs: the conversation it is in; for a dbt command also the folder, the time and the run artifact as they are now. */
-export async function dbtModsCallStart($: EngineInterface, e: { tool: string; agentId?: string }): Promise<void> {
+export async function dbtModsCallStart($: EngineInterface, e: { tool: string; agentId?: string; tool_use_id?: string }): Promise<void> {
   if (!dbtModsEnabled) return
   // Taken before the first wait, so a /clear during it is seen.
   const asked = dbtModsGeneration
@@ -2983,8 +3044,8 @@ export async function dbtModsCallStart($: EngineInterface, e: { tool: string; ag
   const ready = (async () => {
     const first = runs[0] ? await placeOf($, base, runs[0]) : null
     if (!first) return null
-    // The values come first: the snapshot reads run_results.json through the script that cuts them out.
-    await ensureForRuns($, base, runs)
+    // The values come first, within the call's one bounded wait: the snapshot reads run_results.json through the script that cuts them out.
+    await dbtModsScrubReady($, { ...e, ...bash }, base)
     return seenInvocation($, first.root).catch(() => null)
   })()
   // Nobody awaits it if the call never reaches its after phase.
@@ -2994,7 +3055,7 @@ export async function dbtModsCallStart($: EngineInterface, e: { tool: string; ag
 }
 
 /** After a Bash call: re-check the checked model, record a dbt run's result, open a `dbt show`'s rows. */
-export async function dbtModsBashAfter($: EngineInterface, e: { tool: string; command: string; agentId?: string }, result: ToolCallResult): Promise<string[]> {
+export async function dbtModsBashAfter($: EngineInterface, e: ScrubCall, result: ToolCallResult): Promise<string[]> {
   if (!dbtModsEnabled) return []
   const agentId = agentOf(e)
   const command = e.command
@@ -3025,7 +3086,7 @@ export async function dbtModsBashAfter($: EngineInterface, e: { tool: string; co
   const places = await Promise.all(runs.map(one => placeOf($, base, one, roots)))
   const firstRun = places[0] ?? null
   // The profile's values are loaded before the command's output is read.
-  if (!start) await ensureForRuns($, base, runs)
+  if (!start) await dbtModsScrubReady($, e, base)
   const raw = (result as any).result
   const output = typeof raw?.stdout === 'string' ? `${raw.stdout}\n${raw.stderr ?? ''}` : String((result as any).text ?? '')
   // Runs: one result for the whole command. Two or more (`dbt run -s a && dbt test -s a`) are recorded as
@@ -3278,7 +3339,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
           const uiOpenCall = $.ui.open({ id: RESULTS_PANE, title: RESULTS_TAB, ...request, focus: true, closeOnEscape: true })
           return uiOpenCall
         })
-        if (opened?.isPlaced === false) return { text: `Could not open the Query results pane${opened.reason ? `: ${opened.reason}` : ''}` }
+        mustBePlaced(opened)
       } catch (error) {
         return { text: `Could not open the Query results pane: ${String(error)}` }
       }
@@ -3302,8 +3363,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
       const root = await sessionProject($)
       if (!root) return { text: 'No dbt project here: start Claude Code in a dbt project (a folder with dbt_project.yml).' }
       try {
-        const opened = await openDoctor($)
-        if (opened?.isPlaced === false) return { text: `Could not open the dbt doctor pane${opened.reason ? `: ${opened.reason}` : ''}` }
+        mustBePlaced(await openDoctor($))
       } catch (error) {
         return { text: `Could not open the dbt doctor: ${String(error)}` }
       }
@@ -3405,7 +3465,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
                 }
                 const wide = scrollsByColumn(result, 100)
                 const cap = wide ? WIDE_DESKTOP_MAX : 40
-                const head = (name: string) => (wide ? cellFit(name, cap).padEnd(6) : cellText(name, 40))
+                const head = (name: string) => (wide ? padCells(cellFit(name, cap), 6) : cellText(name, 40))
                 const open = (r: number, text: string): Cell => ({ node: <Button key={`results-open-${r}`} plain label={text} onPress={() => setView({ row: r, record: true })} />, text })
                 const table = (key: string, from: number, to: number) =>
                   desktopTable({ Box, Text }, {
@@ -3469,7 +3529,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
     // A header or a value cut to the pane's width: the header says so.
     const cut = !!result && !result.error && result.rows.length > 0 && (() => {
       const widths = columnWidths(result, width)
-      return result.columns.some((name, i) => widths[i]! < name.length || result.rows.some(row => cellText(row[i], 200).length > widths[i]!))
+      return result.columns.some((name, i) => widths[i]! < cellsOf(name) || result.rows.some(row => cellsOf(cellText(row[i], 200)) > widths[i]!))
     })()
     // Whole columns that start beyond the pane's width are not drawn at all.
     const shownColumns = (() => {
@@ -3521,7 +3581,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
         )
       }
       const widths = columnWidths(result, room)
-      const line = (cells: string[]) => cells.map((cell, i) => cell.padEnd(widths[i]!)).join(' │ ')
+      const line = (texts: string[]) => texts.map((cell, i) => padCells(cell, widths[i]!)).join(' │ ')
       return (
         <Box flexDirection="column">
           <Text bold wrap="truncate-end">{'  ' + line(result.columns.map((name, i) => cellText(name, widths[i]!)))}</Text>
@@ -3725,7 +3785,7 @@ export function registerDbtMods(on: On, context: { options: PluginOptions }) {
         {!doctor.busy ? (
           <Box>
             {doctor.checks.some(one => one.id === 'manifest' && one.status !== 'ok') ? <Button key="doctor-parse" label="Run dbt parse" onPress={() => later($, () => parseNow($, doctor.root))} /> : null}
-            <Button key="doctor-recheck" label="Check environment again" onPress={() => later($, async () => void (await runDoctor($, doctor.root, true)))} />
+            <Button key="doctor-recheck" label="Check environment again" onPress={() => later($, () => recheckDoctor($, doctor.root, true))} />
           </Box>
         ) : null}
       </Box>
@@ -3744,7 +3804,7 @@ async function doctorPaneApp($: EngineInterface, ui: { Box: any; Button: any; Te
           key: 'doctor-empty',
           title: 'No dbt project checked yet',
           body: 'Checks Python, dbt, the adapter, packages, the manifest and the warehouse connection.',
-          action: <Button key="doctor-check-now" variant="primary" label="Check now" onPress={() => later($, async () => { const root = await sessionProject($); if (root) await runDoctor($, root) })} />,
+          action: <Button key="doctor-check-now" variant="primary" label="Check now" onPress={() => later($, async () => { const root = await sessionProject($); if (root) await recheckDoctor($, root) })} />,
         })}
       </Box>
     )
@@ -3776,7 +3836,7 @@ async function doctorPaneApp($: EngineInterface, ui: { Box: any; Button: any; Te
           note: doctor.place && doctor.place !== doctor.root ? `dbt runs in ${dbtModsRelative(doctor.root, doctor.place)}` : undefined,
           actions: idle
             ? [
-                <Button key="doctor-recheck" variant="secondary" label="Check environment again" onPress={() => later($, async () => void (await runDoctor($, doctor.root, true)))} />,
+                <Button key="doctor-recheck" variant="secondary" label="Check environment again" onPress={() => later($, () => recheckDoctor($, doctor.root, true))} />,
               ]
             : [],
         },
@@ -3952,7 +4012,8 @@ export function commentsRegister(on: On, context: FeatureContext) {
         // Running the command again is how a missing tool is looked for again, after an update.
         await commentsChange($, current => ({ ...current, needs: null, note: null }))
         later($, () => commentsOpen($))
-        return { text: 'Team comments opened in the side pane.' }
+        // On an app the pane opening is the feedback; the terminal keeps its line.
+        return (await appOnly($)) ? {} : { text: 'Comments opened in the side pane.' }
       } catch (error) {
         return { text: `Could not open team comments: ${String(error)}` }
       }
@@ -3979,9 +4040,9 @@ export function commentsRegister(on: On, context: FeatureContext) {
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
-          <Text bold>Team comments{current.project ? ` · ${current.project}` : ''}</Text>
+          <Text bold>{COMMENTS_PANE_TITLE}{current.project ? ` · ${current.project}` : ''}</Text>
           <Text dimColor>
-            {current.loading ? 'Loading…' : current.threads.length === 0 ? 'No open comments' : `${current.threads.length} open thread${current.threads.length === 1 ? '' : 's'}`}
+            {current.loading ? 'Loading…' : current.threads.length === 0 ? 'No open threads' : `${current.threads.length} open thread${current.threads.length === 1 ? '' : 's'}`}
           </Text>
           {current.root === null && <Text dimColor>No dbt project found yet.</Text>}
           {current.error && <Text color="warning">{current.error}</Text>}
@@ -4746,19 +4807,26 @@ const ANSWER_KEEP_MS = 60_000
 /** The folder the session is in is asked for this long: a lookup that stalls must not use up the budget of the gates after this one (health's wait is 4 s of the 5 s a phase has). */
 const CWD_WAIT_MS = 80
 
+let budgetClock: () => number = Date.now
+
+/** Sets the clock the folder budget is spent on, the process clock when none is given: a test that is not about the budget holds it still, so a loaded machine cannot spend it. */
+export function setBudgetClock(now: () => number = Date.now) {
+  budgetClock = now
+}
+
 /** One pass's reading of the session folder: every lookup of the pass spends one budget, and the first that goes unanswered ends the pass's knowledge of it. */
-type Look = { spent: number; lost: boolean }
-const newLook = (): Look => ({ spent: 0, lost: false })
+export type Look = { spent: number; lost: boolean }
+export const newLook = (): Look => ({ spent: 0, lost: false })
 
 /**
  * The session's folder. A folder that times out is no project and no change of project: it answers `fallback`, the folder
  * last known, so nothing the gate holds for that project is touched, and the pass is marked lost: its caller refuses what needs the folder.
  */
-async function sessionDir($: EngineInterface, look: Look, fallback: string | null): Promise<string | null> {
+export async function sessionDir($: EngineInterface, look: Look, fallback: string | null, now: () => number = budgetClock): Promise<string | null> {
   if (look.lost) return fallback
   const left = CWD_WAIT_MS - look.spent
   // Read from the process clock, not the engine's: no await is added between the gate's steps that must stay one.
-  const began = Date.now()
+  const began = now()
   // A lookup that does not answer in time loses the pass: the folder is not known, and the last one is not assumed.
   // One that fails outright (a host with no session folder) is the session's root, as before: the gate goes on with it.
   const failed = async () => {
@@ -4771,7 +4839,7 @@ async function sessionDir($: EngineInterface, look: Look, fallback: string | nul
     const cwdLookup = sessionCwdPending5.then(dir => ({ dir: dir as string | null }), failed)
     readResult = await within($, left, cwdLookup)
   }
-  look.spent += Date.now() - began
+  look.spent += now() - began
   if (!readResult) {
     look.lost = true
     return fallback
@@ -4827,6 +4895,7 @@ export function costRegister(on: On, context: FeatureContext) {
         await forgetUnsupported($)
       }
       const began = await $.clock.now()
+      const startedAt = costGeneration
       // The wait is short (the user is looking at the screen); the estimate's own budget starts when the wait ends, at the latest.
       const look = newLook()
       const started = await startWhenIdle($, look, { model: target }, began + COST_GATE_WAIT_MS, () => undefined, one => one)
@@ -4838,7 +4907,22 @@ export function costRegister(on: On, context: FeatureContext) {
         await rememberEstimate($, target, answer.bytes, answer.display)
         return { text: `${target} would scan ${answer.display}${verdict(answer.maxBytes)}` }
       }
-      return { text: answer.kind === 'unsupported' ? onlyBigQuery(answer.adapter) : `No estimate: ${answer.reason}` }
+      if (answer.kind === 'unsupported') {
+        // Kept as the gate keeps it, so the next /scan-cost on this warehouse is answered without starting the adapter.
+        // The answer is of the directory the estimate started in. If the session moved on meanwhile, it is told to the user
+        // as it was asked, and nothing of it is kept for the project the session is in now.
+        const name = warehouseName(answer.adapter)
+        const here = newLook()
+        const dir = await sessionDir($, here, seenDir)
+        if (!here.lost) {
+          if (dir !== started.dir) {
+            await leaveProject($)
+            seenDir = dir
+          } else if ((seenDir === null || dir === seenDir) && (await rememberUnsupported($, name, startedAt))) seenDir = dir
+        }
+        return { text: onlyBigQuery(name) }
+      }
+      return { text: `No estimate: ${answer.reason}` }
     } finally {
       await next(e).catch(() => undefined)
     }
@@ -4924,7 +5008,12 @@ async function costGate($: EngineInterface, e: BashCall, mine: { note?: object }
     }
     seenDir = dir
   }
-  const all = parseDbtCommand(e.command)
+  // Which commands count as plain is read from the command as Claude wrote it: the flags the plugin added are not Claude's own choice.
+  // What runs is not that command, though: the estimate asks about the default target and the project's own relations,
+  // so an invocation the rewrite gave a target or a defer state is not estimated.
+  const written = e.asWritten ?? e.command
+  const all = parseDbtCommand(written)
+  const rewritten = e.asWritten === undefined || e.asWritten === e.command ? all : parseDbtCommand(e.command)
   const invocations = all.filter(i => i.subcommand !== null && SCANNING.has(i.subcommand))
   if (invocations.length === 0) return null
   // Which project this is cannot be told, so nothing is estimated for it (two estimates could start dbt in one project together) and nothing is let through.
@@ -4974,7 +5063,9 @@ async function costGate($: EngineInterface, e: BashCall, mine: { note?: object }
   const taken = new Map<string, Answer>()
   let failed = false
   for (const invocation of invocations) {
-    const target = costTargetOf(e.command, invocation, all)
+    const at = all.indexOf(invocation)
+    const named = costTargetOf(written, invocation, all)
+    const target = (named.model || named.sql !== undefined) && rewrittenBy(rewritten, all, at, e.command, written) ? { why: PLUGIN_FLAGS_WHY } : named
     if (!target.model && target.sql === undefined) {
       lines.push(`cost · no estimate for this selection (${target.why})`)
       continue
@@ -5007,11 +5098,10 @@ async function costGate($: EngineInterface, e: BashCall, mine: { note?: object }
     }
     if (answer.kind === 'unsupported') {
       // Nothing can be held on this warehouse, so a hold from before the verdict goes with it.
-      unsupportedSince = await $.clock.now()
-      if (costGeneration !== startedAt) break
-      await update($, costAtom, prev => ({ ...(prev ?? FRESH), unsupportedAdapter: answer.adapter, held: null, allowOnce: false }))
+      const name = warehouseName(answer.adapter)
+      if (!(await rememberUnsupported($, name, startedAt))) break
       await costShowStatus($, null)
-      lines.push(`cost · no estimate on ${answer.adapter}: ${UNSUPPORTED_WHY}`)
+      lines.push(`cost · ${onlyBigQuery(name)}`)
       over.length = 0
       pending.length = 0
       break
@@ -5272,6 +5362,21 @@ function isPlainInvocation(command: string, invocation: DbtInvocation, all: DbtI
   return true
 }
 
+const PLUGIN_FLAGS_WHY = "the session's target or defer state is set on it, and the estimate is of the default target without it"
+
+/** The words of an invocation that choose a target or a defer state. */
+const TARGET_OR_DEFER = /^(?:--target(?:=.*)?|-t|--defer|--state(?:=.*)?|--favor-state)$/
+
+/** Whether the rewrite gave invocation `at` of the line flags that choose a target or defer state that Claude's own text did not have. */
+function rewrittenBy(rewritten: DbtInvocation[], written: DbtInvocation[], at: number, command: string, asWritten: string): boolean {
+  if (command === asWritten) return false
+  const now = rewritten[at]
+  // The rewrite only inserts flags; a line that no longer parses the same is not one this can compare.
+  if (rewritten.length !== written.length || !now) return true
+  const count = (text: string, one: DbtInvocation) => shellWords(text.slice(one.start, one.end)).filter(word => TARGET_OR_DEFER.test(word)).length
+  return count(command, now) > count(asWritten, written[at]!)
+}
+
 /** What a scanning invocation names to estimate: its inline SQL, or one plain model; else why not. */
 function costTargetOf(command: string, invocation: DbtInvocation, all: DbtInvocation[]): Target {
   const text = command.slice(invocation.start, invocation.end)
@@ -5338,11 +5443,23 @@ function shellWords(text: string): string[] {
   return words
 }
 
-type Answer = { kind: 'bytes'; bytes: number; maxBytes: number; display: string } | { kind: 'unsupported'; adapter: string } | { kind: 'none'; reason: string }
+type Answer = { kind: 'bytes'; bytes: number; maxBytes: number; display: string } | { kind: 'unsupported'; adapter?: string } | { kind: 'none'; reason: string }
 
-/** Why a warehouse has no estimate. */
-const onlyBigQuery = (adapter: string) => `Scan cost estimates work with BigQuery only; this project uses ${adapter === 'this warehouse' ? 'another warehouse' : adapter}.`
-const UNSUPPORTED_WHY = 'scans are estimated on BigQuery only'
+/** What a warehouse is called when the estimate does not name its adapter. */
+const warehouseName = (adapter: string | undefined) => adapter ?? 'another warehouse'
+/** The one sentence for a warehouse without a dry run: `/scan-cost` answers with it and the gate puts it in Claude's context. */
+const onlyBigQuery = (name: string) => `Scan cost estimates work with BigQuery only; this project uses ${name}.`
+
+/**
+ * Notes that a warehouse has no dry run, so nothing is held on it and nothing is asked again for ten minutes; a hold from before goes with it.
+ * False, with nothing written, when the project changed since `startedAt`.
+ */
+async function rememberUnsupported($: EngineInterface, name: string, startedAt: number): Promise<boolean> {
+  unsupportedSince = await $.clock.now()
+  if (costGeneration !== startedAt) return false
+  await update($, costAtom, prev => ({ ...(prev ?? FRESH), unsupportedAdapter: name, held: null, allowOnce: false }))
+  return true
+}
 
 /** Asks altimate-code for the scan of a model or SQL; never throws: a failure is `none` with why. */
 async function estimate($: EngineInterface, args: { model?: string; sql?: string }, until: number): Promise<Answer> {
@@ -5352,7 +5469,7 @@ async function estimate($: EngineInterface, args: { model?: string; sql?: string
     const data = run.metadata as { supported?: unknown; adapter?: unknown; source?: unknown; bytes?: unknown; maxBytes?: unknown; lowerBound?: unknown; display?: unknown; error?: unknown } | null
     // Only BigQuery's dry run is used: `supported: false`, a planner's estimate (`source: "explain"`) and an answer, even a failed one, for any other adapter are all no estimate.
     if (data?.supported === false || (data && (data.source === 'explain' || (typeof data.adapter === 'string' && data.adapter !== ESTIMATED_ADAPTER)))) {
-      return { kind: 'unsupported', adapter: typeof data?.adapter === 'string' ? data.adapter : 'this warehouse' }
+      return typeof data?.adapter === 'string' ? { kind: 'unsupported', adapter: data.adapter } : { kind: 'unsupported' }
     }
     // A dry run that can undercount (a zero, a script) gives no upper bound to hold a command on.
     if (data?.supported === true && data.lowerBound === true) {
@@ -5485,22 +5602,20 @@ export function formatBytes(bytes: number): string {
 // $.fs.read refuses files over 4 MiB: a larger manifest cannot be read here, and /sql-graph asks altimate-code for that graph instead.
 const SQL_GRAPH_SOURCE_MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
-type SqlGraphSourceRawNode = ManifestNode & { version?: string | number | null; latest_version?: string | number | null; alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
-type Loaded = { manifest: string; mtimeMs: number; nodes: SqlGraphSourceRawNode[]; byRelation: Map<string, SqlGraphSourceRawNode[]>; brackets: boolean; fold: Fold }
-/** How a warehouse reads a name: Snowflake raises an unquoted name to upper case and Postgres lowers it, and on both a quoted name is
- *  exactly as written. Every other adapter compares names in any case, quoted or not. */
-const foldOf = (adapter: string | undefined): Fold => (/^snowflake$/i.test(adapter ?? '') ? 'upper' : /^postgres$/i.test(adapter ?? '') ? 'lower' : null)
+type SqlGraphSourceRawNode = ManifestNode & { fqn?: string[]; version?: string | number | null; latest_version?: string | number | null; alias?: string; relation_name?: string; original_file_path?: string; compiled_code?: string; compiled_sql?: string; path?: string; patch_path?: string; depends_on?: { nodes?: string[] }; config?: { materialized?: string } }
+type Loaded = { manifest: string; mtimeMs: number; nodes: SqlGraphSourceRawNode[]; byId: Map<string | undefined, SqlGraphSourceRawNode>; byRelation: Map<string, SqlGraphSourceRawNode[]>; brackets: boolean; fold: Fold }
+/**
+ * How a warehouse reads a name. Snowflake and Oracle raise an unquoted name to upper case and keep a quoted one exactly as written;
+ * Postgres lowers an unquoted name and keeps a quoted one exactly. Redshift folds every name to lower case, a quoted one too
+ * (while `enable_case_sensitive_identifier` is off, its default), so it is read in any case, like the adapters with no rule of their own.
+ */
+const foldOf = (adapter: string | undefined): Fold => (/^(?:snowflake|oracle)$/i.test(adapter ?? '') ? 'upper' : /^postgres$/i.test(adapter ?? '') ? 'lower' : null)
 
 const cache = new Map<string, Loaded>()
 const sqlGraphSourceDirname = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path
 // A table's name part by part: a dot inside a quoted part ("a.b") is not a dot between parts (a.b).
 const key = (parts: readonly string[]) => parts.map(part => part.toLowerCase()).join('\u0001')
-/** A table's name part by part, each with whether it was quoted. */
-export const quotedRelationParts = (name: string) =>
-  [...name.matchAll(/"((?:[^"]|"")+)"|`((?:[^`]|``)+)`|\[((?:[^\]]|\]\])+)\]|([^."`[\]\s]+)/g)].flatMap(one =>
-    one[2] !== undefined ? one[2].replace(/``/g, '`').split('.').map(part => ({ part, quoted: true })) : [{ part: one[1]?.replace(/""/g, '"') ?? one[3]?.replace(/\]\]/g, ']') ?? one[4]!, quoted: one[4] === undefined }],
-  )
-export const relationParts = (name: string) => quotedRelationParts(name).map(one => one.part)
+export const relationParts = (name: string) => nameParts(name).map(one => one.part)
 const TABLES = new Set(['model', 'seed', 'snapshot', 'source'])
 
 async function sqlGraphSourceLoad($: EngineInterface, manifest: string): Promise<Loaded | 'large' | null> {
@@ -5528,7 +5643,7 @@ async function sqlGraphSourceLoad($: EngineInterface, manifest: string): Promise
       byRelation.set(name, [...(byRelation.get(name) ?? []), node])
     }
   }
-  const loaded = { manifest, mtimeMs: stat.mtimeMs, nodes, byRelation, brackets: bracketNames(raw.metadata?.adapter_type), fold: foldOf(raw.metadata?.adapter_type) }
+  const loaded = { manifest, mtimeMs: stat.mtimeMs, nodes, byId: new Map(nodes.map(one => [one.unique_id, one])), byRelation, brackets: bracketNames(raw.metadata?.adapter_type), fold: foldOf(raw.metadata?.adapter_type) }
   cache.set(manifest, loaded)
   return loaded
 }
@@ -5569,11 +5684,40 @@ function modelNode(loaded: Loaded, model: string, pkg: string | null, file: stri
   return candidates.find(node => node.version != null && node.latest_version != null && String(node.version) === String(node.latest_version)) ?? there[0] ?? null
 }
 
+// One breadth-first walk of project folders, for the readers that look for files under a few folders and must stop
+// after a fixed number of entries: each caller says what uses up its budget and which folders it does not enter.
+export type WalkOptions = {
+  /** How many entries the walk may count in all. */
+  budget: number
+  /** Whether an entry uses up the budget; every entry does unless this says otherwise. */
+  counts?: (entry: { name: string; kind: string }) => boolean
+  /** Whether a folder, by name, is left unentered (it still uses up the budget when it counts). */
+  skipDir?: (name: string) => boolean
+}
+
+/** The files under the absolute `folders`, folder by folder, as paths. A folder that cannot be listed holds nothing. */
+export async function walkFiles($: EngineInterface, folders: string[], { budget, counts = () => true, skipDir = () => false }: WalkOptions): Promise<string[]> {
+  const found: string[] = []
+  const queue = [...folders]
+  let left = budget
+  while (queue.length > 0 && left > 0) {
+    const dir = queue.shift()!
+    const fsListPendingWalk = $.fs.list(dir)
+    for (const entry of await fsListPendingWalk.catch(() => [])) {
+      if (!counts(entry)) continue
+      if (--left < 0) break
+      const path = `${dir}/${entry.name}`
+      if (entry.kind !== 'dir') found.push(path)
+      else if (!skipDir(entry.name)) queue.push(path)
+    }
+  }
+  return found
+}
+
 /** When the project's own inputs to a compile last changed: its settings and its macros (their files, as far as the first 300 entries go). */
 async function inputsChanged($: EngineInterface, root: string): Promise<number> {
   const fsStatPending18 = $.fs.stat(`${root}/dbt_project.yml`)
   let newest = (await fsStatPending18.catch(() => null))?.mtimeMs ?? 0
-  let budget = 300
   const fsReadPending15 = $.fs.read(`${root}/dbt_project.yml`)
   const text = await fsReadPending15.catch(() => '')
   const yml = String(text)
@@ -5581,19 +5725,10 @@ async function inputsChanged($: EngineInterface, root: string): Promise<number> 
   const block = /^macro-paths:[ \t]*(?:#.*)?\n((?:[ \t]*-[^\n]*\n?)+)/m.exec(yml)?.[1]?.split('\n').map(line => line.replace(/^\s*-\s*/, '').replace(/\s+#.*$/, ''))
   const declared = (inline ?? block)?.map(one => one.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
   const queue = (declared?.length ? declared : ['macros']).map(one => bashEditsNormalize(one.startsWith('/') ? one : `${root}/${one}`))
-  while (queue.length > 0 && budget > 0) {
-    const dir = queue.shift()!
-    const fsListPending7 = $.fs.list(dir)
-    for (const entry of await fsListPending7.catch(() => [])) {
-      if (--budget < 0) break
-      const path = `${dir}/${entry.name}`
-      if (entry.kind === 'dir') queue.push(path)
-      else {
-        const fsStatPending19 = $.fs.stat(path)
-        const entryStat = await fsStatPending19.catch(() => null)
-        newest = Math.max(newest, entryStat?.mtimeMs ?? 0)
-      }
-    }
+  for (const path of await walkFiles($, queue, { budget: 300 })) {
+    const fsStatPending19 = $.fs.stat(path)
+    const entryStat = await fsStatPending19.catch(() => null)
+    newest = Math.max(newest, entryStat?.mtimeMs ?? 0)
   }
   return newest
 }
@@ -5602,15 +5737,11 @@ async function inputsChanged($: EngineInterface, root: string): Promise<number> 
 async function sqlGraphSourceManifestOf($: EngineInterface, root: string): Promise<string> {
   const fsReadPending16 = $.fs.read(`${root}/dbt_project.yml`)
   const text = await fsReadPending16.catch(() => '')
-  const declared = /^target-path:\s*['"]?([^'"#\n]+?)['"]?\s*(?:#.*)?$/m.exec(String(text))?.[1]?.trim()
-  if (declared) {
-    const custom = bashEditsNormalize(declared.startsWith('/') ? declared : `${root}/${declared}`) + '/manifest.json'
-    const fsExistsPending20 = $.fs.exists(custom)
-    if (await fsExistsPending20.catch(() => false)) return custom
-  }
+  const custom = `${targetFolder(root, String(text))}/manifest.json`
+  const fsExistsPending20 = $.fs.exists(custom)
+  if (await fsExistsPending20.catch(() => false)) return custom
   return manifestFile($, root)
 }
-
 /** Whether the manifest the project at `root` writes comes from an adapter that quotes names in brackets; false when there is no manifest to say. */
 export async function manifestBrackets($: EngineInterface, root: string): Promise<boolean> {
   const loaded = await sqlGraphSourceLoad($, await sqlGraphSourceManifestOf($, root)).catch(() => null)
@@ -5634,11 +5765,10 @@ export async function manifestNodes($: EngineInterface, root: string): Promise<(
 
 /** The ephemeral models a node reads, directly or through other ephemeral ones: dbt writes their SQL into the node's own compiled SQL. */
 function ephemeralParents(loaded: Loaded, node: SqlGraphSourceRawNode): SqlGraphSourceRawNode[] {
-  const byId = new Map(loaded.nodes.map(one => [one.unique_id, one]))
   const found: SqlGraphSourceRawNode[] = []
   const queue = [...(node.depends_on?.nodes ?? [])]
   for (const id of queue) {
-    const parent = byId.get(id)
+    const parent = loaded.byId.get(id)
     if (parent?.config?.materialized !== 'ephemeral' || found.includes(parent)) continue
     found.push(parent)
     queue.push(...(parent.depends_on?.nodes ?? []))
@@ -5658,13 +5788,13 @@ async function sqlGraphSourceInstallPath($: EngineInterface, root: string): Prom
   return bashEditsNormalize(/^(?:\/|[A-Za-z]:)/.test(given) ? given : `${root}/${given}`)
 }
 
-/** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or a file it was built from is newer. `inputs` is when the project's settings and macros last changed. */
-async function compiledOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, node: SqlGraphSourceRawNode, inputs: () => Promise<number>): Promise<string | null> {
+/** A node's compiled SQL: its file under target/compiled, else the manifest's copy; null when there is none or a file it was built from is newer. `scan` holds what is read from the project once for a whole graph. */
+async function compiledOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, node: SqlGraphSourceRawNode, scan: Scan): Promise<string | null> {
   const relative = node.original_file_path
   if (!relative) return null
   // The model's own file and those of the ephemeral models inlined into it.
   let source = 0
-  const installed = await sqlGraphSourceInstallPath($, root)
+  const installed = await scan.installed()
   for (const one of [node, ...ephemeralParents(loaded, node)]) {
     if (one.original_file_path) {
       const fsStatPending20 = $.fs.stat(`${sourceRoot(root, own, installed, one)}/${one.original_file_path}`)
@@ -5677,49 +5807,100 @@ async function compiledOf($: EngineInterface, loaded: Loaded, root: string, own:
   const stat = await fsStatPending21.catch(() => null)
   if (stat && stat.kind === 'file') {
     if (source > stat.mtimeMs) return null
-    if ((await inputs()) > stat.mtimeMs) return null
+    if ((await scan.inputs()) > stat.mtimeMs) return null
     const fsReadPending18 = $.fs.read(file)
     const text = await fsReadPending18.catch(() => '')
     return String(text) || null
   }
   const code = node.compiled_code ?? node.compiled_sql
   if (typeof code !== 'string' || !code.trim()) return null
-  return source > loaded.mtimeMs || (await inputs()) > loaded.mtimeMs ? null : code
+  return source > loaded.mtimeMs || (await scan.inputs()) > loaded.mtimeMs ? null : code
 }
 
-/** `inputsChanged` for one graph: the folders are walked once, however many tables the graph reads. */
-function inputsOnce($: EngineInterface, root: string): () => Promise<number> {
+/** What one graph reads from the project more than once, each read once however many tables the graph holds: when its settings and macros last changed, and where packages are installed. */
+type Scan = { inputs: () => Promise<number>; installed: () => Promise<string> }
+
+function scanOf($: EngineInterface, root: string): Scan {
   let walked: Promise<number> | null = null
-  return () => (walked ??= inputsChanged($, root))
+  let folder: Promise<string> | null = null
+  return { inputs: () => (walked ??= inputsChanged($, root)), installed: () => (folder ??= sqlGraphSourceInstallPath($, root)) }
 }
 
-function catalogOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, inputs: () => Promise<number>): Catalog {
+function catalogOf($: EngineInterface, loaded: Loaded, root: string, own: string | null, scan: Scan): Catalog {
   return {
     find(parts, quoted) {
       // Where case can tell two tables apart, each side is read as the warehouse reads it: a name matching only in another case is another table, left external.
       const hits = (loaded.byRelation.get(key(parts)) ?? []).filter(hit => {
         if (!loaded.fold) return true
-        const written = quotedRelationParts(hit.relation_name ?? '').slice(-parts.length)
+        const written = nameParts(hit.relation_name ?? '').slice(-parts.length)
         return parts.every((part, at) => nameKey(part, quoted?.[at] ?? false, loaded.fold) === nameKey(written[at]!.part, written[at]!.quoted, loaded.fold))
       })
       return hits.length === 1 ? hits[0]! : null
     },
-    compiled: node => compiledOf($, loaded, root, own, node as SqlGraphSourceRawNode, inputs),
+    compiled: node => compiledOf($, loaded, root, own, node as SqlGraphSourceRawNode, scan),
   }
 }
 
-/** `root` is the project the graph was built from. */
+/** `root` is the project the graph was built from. `note` says where the compiled SQL was read when that is not where the plugin compiled it. */
 export type LocalGraph =
-  | { graph: SqlGraphView; root: string; brackets: boolean }
+  | { graph: SqlGraphView; root: string; brackets: boolean; note?: string }
   | { message: string }
   /** The manifest is over 4 MiB: the graph is not built here, and the caller may ask altimate-code. */
   | { tooLarge: true; message: string }
 
-/** What dbt selects the model by: its name, `.v<version>` when versioned and `<package>.` when it is not the project's own; the text as typed when the manifest does not know it. */
+/**
+ * What dbt selects a node by. A node of the project's own is selected by its file inside its package (`path:models/sub/orders.sql,package:shop`),
+ * which names exactly one node: a bare name, `package.name` and the file path alone each also match a same-named model or a same-placed file of
+ * another package. dbt looks a `path:` up in the project's own folder, so a node of an installed package cannot be named that way: it is selected
+ * by its package and its fully qualified name (`package:dep,fqn:dep.staging.orders`). Otherwise the name, `.v<version>` when versioned and
+ * `<package>.` when it is not the project's own; the text as typed when the manifest does not know it.
+ */
 function selectorOf(node: SqlGraphSourceRawNode | null, pkg: string | null, typed: string): string {
   if (!node?.name) return typed
+  const file = node.original_file_path?.replace(/\\/g, '/')
+  const owner = node.package_name || pkg
+  const installed = !!pkg && !!node.package_name && node.package_name !== pkg
+  const fqn = node.fqn?.length && node.fqn[0] === owner ? node.fqn.join('.') : null
+  // Spaces, commas and brackets are selector syntax, and a dot inside a name is a separator: such a node is selected by name.
+  if (installed && owner && fqn && node.fqn!.every(part => !/[\s,()]/.test(part) && !part.includes('.')) && !/[\s,()]/.test(owner)) return `package:${owner},fqn:${fqn}`
+  if (!installed && file && owner && !/[\s,()]/.test(file + owner)) return `path:${file},package:${owner}`
   const versioned = node.version != null && node.version !== '' ? `${node.name}.v${node.version}` : String(node.name)
   return node.package_name && node.package_name !== pkg ? `${node.package_name}.${versioned}` : versioned
+}
+
+/** Past this many nodes the compile keeps the one `+` selector: a list this long makes a command line nobody wants to run or read. */
+const MAX_SELECTED = 200
+
+/**
+ * What the compile selects: the model and every ancestor of it, in any package, each by its own exact selector and as its own `--select` word.
+ * A `+` in front of `path:X,package:P` would give (+path:X) intersected with package:P, which drops the ancestors of other packages; the
+ * manifest says which they are, so each is named. A model the manifest does not know, or a graph past MAX_SELECTED nodes, keeps the one `+` selector.
+ */
+function selectionOf(loaded: Loaded | null, node: SqlGraphSourceRawNode | null, pkg: string | null, typed: string): string[] {
+  const single = [`+${selectorOf(node, pkg, typed)}`]
+  if (!loaded || !node?.name) return single
+  const found = new Map<string, SqlGraphSourceRawNode>()
+  const queue: SqlGraphSourceRawNode[] = [node]
+  for (const one of queue) {
+    for (const id of one.depends_on?.nodes ?? []) {
+      // Sources and anything else the manifest does not list as a model, snapshot or seed (tests, macros) are not compiled.
+      const parent = loaded.byId.get(id)
+      // A model, snapshot or seed this manifest does not hold is an ancestor that cannot be named: the `+` finds it.
+      if (!parent) {
+        if (/^(?:model|snapshot|seed)\./.test(id)) return single
+        continue
+      }
+      if (parent.resource_type === 'source' || found.has(id)) continue
+      if (!parent.name) return single
+      found.set(id, parent)
+      queue.push(parent)
+    }
+  }
+  if (found.size + 1 > MAX_SELECTED) return single
+  // The model itself goes by its `+` form, in its own package: dbt resolves its own-package ancestors from the files as they
+  // are now, so a ref an edit just added is found though the manifest on disk predates it. Every ancestor the manifest
+  // names, in any package, is added exactly.
+  return [...new Set([...single, ...[...found.values()].map(one => selectorOf(one, pkg, typed))])]
 }
 
 /** The model's SQL graph from its compiled SQL; a message that says what is missing otherwise. */
@@ -5744,20 +5925,23 @@ export async function localGraph($: EngineInterface, model: string, file: string
   }
   let compiled = false
   let sawModel = false
+  // Whether a compile that was started did not finish; otherwise the caller asked for none.
+  let refused = false
   let tooLargeRoot: string | null = null
   for (const root of folders) {
     const pkg = await packageRunnerProjectName($, root)
-    const inputs = inputsOnce($, root)
+    const scan = scanOf($, root)
     /** The model in one manifest, with its compiled SQL when that is current. */
     const look = async (manifest: string) => {
       const readResult = await sqlGraphSourceLoad($, manifest)
       if (readResult === 'large') return 'large' as const
       const node = readResult ? modelNode(readResult, model, pkg, file) : null
-      return { loaded: readResult, node, sql: readResult && node ? await compiledOf($, readResult, root, pkg, node, inputs) : null }
+      return { loaded: readResult, node, sql: readResult && node ? await compiledOf($, readResult, root, pkg, node, scan) : null }
     }
-    const build = async (seen: Exclude<Awaited<ReturnType<typeof look>>, 'large'>): Promise<LocalGraph> => {
-      const graph = await buildGraph(seen.sql!, model, seen.node!.unique_id, catalogOf($, seen.loaded!, root, pkg, inputs), seen.loaded!.brackets, seen.loaded!.fold)
-      return graph ? { graph, root, brackets: seen.loaded!.brackets } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
+    const build = async (seen: Exclude<Awaited<ReturnType<typeof look>>, 'large'>, note?: string): Promise<LocalGraph> => {
+      // The model is named as the manifest names it, not as it was typed (a path, another case).
+      const graph = await buildGraph(seen.sql!, seen.node!.name ?? model, seen.node!.unique_id, catalogOf($, seen.loaded!, root, pkg, scan), seen.loaded!.brackets, seen.loaded!.fold, false)
+      return graph ? { graph, root, brackets: seen.loaded!.brackets, ...(note ? { note } : {}) } : { message: `The SQL of ${model} could not be read as a WITH clause and a final select.` }
     }
     // The project's own compiled SQL first.
     // Looked for again after a compile: a custom target-path has no manifest before it.
@@ -5772,6 +5956,7 @@ export async function localGraph($: EngineInterface, model: string, file: string
     let scratch = await compiledScratch($, root).catch(() => null)
     // The model as the scratch manifest resolved it: it names the model when the project's own manifest has no node for it.
     let resolved = own.node
+    let resolvedIn = own.loaded
     if (scratch) {
       const there = await look(`${scratch}/manifest.json`)
       if (there === 'large') {
@@ -5780,31 +5965,49 @@ export async function localGraph($: EngineInterface, model: string, file: string
       }
       if (there.sql) return build(there)
       if (there.node) sawModel = true
-      resolved = resolved ?? there.node
+      if (!resolved) {
+        resolved = there.node
+        resolvedIn = there.loaded
+      }
     }
     // Nothing to read, or it is older than the model's file: one compile of the model and its ancestors, then look again.
     if (options.compile === false) continue
-    if (!(await runDbtSubcommand($, root, 'compile', selectorOf(resolved, pkg, model)).catch(() => false))) continue
+    if (!(await runDbtSubcommand($, root, 'compile', model, selectionOf(resolvedIn, resolved, pkg, model)).catch(() => false))) {
+      refused = true
+      continue
+    }
     compiled = true
     scratch = await compiledScratch($, root).catch(() => null)
-    if (!scratch) continue
-    const after = await look(`${scratch}/manifest.json`)
+    const after = scratch ? await look(`${scratch}/manifest.json`) : null
     if (after === 'large') {
       tooLargeRoot = root
       continue
     }
-    if (after.sql) return build(after)
-    if (after.node) sawModel = true
+    if (after?.sql) return build(after)
+    if (after?.node) sawModel = true
+    // An engine that ignores --target-path (dbt Fusion, dbt Cloud) writes the project's own target folder whatever folder was asked for: the compile worked, and its manifest is there.
+    if (!after?.loaded) {
+      const projectManifest = await sqlGraphSourceManifestOf($, root)
+      const projects = await look(projectManifest)
+      if (projects === 'large') {
+        tooLargeRoot = root
+        continue
+      }
+      if (projects.sql) {
+        const folder = projectManifest.slice(0, projectManifest.lastIndexOf('/'))
+        const shownFolder = folder.startsWith(`${normalize(root)}/`) ? folder.slice(normalize(root).length + 1) : folder
+        return build(projects, `This dbt ignored the plugin's own folder and wrote the compile into the project's own target folder, ${shownFolder}/. The graph is read from there.`)
+      }
+      if (projects.node) sawModel = true
+    }
   }
   if (tooLargeRoot) {
     return { tooLarge: true, message: `The manifest of ${tooLargeRoot} is over 4 MiB, more than /sql-graph can read: ${model} has no graph here.` }
   }
   if (compiled) return { message: `dbt compile ran, but ${model} has no compiled SQL: is it a model of this project?` }
-  return {
-    message: sawModel
-      ? `${model} has no current compiled SQL and dbt compile did not finish: run dbt compile, then /sql-graph ${model}.`
-      : `${model} is not in the project's manifest: run dbt compile, then /sql-graph ${model}.`,
-  }
+  if (!sawModel) return { message: `${model} is not in the project's manifest: run dbt compile, then /sql-graph ${model}.` }
+  const why = refused ? 'dbt compile did not finish (it failed, or another dbt command was running)' : 'dbt compile was not run here'
+  return { message: `${model} has no current compiled SQL and ${why}: run dbt compile, then /sql-graph ${model}.` }
 }
 
 // ---------------------------------------------------------------------------
@@ -6019,23 +6222,24 @@ async function explicitFile($: EngineInterface, path: string, at: ReadsAtStart |
 export async function resolveModelFile($: EngineInterface, model: string, given: string | null = null, at?: ReadsAtStart): Promise<string | null> {
   if (/\.sql$/i.test(model)) return explicitFile($, model, at)
   const name = model.toLowerCase()
+  // dbt writes a path from the project's root; a path that names no file falls through to the project's own answer.
+  const path = given && /\.sql$/i.test(given) && !NOT_A_MODEL_FILE.test(given) ? given : null
+  const absolute = !!path && (path.startsWith('/') || /^[a-z]:[\\/]/i.test(path))
+  // An absolute path that is there needs no project to be chosen first.
+  if (path && absolute) {
+    const fsExistsPending25 = $.fs.exists(path)
+    if (await fsExistsPending25.catch(() => false)) return path
+  }
   const { roots, read: readResult, readRoot } = await projectsFor($, name, at)
-  if (given && /\.sql$/i.test(given) && !NOT_A_MODEL_FILE.test(given)) {
-    // dbt writes a path from the project's root; a path that names no file falls through to the project's own answer.
-    const absolute = given.startsWith('/') || /^[a-z]:[\\/]/i.test(given)
-    if (absolute) {
-      const fsExistsPending25 = $.fs.exists(given)
-      if (await fsExistsPending25.catch(() => false)) return given
-    } else if (insideProject(given)) {
-      // Several projects with a file at that path leave it open which one the tool meant, unless Claude read the model in one of them.
-      const holding: string[] = []
-      for (const root of roots) {
-        const fsExistsPending26 = $.fs.exists(`${root}/${given}`)
-        if (await fsExistsPending26.catch(() => false) && (await bashEditsProjectRoot($, `${root}/${given}`, true).catch(() => null)) === root) holding.push(`${root}/${given}`)
-      }
-      const mine = readRoot ? holding.find(path => path.startsWith(`${readRoot}/`)) : undefined
-      if (mine ?? (holding.length === 1 ? holding[0] : undefined)) return (mine ?? holding[0])!
+  if (path && !absolute && insideProject(path)) {
+    // Several projects with a file at that path leave it open which one the tool meant, unless Claude read the model in one of them.
+    const holding: string[] = []
+    for (const root of roots) {
+      const fsExistsPending26 = $.fs.exists(`${root}/${path}`)
+      if (await fsExistsPending26.catch(() => false) && (await bashEditsProjectRoot($, `${root}/${path}`, true).catch(() => null)) === root) holding.push(`${root}/${path}`)
     }
+    const mine = readRoot ? holding.find(one => one.startsWith(`${readRoot}/`)) : undefined
+    if (mine ?? (holding.length === 1 ? holding[0] : undefined)) return (mine ?? holding[0])!
   }
   // The project Claude read the model in is the one meant: its answer, or else the file it read. Without such a read
   // the projects must agree, and a project that cannot say (or two that each hold a file of the name) leaves it open:
@@ -6228,10 +6432,11 @@ function missingTool(text: string): boolean {
 }
 
 async function cteProfileOpenPane($: EngineInterface) {
-  await openTracked($, 'profile_ctes', () => {
+  const opened = await openTracked($, 'profile_ctes', () => {
     const uiOpenCall3 = $.ui.open({ id: CTE_PROFILE_PANE, title: CTE_PROFILE_PANE_TITLE, ...CTE_PROFILE_PANE_SIZE, focus: true, closeOnEscape: true })
     return uiOpenCall3
   })
+  mustBePlaced(opened)
 }
 
 /** The model the command names, else the one last read or edited. */
@@ -6461,7 +6666,7 @@ async function cteProfileTerminalPane($: EngineInterface, ui: { Box: any; Button
   } else {
     source = null
   }
-  const span = chosen && source !== null ? cteSpan(String(source), chosen.name, chosen.line, state.brackets) : null
+  const span = chosen && source !== null ? cteSpan(String(source), chosen.name, chosen.line, state.brackets, true) : null
   const select = (id: string) => later($, () => setState($, prev => ({ ...prev, selected: id, showSql: true, note: null })))
   const copy = (press: any) =>
     later($, async () => {
@@ -6472,7 +6677,7 @@ async function cteProfileTerminalPane($: EngineInterface, ui: { Box: any; Button
       } else {
         fresh = null
       }
-      const lines = fresh !== null ? cteSpan(String(fresh), chosen!.name, chosen!.line, state.brackets) : null
+      const lines = fresh !== null ? cteSpan(String(fresh), chosen!.name, chosen!.line, state.brackets, true) : null
       const text = lines?.text ?? chosen!.name
       const result = await $.ui.copy({ text, surface: press?.surface })
       await setState($, prev => ({ ...prev, note: result.isCopied ? `Copied ${chosen!.name}${lines ? ` (lines ${lines.start}-${lines.end})` : ''} to the clipboard.` : `Could not copy: ${result.reason}.` }))
@@ -7867,10 +8072,6 @@ export async function savingsBandLine($: EngineInterface, ui: BandUi): Promise<R
   )
 }
 
-export async function savingsBashRewrite($: EngineInterface, e: BashCall): Promise<string | null> {
-  return null
-}
-
 /** Refuses nothing. A dbt run about to start is noted with its warehouse, for the line under its row. */
 export async function savingsBashGate($: EngineInterface, e: BashCall): Promise<{ deny: string } | null> {
   const invocation = dbtRunOf(e.command)
@@ -7951,64 +8152,54 @@ async function loadManifest($: EngineInterface, path: string): Promise<LoadedMan
   }
 }
 
+/** A schema file's text, read the first time it is asked for and kept in the scan; null when it cannot be read. */
+async function readScanned($: EngineInterface, scan: SchemaScan, path: string): Promise<string | null> {
+  if (!scan.read.has(path)) {
+    const fsReadPendingScan = $.fs.read(path)
+    const text = await fsReadPendingScan.catch(() => null)
+    scan.read.set(path, text == null ? null : { text: String(text) })
+  }
+  return scan.read.get(path)?.text ?? null
+}
+
+/**
+ * The files matching `wanted` under the project's folders, folder by folder. Only folders and matching files count
+ * against the budget: a folder of many SQL files does not hide the schema or doc file beside it.
+ */
+async function walkProjectFiles($: EngineInterface, root: string, folders: string[], wanted: RegExp, limit: number): Promise<string[]> {
+  const queue = folders.map(folder => `${root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
+  return walkFiles($, queue, { budget: limit, counts: entry => entry.kind === 'dir' || wanted.test(entry.name), skipDir: name => /^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(name) })
+}
+
 /** The schema file in the model folders that describes the column, for a model whose manifest has no patch_path or an out-of-date one. */
 async function schemaFileWith($: EngineInterface, project: Project, model: string, column: string, scan: SchemaScan = newScan(), version?: string | number | null): Promise<{ path: string; text: string } | null> {
-  if (!scan.paths) {
-    scan.paths = []
-    const queue = project.models.map(folder => `${project.root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
-    // Only folders and yml files count against the budget: a folder of many SQL files does not hide the schema file beside it.
-    let budget = 400
-    while (queue.length > 0 && budget > 0) {
-      const dir = queue.shift()!
-      const fsListPending8 = $.fs.list(dir)
-      for (const entry of await fsListPending8.catch(() => [])) {
-        if (entry.kind !== 'dir' && !/\.ya?ml$/i.test(entry.name)) continue
-        if (--budget < 0) break
-        const path = `${dir}/${entry.name}`
-        if (entry.kind === 'dir') {
-          if (!/^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(entry.name)) queue.push(path)
-        } else scan.paths.push(path)
-      }
-    }
-  }
+  if (!scan.paths) scan.paths = await walkProjectFiles($, project.root, project.models, /\.ya?ml$/i, 400)
   // A file that describes the column wins; else the first that lists it without a description, which says the column has none now.
   let listed: { path: string; text: string } | null = null
   for (const path of scan.paths) {
-    if (!scan.read.has(path)) {
-      const fsReadPending21 = $.fs.read(path)
-      const text = await fsReadPending21.catch(() => null)
-      scan.read.set(path, text ? { text: String(text) } : null)
-    }
-    const file = scan.read.get(path)
-    if (!file) continue
-    if (describedColumns(file.text, { model, version }, scan.parsed).some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text: file.text }
-    if (!listed && listsColumn(file.text, model, column, scan.parsed)) listed = { path, text: file.text }
+    const text = await readScanned($, scan, path)
+    if (text == null) continue
+    if (describedColumns(text, { model, version }, scan.parsed).some(one => sameName(one.model, model) && sameName(one.column, column))) return { path, text }
+    if (!listed && listsColumn(text, model, column, scan.parsed)) listed = { path, text }
   }
   return listed
+}
+
+/** Whether the model's schema file lists the column. */
+async function declaresColumn($: EngineInterface, project: Project, node: DocsRawNode, column: string, scan: SchemaScan): Promise<boolean> {
+  const patch = patchFileOf(project, node)
+  const text = patch ? await readScanned($, scan, patch) : null
+  return !!text && describedColumns(text, pickOf(node), scan.parsed).some(one => sameName(one.model, node.name ?? '') && sameName(one.column, column))
 }
 
 /** The text of the doc blocks the project's .md files define, by name (read only when the manifest does not have the block). */
 async function docFileBlocks($: EngineInterface, root: string, folders: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  const queue = folders.map(folder => `${root}/${folder.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')}`.replace(/\/\.$/, ''))
-  let budget = 300
-  while (queue.length > 0 && budget > 0) {
-    const dir = queue.shift()!
-    const fsListPending9 = $.fs.list(dir)
-    for (const entry of await fsListPending9.catch(() => [])) {
-      // Only folders and .md files count against the budget: a folder of many SQL files does not hide the doc file beside it.
-      if (entry.kind !== 'dir' && !/\.md$/i.test(entry.name)) continue
-      if (--budget < 0) break
-      const path = `${dir}/${entry.name}`
-      if (entry.kind === 'dir') {
-        if (!/^(?:target|dbt_packages|dbt_modules|node_modules)$/.test(entry.name)) queue.push(path)
-      } else {
-        const fsReadPending22 = $.fs.read(path)
-        const text2 = await fsReadPending22.catch(() => '')
-        const text = String(text2 ?? '')
-        for (const match of text.matchAll(DOC_BLOCK)) out.set(match[1]!, match[2]!.trim())
-      }
-    }
+  for (const path of await walkProjectFiles($, root, folders, /\.md$/i, 300)) {
+    const fsReadPending22 = $.fs.read(path)
+    const text2 = await fsReadPending22.catch(() => '')
+    const text = String(text2 ?? '')
+    for (const match of text.matchAll(DOC_BLOCK)) out.set(match[1]!, match[2]!.trim())
   }
   return out
 }
@@ -8044,22 +8235,15 @@ export async function resolveDescription($: EngineInterface, project: { root: st
 }
 
 /** Splits the downstream columns by what they already say: nothing (to copy), the same text, or another text. */
-async function sortByDescription($: EngineInterface, project: Project, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[]): Promise<Sorted> {
+async function sortByDescription($: EngineInterface, project: Project, manifest: LoadedManifest | null, wanted: string, candidates: DocsCandidate[], scan: SchemaScan = newScan()): Promise<Sorted> {
   const out: Sorted = { todo: [], same: [], different: [] }
   // The schema file as it is now beats the manifest, which is as old as the last dbt compile.
-  const files = new Map<string, string | null>()
-  const scan = newScan()
   const fromFile = async (node: DocsRawNode | undefined, model: string, column: string): Promise<string | null> => {
     const path = patchFileOf(project, node)
     const find = (text: string) => describedColumns(text, { model, version: node?.version }, scan.parsed).find(one => sameName(one.model, model) && sameName(one.column, column))
     let readFine = false
     if (path) {
-      if (!files.has(path)) {
-        const fsReadPending23 = $.fs.read(path)
-        const text = await fsReadPending23.catch(() => null)
-        files.set(path, text == null ? null : String(text))
-      }
-      const list = files.get(path) ?? null
+      const list = await readScanned($, scan, path)
       readFine = list != null
       const own = list != null ? find(list) : undefined
       if (own) return own.description
@@ -8646,7 +8830,7 @@ async function lineageParent($: EngineInterface, project: Project, node: DocsRaw
 }
 
 /** The columns this one comes from, with the description each has now (the schema file beats the older manifest), and the models that have a column of this name but that the SQL does not settle. */
-async function upstreamOf($: EngineInterface, project: Project, manifest: LoadedManifest, node: DocsRawNode, column: string): Promise<{ found: Upstream[]; unsure: string[] }> {
+async function upstreamOf($: EngineInterface, project: Project, manifest: LoadedManifest, node: DocsRawNode, column: string, scan: SchemaScan): Promise<{ found: Upstream[]; unsure: string[] }> {
   const parents: DocsRawNode[] = []
   for (const id of node.depends_on?.nodes ?? []) {
     const parent = manifest.nodes[id]
@@ -8655,23 +8839,16 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
   const traced = await lineageParent($, project, node, parents, column)
   const build = async (parent: DocsRawNode, wanted: string): Promise<Upstream | null> => {
     const patch = patchFileOf(project, parent)
-    let text
-    if (patch) {
-      const patchPending = $.fs.read(patch)
-      text = await patchPending.catch(() => null)
-    } else {
-      text = null
-    }
-    let yaml = text != null ? String(text) : null
-    let written = yaml != null ? describedColumns(yaml, pickOf(parent)).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
+    let yaml = patch ? await readScanned($, scan, patch) : null
+    let written = yaml != null ? describedColumns(yaml, pickOf(parent), scan.parsed).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted)) : undefined
     let file = patch
     if (!written && docsInProject(project, parent)) {
       // A description added to a schema file after the last compile: the manifest does not know the file yet.
-      const found = await schemaFileWith($, project, parent.name!, wanted, undefined, parent.version)
+      const found = await schemaFileWith($, project, parent.name!, wanted, scan, parent.version)
       if (found) {
         file = found.path
         yaml = found.text
-        written = describedColumns(found.text, pickOf(parent)).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted))
+        written = describedColumns(found.text, pickOf(parent), scan.parsed).find(one => sameName(one.model, parent.name!) && sameName(one.column, wanted))
       }
     }
     const known = docsColumnOf(parent, wanted)
@@ -8692,9 +8869,17 @@ async function upstreamOf($: EngineInterface, project: Project, manifest: Loaded
 
 /** `/propagate model.column`: that column's description and where it can go, for any column, written this session or not. */
 async function propagateColumn($: EngineInterface, arg: string): Promise<string> {
-  const spelled = /^`?([^\s.`]+)\.([^\s`]+?)`?$/.exec(arg.trim())
-  if (!spelled) return `Say which column: /propagate model.column, for example /propagate stg_orders.status.`
-  const [, model, column] = spelled as unknown as [string, string, string]
+  // The argument may be quoted or in backticks, in one pair or several, and each part may be quoted too (`"orders"."status"`). `model.v2.column` names version 2 of a versioned model; dbt's version labels are strings, so `model.v1.5.column` is version `1.5` and `model.vfinal.column` is `final`.
+  let bare = arg.trim()
+  for (let m = /^(["'`])(.*)\1$/.exec(bare); m; m = /^(["'`])(.*)\1$/.exec(bare)) bare = m[2]!.trim()
+  const parts = bare.split('.').map(one => one.replace(/^["'`\s]+|["'`\s]+$/g, ''))
+  if (parts.length < 2 || parts.some(one => !one || /\s/.test(one))) return `Say which column: /propagate model.column, for example /propagate stg_orders.status.`
+  // A version label is read first; when the manifest has no such version of the model, the same words are tried as a (dotted) column name.
+  const readings: { version: string | undefined; column: string }[] = []
+  if (parts.length > 2 && /^v./.test(parts[1]!)) readings.push({ version: parts.slice(1, -1).join('.').slice(1), column: parts.at(-1)! })
+  readings.push({ version: undefined, column: parts.slice(1).join('.') })
+  const model = parts[0]!
+  let { version: wantedVersion, column } = readings[0]!
   // Taken before anything is awaited: a request that starts later is the newer one, however long this one's discovery takes.
   const mine = ++propagateSeq
   const heldIn = docsConversation
@@ -8786,33 +8971,43 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     await docsShowStatus($)
   }
   const models = Object.values(manifest.nodes).filter(node => node.resource_type === 'model' && (!project.package || node.package_name === project.package))
-  const node = newestOf(models.filter(one => one.name === model)) ?? newestOf(models.filter(one => sameName(one.name ?? '', model)))
+  let node: DocsRawNode | undefined
+  // One walk of the schema folders, and each file read and parsed once, for every lookup of this request.
+  const scan = newScan()
+  for (const [index, reading] of readings.entries()) {
+    ;({ version: wantedVersion, column } = reading)
+    const ofVersion = (one: DocsRawNode) => wantedVersion === undefined || String(one.version) === wantedVersion
+    node = newestOf(models.filter(one => one.name === model && ofVersion(one))) ?? newestOf(models.filter(one => sameName(one.name ?? '', model) && ofVersion(one)))
+    // The dotted-column reading stands in for a version that is not there only when the model really has that column (in the manifest or its schema file).
+    if (node && index > 0 && readings[0]!.version !== undefined && !(docsColumnOf(node, column) || (await declaresColumn($, project, node, column, scan)))) node = undefined
+    if (node) break
+  }
+  // No reading found the model: the first one, a version label, is what the messages below speak of.
+  if (!node) ({ version: wantedVersion, column } = readings[0]!)
+  if (!node && wantedVersion !== undefined && models.some(one => sameName(one.name ?? '', model))) {
+    const have = models.filter(one => sameName(one.name ?? '', model) && one.version != null).map(one => `v${one.version}`)
+    return `${model} has no version ${wantedVersion}${have.length ? `: it has ${have.join(', ')}` : ''}.`
+  }
   if (!node) {
     const near = closest(model, models.map(one => one.name ?? ''))
     return `No model ${model}${near ? `; did you mean ${near}.${column}?` : `: the project has ${models.length} models, e.g. ${models.slice(0, 4).map(one => one.name).join(', ')}.`}`
   }
   const ownName = node.name!
   let patch = patchFileOf(project, node)
-  let yamlText
-  if (patch) {
-    const patchPending = $.fs.read(patch)
-    yamlText = await patchPending.catch(() => null)
-  } else {
-    yamlText = null
-  }
-  let written = yamlText ? describedColumns(yamlText, pickOf(node)).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
+  let yamlText = patch ? await readScanned($, scan, patch) : null
+  let written = yamlText ? describedColumns(yamlText, pickOf(node), scan.parsed).find(one => sameName(one.model, ownName) && sameName(one.column, column)) : undefined
   if (!written) {
     // A description added to a schema file after the last compile: the manifest does not know the file yet.
-    const found = await schemaFileWith($, project, ownName, column, undefined, node.version)
+    const found = await schemaFileWith($, project, ownName, column, scan, node.version)
     if (found) {
       patch = found.path
       yamlText = found.text
-      written = describedColumns(found.text, pickOf(node)).find(one => sameName(one.model, ownName) && sameName(one.column, column))
+      written = describedColumns(found.text, pickOf(node), scan.parsed).find(one => sameName(one.model, ownName) && sameName(one.column, column))
     }
   }
   const known = docsColumnOf(node, column)
   const code = node.raw_code ?? node.raw_sql ?? ''
-  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\s*\.\s*)?\*\s*(?:,|\bfrom\b|$)/im.test(blanked(code, manifest.brackets))) {
+  if (!known && !written && !mentionsColumn(node, yamlText, column) && !/(?:^|[\s,])(?:\w+\s*\.\s*)?\*\s*(?:,|\bfrom\b|$)/im.test(blanked(code, manifest.brackets, true))) {
     const names = [...Object.values(node.columns ?? {}).map(one => one.name ?? ''), ...(yamlText ? describedColumns(yamlText).filter(one => sameName(one.model, ownName)).map(one => one.column) : [])].filter(Boolean)
     const near = closest(column, names)
     return `No column ${ownName}.${column}${near ? `; did you mean ${ownName}.${near}?` : ''}`
@@ -8821,7 +9016,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   const raw = yamlText != null ? (written?.description ?? '') : collapse(known?.description ?? '')
   if (!raw) {
     if (!current()) return `${ownName}.${column2}: a newer /propagate request replaced this one.`
-    const { found: parents, unsure } = await upstreamOf($, project, manifest, node, column2)
+    const { found: parents, unsure } = await upstreamOf($, project, manifest, node, column2, scan)
     const above = parents.filter(one => one.raw)
     for (const one of parents) if (!one.raw) await dropChosen(one.model, one.column)
     await dropChosen(ownName, column2)
@@ -8855,7 +9050,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
   if (partial) return `${head}\n${partial.message}`
   const found = candidatesFrom(result.metadata)
   const all = [...found.candidates, ...nameMatches(result.metadata, manifest, column2, found.candidates)]
-  const sorted = await sortByDescription($, project, manifest, wanted.text, all)
+  const sorted = await sortByDescription($, project, manifest, wanted.text, all, scan)
   if (!current()) return `${head}\n${stale}`
   // The description may have been changed or removed in its file while the trace ran.
   if (yamlText != null && patch) {
@@ -8884,7 +9079,7 @@ async function propagateColumn($: EngineInterface, arg: string): Promise<string>
     return [head, `${UNRATED[0]!.toUpperCase()}${UNRATED.slice(1)}`, ...tail].join('\n')
   }
   if (!rows.length) {
-    const { found: above, unsure } = await upstreamOf($, project, manifest, node, column2)
+    const { found: above, unsure } = await upstreamOf($, project, manifest, node, column2, scan)
     if (!above.length && unsure.length) {
       const doubt = `${label} is the end of its chain, but I can't tell which model ${column2} comes from (${unsure.join(' or ')}), so nothing is offered.`
       for (const name of unsure) await dropChosen(name, column2)
@@ -9064,6 +9259,7 @@ export async function docsSessionEnd($: EngineInterface, e: Args<'session.end'>)
   note = null
   shownText.clear()
   chosen.clear()
+  applied.clear()
   docsConversation++
   latestEdit.clear()
   // A coverage read still running belongs to the conversation that ended (a /clear has no session start).
@@ -9836,7 +10032,7 @@ async function record($: EngineInterface, e: BashCall, result?: ToolCallResult):
     return null
   }
   // The profile's values are loaded before any message is kept: a load still running (the call's own start gave up waiting for it) is waited for here.
-  const scrubbed = await dbtModsScrubReady($, e.command, began.cwd ?? root)
+  const scrubbed = await dbtModsScrubReady($, e, began.cwd ?? root)
   // The wait for the values is not part of the read's time.
   const now11 = await $.clock.now()
   const until = now11 + READ_MS
@@ -9967,7 +10163,7 @@ export function runsRegister(on: On, context: FeatureContext) {
       const target = open ?? runs[0]
       const failedRows = target ? target.rows.filter(row => isFailure(row.status)) : []
       const latest = !!target && runs.find(one => one.project === target.project)?.id === target.id
-      const outcome = (run: RunRecord) => `${run.passed - warnedOf(run)} passed${run.cut ? `, ${MAY_WARN}` : ''}${run.failed > 0 ? `, ${run.failed} failed` : ''}${warnedOf(run) > 0 ? `, ${warnedOf(run)} warn` : ''}${run.skipped > 0 ? `, ${run.skipped} skipped` : ''}`
+      const outcome = (run: RunRecord) => outcomeParts(run).map(part => part.text).join(', ')
       const tone = (run: RunRecord) => (run.failed > 0 ? ('error' as const) : warnedOf(run) > 0 ? ('warning' as const) : run.cut ? undefined : ('success' as const))
       const actions = target
         ? [
@@ -10343,8 +10539,8 @@ export async function modelOf($: EngineInterface, file: string): Promise<string 
 }
 
 /** How many CTEs a model's SQL defines: `with a as (…), b (c) as (…)`; comments and strings are not read. */
-export function cteCount(sql: string, brackets = false): number {
-  const bare = blanked(sql, brackets)
+export function cteCount(sql: string, brackets = false, jinja = true): number {
+  const bare = blanked(sql, brackets, jinja)
   const name = brackets ? /"[^"]+"|`[^`]+`|\[[^\]]+\]|\w+/.source : /"[^"]+"|`[^`]+`|\w+/.source
   const cte = new RegExp(String.raw`(?:\bwith\s+(?:recursive\s+)?|,\s*)(?:${name})\s*(?:\([^)]*\)\s*)?as\s*(?:not\s+materialized\s+|materialized\s+)?\(`, 'gi')
   return [...bare.matchAll(cte)].length
@@ -10431,7 +10627,7 @@ async function loadFromTool($: EngineInterface, request: number, model: string):
     n => n && typeof n === 'object' && typeof n.id === 'string' && typeof n.name === 'string' && typeof n.type === 'string',
   ).map(n => ({ ...n, sql: typeof n.sql === 'string' ? n.sql : '', columns: Array.isArray(n.columns) ? n.columns : [] }))
   const edges = meta.edges.filter(e => Array.isArray(e) && e.length === 2 && e.every(x => typeof x === 'string'))
-  await showing($, request, { loading: false, graph: { nodes, edges }, file: null, spans: {}, note: null, source: 'tool' })
+  await showing($, request, { loading: false, graph: { nodes, edges }, file: null, spans: {}, note: null, readNote: null, source: 'tool' })
   return 'shown'
 }
 
@@ -10460,8 +10656,8 @@ async function sqlGraphLoad($: EngineInterface, model: string): Promise<'shown' 
         text = null
       }
       const spans: Record<string, { start: number; end: number; text: string }> = {}
-      if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name, undefined, built.brackets); if (span) spans[node.id] = span }
-      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: null, source: 'local' })
+      if (text !== null) for (const node of nodes) if (node.type.toLowerCase() === 'cte') { const span = cteSpan(String(text), node.name, undefined, built.brackets, true); if (span) spans[node.id] = span }
+      await showing($, request, { loading: false, graph, file: text !== null ? own : null, spans, note: null, readNote: built.note ?? null, source: 'local' })
       outcome = 'shown'
     }
   } catch (error) {
@@ -10478,7 +10674,7 @@ export function sqlGraphRegister(on: On, context: FeatureContext) {
       const asked = e.args.trim()
       const model = asked || (await read($, sqlGraphStateAtom))?.lastModel || ''
       if (!model) return { text: 'Read or edit a dbt model, or run /sql-graph <model>.' }
-      const shownModel = plain(model)
+      const shownModel = modelName(model)
       try {
         mustBePlaced(await openTracked($, 'sql_graph', () => {
           const uiOpenCall4 = $.ui.open({ id: SQL_GRAPH_PANE, title: SQL_GRAPH_PANE_TITLE, ...SQL_GRAPH_PANE_SIZE, focus: true, closeOnEscape: true })
@@ -10517,15 +10713,15 @@ export function sqlGraphRegister(on: On, context: FeatureContext) {
     if (shown.loading) {
       return (
         <Box key="sql-graph" flexDirection="column">
-          <Text key="title" bold>{`SQL graph · ${plain(shown.model)}`}</Text>
-          <Text key="hint" dimColor>{`Building the SQL graph for ${plain(shown.model)}…`}</Text>
+          <Text key="title" bold>{`SQL graph · ${modelName(shown.model)}`}</Text>
+          <Text key="hint" dimColor>{`Building the SQL graph for ${modelName(shown.model)}…`}</Text>
         </Box>
       )
     }
     if (!shown.graph) {
       return (
         <Box key="sql-graph" flexDirection="column">
-          <Text key="title" bold>{`SQL graph · ${plain(shown.model)}`}</Text>
+          <Text key="title" bold>{`SQL graph · ${modelName(shown.model)}`}</Text>
           <Text key="hint" dimColor>{plain(shown.message ?? `No SQL graph for ${shown.model}.`)}</Text>
           {retryButton($, { Box, Button }, shown)}
         </Box>
@@ -10559,6 +10755,9 @@ function retryButton($: EngineInterface, ui: { Box: any; Button: any }, shown: N
 /** Shown when the local reader met SQL it cannot read with confidence. */
 const INCOMPLETE = 'Some parts of this SQL could not be read; the graph may be incomplete'
 
+/** What the pane calls the model: its name, whether it was typed as a name or as the path of its file (the path stays in the messages that carry it). */
+const modelName = (model: string) => (/\.sql$/i.test(model) ? plain(model).split(/[\\/]/).pop()!.replace(/\.sql$/i, '') : plain(model))
+
 /** The model's file name for the header, else the model. */
 const fileName = (shown: NonNullable<SqlGraphState['shown']>) => (shown.file ? shortPath(shown.file).split('/').pop()! : /\.sql$/i.test(shown.model) ? plain(shown.model).split(/[\\/]/).pop()! : `${plain(shown.model)}.sql`)
 
@@ -10584,7 +10783,7 @@ function sqlGraphTerminalPane($: EngineInterface, ui: { Box: any; Button: any; T
   const sqlOpen = scroll?.request === shown.request && scroll.open === true
   // The footer's widest form, to reserve the rows it takes at this width: title, table header and the footer (and its blank line above) are always drawn, so are the notes when there are any.
   const footerWidth = cellWidth(`esc close · ↑↓ nodes · p: SQL ▲ n: SQL ▼ · c: copy · a: ask Claude about ${what}`) + 8
-  const fixed = 2 + 1 + Math.max(1, Math.ceil(footerWidth / Math.max(1, columns))) + (graph.incomplete ? 1 : 0) + (shown.note ? 1 : 0) + (shown.source === 'tool' ? 1 : 0)
+  const fixed = 2 + 1 + Math.max(1, Math.ceil(footerWidth / Math.max(1, columns))) + (graph.incomplete ? 1 : 0) + (shown.note ? 1 : 0) + (shown.readNote ? wrapWords(shown.readNote, columns).length : 0) + (shown.source === 'tool' ? 1 : 0)
   const budget = paneBudget({ height, fixed, nodes: table.lines.length, columns: chosen?.columns.length ?? 0, reads: !!fullReads, sqlTotal: sqlRows.length, hasChosen: !!chosen, sqlOpen })
   const sources = chosen && budget.detail ? columnSources(chosen, inputs, budget.columnRows, columns - 4) : []
   const mine = chosen && scroll?.request === shown.request && scroll.node === chosen.id ? scroll.from : 0
@@ -10602,7 +10801,7 @@ function sqlGraphTerminalPane($: EngineInterface, ui: { Box: any; Button: any; T
   const ask = () =>
     later($, async () => {
       const where = span && shown.file ? ` (lines ${span.start}-${span.end} of ${shortPath(shown.file)})` : ''
-      await $.prompt.submit({ text: `In the dbt model ${plain(shown.model)}, look at ${kind === 'CTE' ? 'the CTE' : 'the node'} \`${plain(chosen!.name)}\`${where}:\n\n\`\`\`sql\n${sql || '(no SQL)'}\n\`\`\`\n\nWhat does it do, and can it be simpler or faster?` })
+      await $.prompt.submit({ text: `In the dbt model ${modelName(shown.model)}, look at ${kind === 'CTE' ? 'the CTE' : 'the node'} \`${plain(chosen!.name)}\`${where}:\n\n\`\`\`sql\n${sql || '(no SQL)'}\n\`\`\`\n\nWhat does it do, and can it be simpler or faster?` })
       await showing($, shown.request, { note: `Asked Claude about ${plain(chosen!.name)}.` })
     })
   const lineRange = span ? ` · lines ${span.start}-${span.end} of ${shown.file ? shortPath(shown.file) : ''}` : sql ? ' · formatted SQL' : ''
@@ -10641,6 +10840,7 @@ function sqlGraphTerminalPane($: EngineInterface, ui: { Box: any; Button: any; T
       ) : null}
       {graph.incomplete ? <Text key="incomplete" dimColor>{fitMiddle(INCOMPLETE, columns)}</Text> : null}
       {shown.source === 'tool' ? <Text key="from-tool" dimColor>{fitMiddle(FROM_TOOL, columns)}</Text> : null}
+      {shown.readNote ? wrapWords(shown.readNote, columns).map((row, i) => <Text key={`read-note-${i}`} dimColor>{row}</Text>) : null}
       {shown.note ? <Text key="note" color="success">{fitMiddle(shown.note, columns)}</Text> : null}
       <Box key="footer" marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
         <Text dimColor>{`esc close · ↑↓ nodes${clipped || (budget.sqlHidden && budget.canOpen) ? ' ·' : ''}`}</Text>
@@ -10667,7 +10867,7 @@ async function sqlGraphDesktopPane($: EngineInterface, ui: { Box: any; Button: a
       </Box>
     )
   }
-  const model = plain(shown.model)
+  const model = modelName(shown.model)
   if (shown.loading) {
     return (
       <Box key="sql-graph" flexDirection="column">
@@ -10742,6 +10942,8 @@ async function sqlGraphDesktopPane($: EngineInterface, ui: { Box: any; Button: a
       })}
       {graph.incomplete ? <Text key="incomplete" dimColor>{INCOMPLETE}</Text> : null}
       {shown.source === 'tool' ? <Text key="from-tool" dimColor>{FROM_TOOL}</Text> : null}
+      {shown.readNote ? <Text key="read-note" dimColor>{plain(shown.readNote)}</Text> : null}
+      {shown.note ? <Text key="note" dimColor>{plain(shown.note)}</Text> : null}
     </Box>
   )
 }
@@ -10842,6 +11044,8 @@ const panAtom = atom({ plugin: 'altimate-code', key: 'lineagePan' } as const, nu
 const messageAtom = atom({ plugin: 'altimate-code', key: 'lineageMessage' } as const, null as string | null)
 // The shown model's SQL file changed after the manifest was written: what the pane shows may be out of date.
 const staleAtom = atom({ plugin: 'altimate-code', key: 'lineageStale' } as const, null as string | null)
+/** How long a load must run before the pane says it is reading, so a quick load does not flash the line. */
+const LOADING_SHOWN_AFTER_MS = 400
 const loadingAtom = atom({ plugin: 'altimate-code', key: 'lineageLoading' } as const, false)
 
 // Caches, rebuilt from the manifest file after a reload.
@@ -10870,6 +11074,8 @@ let reloadSession: number | null = null
 let ownerKey = ''
 // Each column-reach request takes a number; only the newest one's answer is shown.
 let reachSeq = 0
+// The latest detail load: only it may turn the loading flag on or off, so a slower earlier one cannot undo a later one.
+let loadSeq = 0
 // Main-conversation turns: the current one's number, the last one in which something Claude did (a
 // read, an edit, a dbt_lineage call) moved the pane, and Claude-driven follows still resolving.
 let turnCount = 0
@@ -11227,6 +11433,7 @@ async function followOnce($: EngineInterface, input: FollowInput): Promise<boole
   if (input.refresh) {
     clearSqlGraphs()
     forgetProjects()
+    forgetRunners()
     manifestCache = null
   }
   const current = await read($, focusAtom)
@@ -11439,7 +11646,9 @@ async function loadDetails($: EngineInterface, preloaded: ColumnLineage | null, 
   const node = focus && graph ? graph.nodes[focus.model] : null
   // Scheduled for a focus that has since moved on: its preloaded columns belong to that one.
   if (!focus || !node || (expected && !sameFocus(focus, expected))) return
-  await update($, loadingAtom, () => true)
+  const load = ++loadSeq
+  let running = true
+  $.clock.after(LOADING_SHOWN_AFTER_MS, () => later($, async () => void (running && load === loadSeq && (await update($, loadingAtom, () => true)))))
   try {
     if (preloaded) {
       rememberColumns(columnsKey(focus.manifest, focus.mtimeMs, focus.model), namesOf(preloaded))
@@ -11466,7 +11675,8 @@ async function loadDetails($: EngineInterface, preloaded: ColumnLineage | null, 
     if ((await read($, columnAtom)) && (isNew || !(await read($, reachAtom)))) await loadReach($)
     if (isNew || !(await read($, warehouseAtom))) await loadWarehouse($)
   } finally {
-    await update($, loadingAtom, () => false)
+    running = false
+    if (load === loadSeq) await update($, loadingAtom, () => false)
   }
 }
 
@@ -12628,7 +12838,7 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
       if (view !== 'ends' && view !== 'list') return false
       // Pressing changes the pane only when the folded drawing of this side hides something, whatever it is drawn as now.
       if (view === 'ends') return (drawn?.folded[side].length ?? 0) > 0 || (expanded[side] && foldedOf(endsView(graph, focus.model, { capUp: BOX_CAP, capDown: BOX_CAP }))[side].length > 0)
-      const art = (open: boolean) => JSON.stringify((side === 'up' ? upstreamArt(graph, focus.model, open, width - 4) : downstreamArt(graph, focus.model, open)).map(row => row.map(cell => cell.text)))
+      const art = (open: boolean) => JSON.stringify((side === 'up' ? upstreamArt(graph, focus.model, open, Math.max(1, width - 4)) : downstreamArt(graph, focus.model, open, Math.max(1, width - 4))).map(row => row.map(cell => cell.text)))
       return art(false) !== art(true)
     }
     if (onDesktop) {
@@ -12936,11 +13146,11 @@ export function registerLineage(on: On, options: Record<string, unknown> = {}) {
           <Box flexDirection="column" gap={1}>
             <Box flexDirection="column">
               <Text dimColor>UPSTREAM · {source}</Text>
-              {upstreamArt(graph, focus.model, expanded.up, width - 4).map((row, i) => lineageDrawRow(ui, $, graph, row, `up-${i}`))}
+              {upstreamArt(graph, focus.model, expanded.up, Math.max(1, width - 4)).map((row, i) => lineageDrawRow(ui, $, graph, row, `up-${i}`))}
             </Box>
             <Box flexDirection="column">
               <Text dimColor>DOWNSTREAM · {source}</Text>
-              {downstreamArt(graph, focus.model, expanded.down).map((row, i) => lineageDrawRow(ui, $, graph, row, `down-${i}`))}
+              {downstreamArt(graph, focus.model, expanded.down, Math.max(1, width - 4)).map((row, i) => lineageDrawRow(ui, $, graph, row, `down-${i}`))}
             </Box>
           </Box>
         )}
@@ -13558,10 +13768,11 @@ async function compileTaskProjects($: EngineInterface) {
   const mark = await conversationMark($)
   const current = () => taskImpactFinished === done
   if (current() && found && found.saved.finishedAt === done.finishedAt) {
-    await saveTask($, found.root, { ...found.saved, manifests: done.manifests, ...(shown() ? { view, ...mark } : {}) }, current)
+    // The view and the conversation come from this write alone, never from the earlier read: a dismissal in between stays.
+    const { version, finishedAt, changes } = found.saved
+    await saveTask($, found.root, () => ({ version, finishedAt, changes, manifests: done.manifests, ...(shown() ? { view, ...mark } : {}) }), current)
   }
 }
-
 export type ReportAction = 'summary_shown' | 'open_pressed' | 'command_run' | 'built' | 'build_failed' | 'no_browser'
 
 /**
@@ -13591,9 +13802,11 @@ type SavedTask = {
 // Saves run one after another, so a guarded save decides on the state its own write follows.
 let saveQueue: Promise<void> = Promise.resolve()
 
-function saveTask($: EngineInterface, root: string, saved: SavedTask, stillCurrent: () => boolean = () => true): Promise<void> {
+function saveTask($: EngineInterface, root: string, task: SavedTask | (() => SavedTask), stillCurrent: () => boolean = () => true): Promise<void> {
   const run = async () => {
     if (!stillCurrent()) return
+    // Built when the write runs, so a dismissal that came while it waited in the queue is seen.
+    const saved = typeof task === 'function' ? task() : task
     const processRunPending14 = $.process.run(['mkdir', '-p', `${root}/${LINEAGE_DIR}`], { timeoutMs: 5_000 })
     await processRunPending14.catch(() => null)
     const fsWritePending = $.fs.write(`${root}/${LINEAGE_DIR}/${TASK_FILE}`, JSON.stringify(saved))
@@ -13767,9 +13980,10 @@ async function planReady($: EngineInterface, e: { plan?: unknown; planFilePath?:
   const view: PlanImpactView = { state: 'ready', models: looked, more }
   await update($, planAtom, () => view)
   // The approval dialog fills the screen: a toast stays over it while the person reads the plan, and the band says it again once the dialog closes.
-  const total = looked.length + more
-  const names = looked.map(one => (one.failed ? `${one.name} (not read)` : `${one.name} (${one.modelLevel ?? 0} downstream)`))
-  $.ui.toast(`◆ Plan touches ${total} dbt model${total === 1 ? '' : 's'}: ${names.slice(0, 2).join(', ')}${total > 2 ? `, +${total - 2} more` : ''}`, { timeoutMs: PLAN_TOAST_MS })
+  // The band's own wording: its headline and the first two models, the rest counted.
+  const inToast = Math.min(2, looked.length)
+  const left = looked.length + more - inToast
+  $.ui.toast([...planLines(view).slice(0, 1 + inToast), ...(left > 0 ? [`+${left} more`] : [])].join('; '), { timeoutMs: PLAN_TOAST_MS })
 }
 
 /** Which opener family this machine has: macOS, Linux, WSL (Linux under Windows), or Windows itself. */
@@ -14119,6 +14333,102 @@ let toModelEpoch = 0
 /** A call is told apart by its id; one without an id by its command, the oldest start of it first. */
 const toModelStartKey = (e: BashCall) => e.tool_use_id ?? e.command
 
+/** What a file holds now; null when it cannot be read (it is not there). */
+async function toModelTextOf($: EngineInterface, path: string): Promise<string | null> {
+  const fsReadPendingText = $.fs.read(path)
+  return fsReadPendingText.then(text => String(text), () => null)
+}
+
+/**
+ * The text of each file a Bash call may write as the model, by path: the conversion's own file, and the model's paths the
+ * command's text names (see `mentionedPaths` for what that does not find). A call wrote the model when one of these differs after it.
+ */
+async function modelTexts($: EngineInterface, view: ToModelState, command: string, cwd: string | null): Promise<Map<string, string | null>> {
+  const sessionRootPendingTexts = $.session.root()
+  const root = await sessionRootPendingTexts.catch(() => null)
+  const folder = (view.modelsDir ?? 'models').replace(/^\.\/?$/, '')
+  const base = cwd ?? root
+  // Relative words are read from where the shell stood, and from where the command's own `cd`s leave it.
+  const places = [...new Set([base, base ? commandDir(command, base) : null])]
+  const own = view.file ? await fullPath($, view.file) : null
+  const paths = new Set<string>(own ? [own] : [])
+  for (const word of mentionedPaths(command, view.name, view.modelsDir)) {
+    for (const place of places) paths.add(normalize(isAbsolute(word) || !place ? word : `${place.replace(/[\\/]$/, '')}/${word}`))
+  }
+  const files = new Map<string, string | null>()
+  for (const path of [...paths].slice(0, 8)) {
+    // A model goes in the project's models folder of this session: a same-named file elsewhere is not it.
+    if (path !== own && !((!folder || `/${path}`.includes(`/${folder}/`)) && (await ownFile($, view, path)))) continue
+    files.set(path, await toModelTextOf($, await fullPath($, path)))
+  }
+  return files
+}
+
+/**
+ * Whether the project's manifest shows the model reachable from what a graph selector on another package or model names, in
+ * the operator's direction (`pkg+`, `+pkg`, `n+pkg`, `@pkg`): a package's nodes, or one model of it. The model is the one of
+ * the project's own package, never an unrelated one of the same name; false when the manifest cannot say.
+ */
+async function manifestReaches($: EngineInterface, at: SelectorTarget, name: string, word: string): Promise<boolean> {
+  if (!at.owner || !at.fqn) return false
+  const fsReadPendingYml = $.fs.read(`${at.owner}/dbt_project.yml`)
+  const yml = String((await fsReadPendingYml.catch(() => '')) ?? '')
+  let raw: { nodes?: Record<string, ToModelGraphNode>; sources?: Record<string, ToModelGraphNode>; parent_map?: Record<string, string[]> }
+  try {
+    const fsReadPendingManifest = $.fs.read(`${targetFolder(at.owner, yml)}/manifest.json`)
+    raw = JSON.parse(String(await fsReadPendingManifest))
+  } catch {
+    return false
+  }
+  const all = Object.entries({ ...raw.nodes, ...raw.sources }).map(([id, node]) => ({ ...node, unique_id: node.unique_id ?? id }))
+  const parsed = /^(?:(\d*)\+|(@))?([^+]*?)(?:\+(\d*))?$/.exec(word)
+  if (!parsed) return false
+  const body = parsed[3]!.replace(/^(?:fqn|model):/, '')
+  const pkg = /^package:(.*)$/.exec(body)
+  if (!pkg && /^[A-Za-z_]+:|[\\/]/.test(body)) return false
+  const dotted = pkg ? [] : body.replace(/\.sql$/, '').split('.')
+  const parts = withoutVersion(dotted, at.fqn.at(-1)!)
+  // A version-qualified selector seeds only that version's node. A bare name of a versioned model is every version: dbt
+  // matches it against the model's name with the version left off.
+  const label = versionLabel(dotted, at.fqn.at(-1)!)
+  // A version label is matched like the other parts of the name, so a wildcard version (`v*`, `v[12]`) is dbt's glob, not text;
+  // a node with no version has no version part for it to match.
+  const seeds = all.filter(node => (label === undefined || (node.version != null && node.version !== '' && matchesPart(`v${label}`, `v${String(node.version)}`))) && (pkg ? matchesPart(pkg[1]!, node.package_name ?? '') : parts.length > 1 && node.resource_type !== 'test' && matchesPart(parts[0]!, node.package_name ?? '') && (parts.length === 2 ? matchesPart(parts[1]!, node.name ?? '') : sameParts(parts, node.fqn ?? []))))
+  const own = all.find(node => node.resource_type === 'model' && node.package_name === at.fqn![0] && node.name === name)
+  if (seeds.length === 0 || !own) return false
+  const parents = new Map<string, string[]>()
+  const link = (child: string, list: string[]) => parents.set(child, [...new Set([...(parents.get(child) ?? []), ...list])])
+  for (const [child, list] of Object.entries(raw.parent_map ?? {})) link(child, list)
+  for (const node of all) link(node.unique_id!, node.depends_on?.nodes ?? [])
+  const children = new Map<string, string[]>()
+  for (const [child, list] of parents) for (const parent of list) children.set(parent, [...(children.get(parent) ?? []), child])
+  const walk = (from: Iterable<string>, edges: Map<string, string[]>, depth: number): Set<string> => {
+    const seen = new Set<string>()
+    let frontier = [...from]
+    for (let step = 0; step < depth && frontier.length > 0; step++) {
+      const next = [...new Set(frontier.flatMap(id => edges.get(id) ?? []))].filter(id => !seen.has(id))
+      for (const id of next) seen.add(id)
+      frontier = next
+    }
+    return seen
+  }
+  const limit = (digits: string | undefined) => (digits ? Number(digits) : Infinity)
+  const start = seeds.map(node => node.unique_id!)
+  const below = walk(start, children, parsed[2] ? Infinity : parsed[4] !== undefined ? limit(parsed[4]) : 0)
+  if (below.has(own.unique_id!)) return true
+  if (parsed[1] !== undefined && walk(start, parents, limit(parsed[1])).has(own.unique_id!)) return true
+  // `@`: the ancestors of everything it selects downstream are selected too.
+  return !!parsed[2] && walk([...start, ...below], parents, Infinity).has(own.unique_id!)
+}
+
+/** A call a later gate refused never reaches bashAfter: the snapshot its gate took is let go, so an identical command with no call id never reads it. */
+export async function toModelBashDropped($: EngineInterface, e: BashCall): Promise<void> {
+  const started = shellStart.get(toModelStartKey(e))
+  // The refused call is the newest start of its key: the gate took it just before the refusal.
+  if (started && started.length > 1) shellStart.set(toModelStartKey(e), started.slice(0, -1))
+  else shellStart.delete(toModelStartKey(e))
+}
+
 /** Adds this feature's own hooks. */
 export function toModelRegister(on: On, context: FeatureContext) {
   on('command.run', { command: TO_MODEL_COMMAND }, async ($, e, next) => {
@@ -14165,10 +14475,11 @@ export function toModelRegister(on: On, context: FeatureContext) {
       toModelEpoch++
       await update($, toModelStateAtom, () => view)
       try {
-        await openTracked($, 'to_model', () => {
+        const opened = await openTracked($, 'to_model', () => {
           const uiOpenCall6 = $.ui.open({ id: TO_MODEL_PANE, title: TO_MODEL_PANE_TITLE, focus: true, closeOnEscape: true })
           return uiOpenCall6
         })
+        mustBePlaced(opened)
       } catch {
         // No surface to draw on: the prompt below still carries the whole mapping.
       }
@@ -14361,11 +14672,14 @@ export async function toModelBashRewrite($: EngineInterface, e: BashCall): Promi
  */
 export async function toModelBashGate($: EngineInterface, e: BashCall): Promise<{ deny: string } | null> {
   // Only a command of this conversion's project needs to know where it began.
-  if (!(await read($, toModelStateAtom))) return null
+  const view = await read($, toModelStateAtom)
+  if (!view) return null
   const sessionCwdPending12 = $.session.cwd()
   const cwd = await sessionCwdPending12.catch(() => null)
+  // The conversion's own file is read around every call: a writer the command's text does not show (`sed --in-place`, an absolute-path script) still changes it. Other model files are read when the command's text names their paths.
+  const files = await modelTexts($, view, e.command, cwd)
   while (shellStart.size > 50) shellStart.delete(shellStart.keys().next().value as string)
-  shellStart.set(toModelStartKey(e), [...(shellStart.get(toModelStartKey(e)) ?? []), { cwd, epoch: toModelEpoch }])
+  shellStart.set(toModelStartKey(e), [...(shellStart.get(toModelStartKey(e)) ?? []), { cwd, epoch: toModelEpoch, files }])
   return null
 }
 
@@ -14415,37 +14729,40 @@ export async function toModelBashAfter($: EngineInterface, e: BashCall, result: 
   const apply = (change: (prev: ToModelState) => ToModelState) => update($, toModelStateAtom, prev => (prev && mine === toModelEpoch ? change(prev) : prev))
   const raw = (result as { result?: { stdout?: unknown; stderr?: unknown } }).result
   const output = typeof raw?.stdout === 'string' ? `${raw.stdout}\n${typeof raw.stderr === 'string' ? raw.stderr : ''}` : String((result as { text?: unknown }).text ?? '')
-  // A model written from the shell (a redirect, tee, cp, mv, sed -i) is a written model like a Write or an Edit.
+  // A model written from the shell is a written model like a Write or an Edit: found by its text changing across the call, not by reading the command.
   const sessionRootPending27 = $.session.root()
   const root = await sessionRootPending27.catch(() => null)
-  // Relative paths of a shell that an earlier call moved are read from where it stood, kept relative to the session root when under it.
-  const start = !began.cwd || began.cwd === root ? '' : root && began.cwd.startsWith(`${root.replace(/[\\/]$/, '')}/`) ? began.cwd.slice(root.replace(/[\\/]$/, '').length + 1) : began.cwd
-  const written = shellWrite(e.command, view.name, view.modelsDir, start)
-  // A command that failed wrote the model only when the output shows dbt ran (a failed compile after a good write) and the file is there; a failed cp wrote nothing.
-  const dbtRan = /Running with dbt=/.test(output) || dbtVerdict(output, parseDbtCommand(withoutHeredocs(e.command)).map(one => one.subcommand ?? '')).failed
-  let writtenHere = false
-  if (written && (await ownFile($, view, written))) {
-    if (!result.isError) {
-      writtenHere = true
-    } else if (dbtRan) {
-      const writtenPath = await fullPath($, written)
-      const existsPending = $.fs.exists(writtenPath)
-      writtenHere = await existsPending.catch(() => false)
-    }
+  const own = view.file ? await fullPath($, view.file) : null
+  let written: string | null = null
+  let deleted = false
+  for (const [path, before] of began.files) {
+    const now = await toModelTextOf($, await fullPath($, path))
+    if (now !== null && now !== before && (written === null || path === own)) written = path
+    // The conversion's own file was there before the call and is not after it.
+    if (now === null && before !== null && path === own) deleted = true
   }
-  if (written && writtenHere) {
+  // Limit: the texts are compared across the call, so a write by another tool call that ran meanwhile is credited to this one; that only drops the pane back to "not compiled yet".
+  if (written) {
     if (mine !== toModelEpoch) return
     const file = written
     view = { ...view, file, phase: 'mapping', created: undefined, error: undefined }
     mine = ++toModelEpoch
     await update($, toModelStateAtom, prev => (prev ? { ...prev, file, phase: 'mapping' as const, created: undefined, error: undefined } : prev))
-    // A write after the command's last dbt run changed the file that run saw: the run proves nothing about it.
-    if (writtenAfterDbt(e.command, view.name, view.modelsDir, start)) return
+    // Whether dbt ran before or after the write cannot be told from the file's text: a run in the same command proves nothing about the file as it now stands.
+    if (parseDbtCommand(withoutHeredocs(e.command)).some(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))) return
+  }
+  if (deleted && !written) {
+    // The model is gone: nothing of what the pane showed (its compile) is true any more.
+    if (mine !== toModelEpoch) return
+    view = { ...view, phase: 'mapping', created: undefined, error: undefined }
+    mine = ++toModelEpoch
+    await update($, toModelStateAtom, prev => (prev ? { ...prev, phase: 'mapping' as const, created: undefined, error: undefined } : prev))
+    return
   }
   if (!view.file) return
   // A command that leaves models out compiled nothing it can vouch for; a selector file may leave this one out.
   const command = withoutHeredocs(e.command)
-  const excluded = /\s--(?:exclude|selector)\b/.test(command)
+  const excluded = /\s--(?:exclude|selector)(?![-\w])/.test(command)
   const runs = parseDbtCommand(command).filter(one => ['compile', 'build', 'run'].includes(one.subcommand ?? ''))
   if (runs.length === 0) return
   // Only a command that asks for this model (or the whole project) says anything about it.
@@ -14459,7 +14776,10 @@ export async function toModelBashAfter($: EngineInterface, e: BashCall, result: 
   // A membership selector (`tag:`, `config.materialized:`, `state:`) may or may not hold the model: only dbt's own line for it can say.
   // A graph operator (`source:raw+`, `+exposure:x`, `@x`) can reach this model as a descendant or ancestor of what it names.
   // Without one, dbt's membership methods are the only ones: a name, fqn, path, file, package, source or other resource selector that is not this model's never does.
-  const membership = (word: string) => graphOperator(word) || /^(?:\d*\+|@)?(?:tag|config(?:\.[\w.]+)?|state|result|resource_type|access|group|version|test_type|test_name):/.test(word)
+  // A graph selection on another package or model counts only when the manifest shows this model reached from it.
+  const proven = new Set<string>()
+  for (const one of runs) for (const word of words(one)) if (graphOperator(word) && otherPackage(word, where) && (await manifestReaches($, where, view.name, word))) proven.add(word)
+  const membership = (word: string) => (graphOperator(word) && (!otherPackage(word, where) || proven.has(word))) || /^(?:\d*\+|@)?(?:tag|config(?:\.[\w.]+)?|state|result|resource_type|access|group|version|test_type|test_name):/.test(word)
   const mayHold = !runs.some(one => one.dynamic) && runs.every(one => one.select.length === 0 || names(one) || words(one).every(membership))
   // A run in another project, or where the shell was not known, says nothing about this model.
   let known: string | null | undefined = began.cwd
@@ -14481,7 +14801,7 @@ export async function toModelBashAfter($: EngineInterface, e: BashCall, result: 
   // model's when its run selects it alone, or an error line of that run names it (a whole-project or multi-model run).
   // The command's exit status speaks for dbt only when dbt ran last: a piped command hides it, and a later command's failure is not dbt's.
   const pieces = dbtPieces(output, invocations.length)
-  const lastIsDbt = parseDbtCommand(splitCommand(command).filter(part => toModelWithoutComment(part).trim()).at(-1) ?? '').length > 0
+  const lastIsDbt = parseDbtCommand(splitCommand(command).filter(part => part.trim() && !part.trim().startsWith('#')).at(-1) ?? '').length > 0
   const readings = pieces
     ? invocations.flatMap((one, i) => {
         if (!['compile', 'build', 'run'].includes(one.subcommand ?? '')) return []
@@ -14497,7 +14817,7 @@ export async function toModelBashAfter($: EngineInterface, e: BashCall, result: 
   const failure = readings.find(one => one.failed && one.mine)
   if (failure) {
     // The profile's values are loaded before dbt's text is kept: with them not loaded nothing of it is.
-    const scrubbed = await dbtModsScrubReady($, e.command, base)
+    const scrubbed = await dbtModsScrubReady($, e, base)
     await apply(prev => ({ ...prev, phase: 'failed', error: scrubbed ? errorLine(scrubDbt(failure.text), view!.name) : 'dbt gave an error' }))
     return
   }
@@ -14555,7 +14875,10 @@ async function selectorTarget($: EngineInterface, view: ToModelState): Promise<S
  */
 export function selectsModel(word: string, name: string, at: SelectorTarget, only = false): boolean {
   const bare = word.replace(/^(?:\d*\+|@)|\+\d*$/g, '')
-  const method = /^([A-Za-z_]+):(.*)$/.exec(bare)
+  // A drive letter before a path (`C:\proj\models\x.sql`) is a path, not a `method:value` selector.
+  const method = /^[A-Za-z]:[\\/]/.test(bare) ? null : /^([A-Za-z_]+):(.*)$/.exec(bare)
+  // The project's own package holds every model of it: that is this one, with others.
+  if (method?.[1] === 'package') return !only && !!at.fqn && matchesPart(method[2]!, at.fqn[0]!)
   // `source:shop.orders` or `tag:x` select something else, whatever their last word is.
   if (method && !['fqn', 'model', 'path', 'file'].includes(method[1]!)) return false
   const body = method ? method[2]! : bare
@@ -14565,18 +14888,31 @@ export function selectsModel(word: string, name: string, at: SelectorTarget, onl
     const wanted = toModelCanonical(body.replace(/^(?:\.[\\/])+/, '')).replace(/\/+$/, '')
     // The project root holds every model of the project: it contains this one, but is not this model alone.
     if (!wanted) return !only
+    const pattern = wildcard(wanted.replace(/^\//, ''))
+    // A wildcard path (`models/staging/*`) selects whatever it matches: the model's file, or a folder it is in. That is not this model alone.
+    if (pattern) {
+      if (only) return false
+      const inside = at.owner && at.file.startsWith(`${at.owner}/`) ? at.file.slice(at.owner.length + 1) : at.file.replace(/^\//, '')
+      const folders = inside.split('/').map((_, i, all) => all.slice(0, i + 1).join('/'))
+      return folders.some(one => pattern.test(one))
+    }
     if (at.file.endsWith(wanted)) return true
     // A folder selects every resource beneath it (in this model's own project): that is not this model alone.
     if (only) return false
     const inside = at.owner && at.file.startsWith(`${at.owner}/`) ? at.file.slice(at.owner.length + 1) : null
     return inside !== null && inside.startsWith(`${wanted.replace(/^\//, "")}/`)
   }
-  if (kind === 'file') return body.replace(/^.*[\\/]/, '') === `${name}.sql`
-  const parts = body.replace(/\.sql$/, '').split('.')
-  while (parts.length > 1 && /^v\d+$/.test(parts.at(-1)!)) parts.pop()
-  if (parts.length === 1) return parts[0] === name
+  if (kind === 'file') {
+    const wanted = body.replace(/^.*[\\/]/, '')
+    // A wildcard file name (`order*.sql`) may select other models with this one: it is not this model alone.
+    return only ? wanted === `${name}.sql` : matchesPart(wanted, `${name}.sql`)
+  }
+  const parts = withoutVersion(body.replace(/\.sql$/, '').split('.'), name)
+  // A wildcard (`order*`) may select other models with this one: it is not this model alone.
+  if (only && parts.some(isWildcard)) return false
+  if (parts.length === 1) return matchesPart(parts[0]!, name)
   // The package and the name alone (`shop.order_totals`) is read as this model too: dbt's output must still name it for a proof.
-  return !!at.fqn && (sameParts(parts, at.fqn) || sameParts(parts, at.fqn.slice(1)) || (parts.length === 2 && parts[0] === at.fqn[0] && parts[1] === name))
+  return !!at.fqn && (sameParts(parts, at.fqn) || sameParts(parts, at.fqn.slice(1)) || (parts.length === 2 && matchesPart(parts[0]!, at.fqn[0]!) && matchesPart(parts[1]!, name)))
 }
 
 /** `file.before` holds the text from before the edit only when `editReadsBefore` is true. */
@@ -14647,11 +14983,11 @@ export async function collectFacts($: EngineInterface, ask: Ask, extra: { doctor
     .catch(() => 'unknown')
   const sessionInfoPending2 = $.session.info()
   const osRead = sessionInfoPending2
-    .then(info => (FEEDBACK_OS.has(info.platform) ? info.platform : 'unknown'))
+    .then(info => (info.platform && FEEDBACK_OS.has(info.platform) ? info.platform : 'unknown'))
     .catch(() => 'unknown')
   const [plugin, altimate, claudeCode, os] = await Promise.all([pluginRead, altimateRead, claudeCodeRead, osRead])
   const settings: Array<[string, boolean]> = []
-  for (const [key, label, inEffect] of SETTINGS) settings.push([label, inEffect(extra.settings[key])])
+  for (const [key, label, inEffect] of SETTINGS) settings.push([label, inEffect(extra.settings[key], extra.settings)])
   const problem = ask.withProblem ? problemNoted() : null
   return { plugin, altimate, claudeCode, os, doctor: extra.doctor, settings, problem }
 }
@@ -15054,7 +15390,6 @@ export async function featuresBashRewrite($: EngineInterface, e: BashCall): Prom
   take(await featuresAttempt($, 'sqlGraph', 'bashRewrite', () => sqlGraphBashRewrite($, { ...e, command })))
   take(await featuresAttempt($, 'docs', 'bashRewrite', () => docsBashRewrite($, { ...e, command })))
   take(await featuresAttempt($, 'cteProfile', 'bashRewrite', () => cteProfileBashRewrite($, { ...e, command })))
-  take(await featuresAttempt($, 'savings', 'bashRewrite', () => savingsBashRewrite($, { ...e, command })))
   return command
 }
 
@@ -15091,26 +15426,30 @@ export async function featuresCallStart($: EngineInterface, e: ToolCallInput): P
 export async function featuresBashDropped($: EngineInterface, e: BashCall): Promise<void> {
   await featuresAttempt($, 'runs', 'bashDropped', () => runsBashDropped($, e))
   await featuresAttempt($, 'defer', 'bashDropped', () => deferBashDropped($, e))
+  await featuresAttempt($, 'toModel', 'bashDropped', () => toModelBashDropped($, e))
   await featuresAttempt($, 'dbtMods', 'bashDropped', async () => dbtModsBashDropped(e))
 }
 
 /** The context lines every feature adds after a Bash call ran. */
 export async function featuresBashAfter($: EngineInterface, e: BashCall, result: ToolCallResult): Promise<string[]> {
   const lines: string[] = []
-  addLines(lines, await featuresAttempt($, 'runs', 'bashAfter', () => runsBashAfter($, e, result)))
-  addLines(lines, await featuresAttempt($, 'defer', 'bashAfter', () => deferBashAfter($, e, result)))
-  addLines(lines, await featuresAttempt($, 'toModel', 'bashAfter', () => toModelBashAfter($, e, result)))
-  addLines(lines, await attemptWorkspace($, 'comments', 'bashAfter', () => commentsBashAfter($, e, result)))
-  addLines(lines, await featuresAttempt($, 'cost', 'bashAfter', () => costBashAfter($, e, result)))
-  addLines(lines, await featuresAttempt($, 'health', 'bashAfter', () => healthBashAfter($, e, result)))
-  addLines(lines, await featuresAttempt($, 'sqlGraph', 'bashAfter', () => sqlGraphBashAfter($, e, result)))
-  addLines(lines, await featuresAttempt($, 'docs', 'bashAfter', () => docsBashAfter($, e, result)))
-  addLines(lines, await featuresAttempt($, 'cteProfile', 'bashAfter', () => cteProfileBashAfter($, e, result)))
-  addLines(lines, await featuresAttempt($, 'savings', 'bashAfter', () => savingsBashAfter($, e, result)))
-  addLines(lines, await featuresAttempt($, 'dbtMods', 'bashAfter', () => dbtModsBashAfter($, e, result)))
+  try {
+    addLines(lines, await featuresAttempt($, 'runs', 'bashAfter', () => runsBashAfter($, e, result)))
+    addLines(lines, await featuresAttempt($, 'defer', 'bashAfter', () => deferBashAfter($, e, result)))
+    addLines(lines, await featuresAttempt($, 'toModel', 'bashAfter', () => toModelBashAfter($, e, result)))
+    addLines(lines, await attemptWorkspace($, 'comments', 'bashAfter', () => commentsBashAfter($, e, result)))
+    addLines(lines, await featuresAttempt($, 'cost', 'bashAfter', () => costBashAfter($, e, result)))
+    addLines(lines, await featuresAttempt($, 'health', 'bashAfter', () => healthBashAfter($, e, result)))
+    addLines(lines, await featuresAttempt($, 'sqlGraph', 'bashAfter', () => sqlGraphBashAfter($, e, result)))
+    addLines(lines, await featuresAttempt($, 'docs', 'bashAfter', () => docsBashAfter($, e, result)))
+    addLines(lines, await featuresAttempt($, 'cteProfile', 'bashAfter', () => cteProfileBashAfter($, e, result)))
+    addLines(lines, await featuresAttempt($, 'savings', 'bashAfter', () => savingsBashAfter($, e, result)))
+    addLines(lines, await featuresAttempt($, 'dbtMods', 'bashAfter', () => dbtModsBashAfter($, e, result)))
+  } finally {
+    dbtModsScrubDone(e)
+  }
   return lines
 }
-
 /**
  * How long the edit phase may take: the dbt helpers hold an edit's result for up to their check's wait
  * (the "dbt mods" section), so the phase's deadline allows that and a little more.
@@ -15176,7 +15515,11 @@ function addLines(lines: string[], added: readonly unknown[] | null | void) {
 // call's result, after any the call already carries. Each phase has a deadline (PHASE_TIMEOUT_MS, longer for editAfter: PHASE_DEADLINES): one
 // that does not answer in time is logged and the call goes on as if no feature had spoken in it.
 
-export type BashCall = ToolCallInput & { tool: 'Bash'; command: string }
+/**
+ * A Bash call. `asWritten` is set for the gate only: the command as Claude wrote it, before any feature rewrote it, for a
+ * gate that judges what Claude asked for and not the flags the plugin added.
+ */
+export type BashCall = ToolCallInput & { tool: 'Bash'; command: string; asWritten?: string }
 export type FileCall = ToolCallInput & { tool: 'Read' | 'Edit' | 'Write' | 'MultiEdit'; file_path: string }
 /**
  * The file an edit landed in. `before` is its text before the call, read only when a feature asks
@@ -15269,7 +15612,7 @@ export async function beforeCall(input: ToolCallInput, steps: ChainSteps): Promi
   if (bash) {
     const command = await bounded(steps, 'bashRewrite', bash.command, () => steps.bashRewrite(bash))
     if (command !== bash.command) e = { ...e, command } as ToolCallInput
-    const deny = await bounded(steps, 'bashGate', null, () => steps.bashGate({ ...bash, command }))
+    const deny = await bounded(steps, 'bashGate', null, () => steps.bashGate({ ...bash, command, asWritten: bash.command }))
     if (deny) {
       await bounded<void>(steps, 'bashDropped', undefined, async () => steps.bashDropped?.({ ...bash, command }))
       return { e, deny, before: null }
@@ -15405,14 +15748,10 @@ export function decisionText(d: ReviewDecision): string {
   return `◆ altimate · Your ${what} "${name}" is now ${reviewNoticesClip(d.status, 20)}${by}${why}`
 }
 
-/** The one toast for a check: the newest decision, and how many more there are. Undefined for none. */
+/** The one toast for a check: the newest decision. Undefined for none. There is nowhere in the plugin to read the older ones, so they are not counted. */
 export function toastFor(decisions: readonly ReviewDecision[]): string | undefined {
   const [newest] = decisions
-  if (!newest) return undefined
-  const first = decisionText(newest)
-  const more = decisions.length - 1
-  if (!more) return first
-  return `${first} · ${more} more ${more === 1 ? 'decision' : 'decisions'} on your skill and knowledge requests`
+  return newest ? decisionText(newest) : undefined
 }
 
 /** Ask once; toast what is new. Answers whether to keep asking in this session. */
@@ -15436,7 +15775,7 @@ export async function checkOnce($: EngineInterface, cwd: string): Promise<boolea
   const decisions = answer.decisions ?? []
   const text = toastFor(decisions)
   if (text) $.ui.toast(text, { timeoutMs: 10_000 })
-  // Said (the toast counts the rest): acknowledged, so they are not handed out again. A failed acknowledgement costs a
+  // Said (the newest one; the rest have no place to be read here): acknowledged, so they are not handed out again. A failed acknowledgement costs a
   // repeat after the hold, never a lost decision; it is logged.
   const keys = decisions.map(d => d.key).filter((k): k is string => typeof k === 'string')
   if (keys.length) {
@@ -16077,8 +16416,11 @@ function expiryText(one: Provider, now: number): string | null {
   if (!one.expiresAt) return null
   const when = span(one.expiresAt, now)
   if (!when) return null
-  if (one.state === 'expired') return Date.parse(one.expiresAt) > now ? 'Expired · update now' : `Expired · ${when} ago`
-  return Date.parse(one.expiresAt) - now > 30 * 24 * 3_600_000 ? null : `expires in ${when}`
+  const left = Date.parse(one.expiresAt) - now
+  if (one.state === 'expired') return left > 0 ? 'Expired · update now' : `Expired · ${when} ago`
+  // The state can lag the date: a date already past is not "expires in".
+  if (left <= 0) return `Expired · ${when} ago`
+  return left > 30 * 24 * 3_600_000 ? null : `expires in ${when}`
 }
 
 function firstLine(text: string): string | null {
@@ -16164,7 +16506,7 @@ async function startScansOnAttach($: EngineInterface, surface: string | null | u
 
 export const register: Register = (on, options) => {
   const workspaceMods = workspaceModsShown(options)
-  const bandSetting = options.integrationsBand !== false && options.integrationsBand !== 'false'
+  const bandSetting = integrationsBandOn(options)
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     if (workspaceMods) {
@@ -16367,7 +16709,7 @@ export const register: Register = (on, options) => {
       // Only a dismissal that still holds: one for a provider found elsewhere or with another account is a new offer.
       const turnedDown = await readDismissed($)
       const stillTurnedDown = (current?.providers ?? []).filter(one => turnedDown[one.id] === offerKey(one))
-      const offering = (await readOffer($)) ?? options.integrationsBand !== false
+      const offering = (await readOffer($)) ?? bandSetting
       const running = await read($, busy)
       const note = await read($, message)
       const open = await read($, expanded)
@@ -16507,46 +16849,59 @@ export const register: Register = (on, options) => {
   installToolChain(on)
 }
 
+// What a row offers is decided once, here, for the terminal and the desktop pane. Each view words, orders and weights the steps its own way.
+type RowStep = 'connect' | 'keep' | 'add' | 'update' | 'share' | 'allow' | 'disconnect'
+
+/** The suffix of a step's button key, kept the same in both views. */
+const STEP_KEY: Record<RowStep, string> = { connect: 'use', keep: 'local', add: 'add', update: 'update', share: 'sync', allow: 'allow', disconnect: 'off' }
+
+/** What a credential found on this machine can do: use it (not while signed out) or keep it local. Nothing when none was found. */
+function foundSteps(one: Provider, signedOut: boolean): RowStep[] {
+  if (one.state !== 'detected' && !one.found) return []
+  return signedOut ? ['keep'] : ['connect', 'keep']
+}
+
+/** What a connection can do. The connection this tool made can be replaced even when the row shows a newer one made by hand and still valid. */
+function connectionSteps(one: Provider, signedOut: boolean): RowStep[] {
+  const steps: RowStep[] = []
+  if (one.state === 'expired' || one.state === 'rejected' || (one.state === 'connected' && one.sync === 'synced')) steps.push('update')
+  if (one.state === 'connected' || one.state === 'expired' || one.state === 'rejected') {
+    // A local credential that is not blocked only waits for a share; a blocked one is unblocked and shared in the same click.
+    // One saved in the workspace has no local copy to keep: Update offers Keep local, which moves it here.
+    if (!signedOut && one.state === 'connected' && one.sync === 'local') steps.push('share')
+    if (one.sync === 'blocked' && !signedOut) steps.push('allow')
+    steps.push('disconnect')
+  }
+  return steps
+}
+
 // One row of buttons per provider, chosen by its state. Credentials are added
 // or updated in the row's form; signed out, nothing offers to sync.
 function actionsFor($: EngineInterface, one: Provider, Button: any, signedOut: boolean) {
-  const buttons = []
-  const addCredentials = () => (
-    <Button key={`${one.id}-add`} label="Add credentials" onPress={() => later($, () => openForm($, one.id, 'connect'))} />
-  )
-  if (one.state === 'detected' || one.found) {
-    buttons.push(
-      ...(signedOut ? [] : [<Button key={`${one.id}-use`} label="Connect" onPress={() => connectFound($, [one], false)} />]),
-      <Button key={`${one.id}-local`} label="Keep on this machine" onPress={() => connectFound($, [one], true)} />,
-      addCredentials(),
-    )
+  const button = (step: RowStep) => {
+    const key = `${one.id}-${STEP_KEY[step]}`
+    switch (step) {
+      case 'connect':
+        return <Button key={key} label="Connect" onPress={() => connectFound($, [one], false)} />
+      case 'keep':
+        return <Button key={key} label="Keep on this machine" onPress={() => connectFound($, [one], true)} />
+      case 'add':
+        return <Button key={key} label="Add credentials" onPress={() => later($, () => openForm($, one.id, 'connect'))} />
+      case 'update':
+        return <Button key={key} label="Update" onPress={() => later($, () => openForm($, one.id, 'update'))} />
+      case 'share':
+        return <Button key={key} label="Sync" onPress={() => later($, () => act($, one.id, 'Syncing…', ['sync', one.id, '--json']))} />
+      case 'allow':
+        return <Button key={key} label="Allow sync" onPress={() => later($, () => act($, one.id, 'Syncing…', ['unblock', one.id, '--json'], ['sync', one.id, '--json']))} />
+      case 'disconnect':
+        return <Button key={key} label="Disconnect" onPress={() => later($, () => act($, one.id, 'Disconnecting…', ['disconnect', one.id, '--json']))} />
+    }
   }
-  if (one.state === 'available' || one.state === 'not_found') buttons.push(addCredentials())
+  const found = foundSteps(one, signedOut)
+  const steps: RowStep[] = found.length > 0 ? [...found, 'add'] : one.state === 'available' || one.state === 'not_found' ? ['add'] : []
   // A connection made by hand in the web app is managed there: from here it can only be replaced by adding credentials.
-  if (one.managed === false && one.state !== 'detected') return one.found ? buttons : [addCredentials()]
-  // The connection this tool made can be replaced even when the row shows a newer one made by hand and still valid.
-  if (one.state === 'expired' || one.state === 'rejected' || (one.state === 'connected' && one.sync === 'synced')) {
-    buttons.push(<Button key={`${one.id}-update`} label="Update" onPress={() => later($, () => openForm($, one.id, 'update'))} />)
-  }
-  if (one.state === 'connected' || one.state === 'expired' || one.state === 'rejected') {
-    // A local credential that is not blocked only waits for a sync; a blocked one
-    // is unblocked and synced in the same click. One saved in the workspace has no
-    // local copy to keep: Update (above) offers Keep local, which moves it here.
-    if (!signedOut && one.state === 'connected' && one.sync === 'local') {
-      buttons.push(<Button key={`${one.id}-sync`} label="Sync" onPress={() => later($, () => act($, one.id, 'Syncing…', ['sync', one.id, '--json']))} />)
-    }
-    if (one.sync === 'blocked') {
-      if (!signedOut) buttons.push(
-        <Button
-          key={`${one.id}-allow`}
-          label="Allow sync"
-          onPress={() => later($, () => act($, one.id, 'Syncing…', ['unblock', one.id, '--json'], ['sync', one.id, '--json']))}
-        />,
-      )
-    }
-    buttons.push(<Button key={`${one.id}-off`} label="Disconnect" onPress={() => later($, () => act($, one.id, 'Disconnecting…', ['disconnect', one.id, '--json']))} />)
-  }
-  return buttons
+  if (one.managed === false && one.state !== 'detected') return (found.length > 0 ? steps : (['add'] as RowStep[])).map(button)
+  return [...steps, ...connectionSteps(one, signedOut)].map(button)
 }
 
 type FormProps = {
@@ -16727,46 +17082,37 @@ async function confirmDisconnect($: EngineInterface, one: Provider) {
 
 type RowAction = { key: string; label: string; variant?: 'primary' | 'secondary'; plain?: boolean; onPress: () => void }
 
-/** The actions of one row, as the terminal's row offers them, with the desktop's weights. */
+/** The actions of one row: the same steps as the terminal's row, with the desktop's wording and weights. */
 function rowActions($: EngineInterface, one: Provider, signedOut: boolean, kind: 'attention' | 'connected' | 'available'): RowAction[] {
-  const list: RowAction[] = []
-  const isFound = one.state === 'detected' || !!one.found
-  const addCredentials = (plain: boolean): RowAction => ({
-    key: `${one.id}-add`,
-    label: 'Add credentials',
-    ...(plain ? { plain: true } : { variant: 'secondary' as const }),
-    onPress: () => later($, () => openForm($, one.id, 'connect')),
-  })
+  const action = (step: RowStep, plain = false): RowAction => {
+    const key = `${one.id}-${STEP_KEY[step]}`
+    switch (step) {
+      case 'connect':
+        return { key, label: 'Connect', variant: 'primary', onPress: () => connectFound($, [one], false) }
+      case 'keep':
+        return { key, label: 'Keep on this machine', variant: 'secondary', onPress: () => connectFound($, [one], true) }
+      case 'add':
+        return { key, label: 'Add credentials', ...(plain ? { plain: true } : { variant: 'secondary' as const }), onPress: () => later($, () => openForm($, one.id, 'connect')) }
+      case 'update': {
+        const lapsed = one.state === 'expired' || one.state === 'rejected'
+        return { key, label: lapsed ? 'Reconnect' : 'Update', variant: lapsed ? 'primary' : 'secondary', onPress: () => later($, () => openForm($, one.id, 'update')) }
+      }
+      case 'share':
+        return { key, label: 'Share', variant: 'secondary', onPress: () => later($, () => act($, one.id, 'Sharing…', ['sync', one.id, '--json'])) }
+      case 'allow':
+        return { key, label: 'Allow sharing', variant: 'secondary', onPress: () => later($, () => act($, one.id, 'Sharing…', ['unblock', one.id, '--json'], ['sync', one.id, '--json'])) }
+      case 'disconnect':
+        return { key, label: 'Disconnect', plain: true, onPress: () => later($, () => confirmDisconnect($, one)) }
+    }
+  }
   if (kind === 'available') {
-    if (isFound) {
-      if (!signedOut) list.push({ key: `${one.id}-use`, label: 'Connect', variant: 'primary', onPress: () => connectFound($, [one], false) })
-      list.push({ key: `${one.id}-local`, label: 'Keep on this machine', variant: 'secondary', onPress: () => connectFound($, [one], true) })
-      if (!listedAbove(one)) list.push(addCredentials(true))
-    } else list.push(addCredentials(false))
-    return list
+    const found = foundSteps(one, signedOut)
+    if (found.length === 0) return [action('add')]
+    return [...found.map(step => action(step)), ...(listedAbove(one) ? [] : [action('add', true)])]
   }
   // A connection made by hand in the web app is managed there: from here it can only be replaced by adding credentials.
-  if (one.managed === false) return [addCredentials(false)]
-  if (one.state === 'expired' || one.state === 'rejected') {
-    list.push({ key: `${one.id}-update`, label: 'Reconnect', variant: 'primary', onPress: () => later($, () => openForm($, one.id, 'update')) })
-  } else if (one.state === 'connected' && one.sync === 'synced') {
-    list.push({ key: `${one.id}-update`, label: 'Update', variant: 'secondary', onPress: () => later($, () => openForm($, one.id, 'update')) })
-  }
-  if (one.state === 'connected' || one.state === 'expired' || one.state === 'rejected') {
-    if (!signedOut && one.state === 'connected' && one.sync === 'local') {
-      list.push({ key: `${one.id}-sync`, label: 'Share', variant: 'secondary', onPress: () => later($, () => act($, one.id, 'Sharing…', ['sync', one.id, '--json'])) })
-    }
-    if (one.sync === 'blocked' && !signedOut) {
-      list.push({
-        key: `${one.id}-allow`,
-        label: 'Allow sharing',
-        variant: 'secondary',
-        onPress: () => later($, () => act($, one.id, 'Sharing…', ['unblock', one.id, '--json'], ['sync', one.id, '--json'])),
-      })
-    }
-    list.push({ key: `${one.id}-off`, label: 'Disconnect', plain: true, onPress: () => later($, () => confirmDisconnect($, one)) })
-  }
-  return list
+  if (one.managed === false) return [action('add')]
+  return connectionSteps(one, signedOut).map(step => action(step))
 }
 
 /** A connection that is also offered a found credential sits in Available as well as above: its form, Details and Add credentials belong to the row above. */

@@ -196,7 +196,7 @@ test('the link is the new-issue page with the title and body URL-encoded, and de
   const parsed = new URL(url)
   expect(parsed.searchParams.get('title')).toBe(draft.title)
   expect(parsed.searchParams.get('body')).toBe(draft.body)
-  expect([...parsed.searchParams.keys()]).toEqual(['title', 'body'])
+  expect(parsed.search.slice(1).split('&').map(pair => pair.split('=')[0])).toEqual(['title', 'body'])
 })
 
 test('a body too long for a link is cut to fit the limit, on a character boundary, and the cut is stated', () => {
@@ -328,8 +328,14 @@ test('the settings line says what is in effect, read as each feature reads it: a
     plugin: { root: '/nowhere' },
   } as any
   const read = async (settings: Record<string, unknown>) => (await collectFacts(engine, { withProblem: false }, { doctor: null, settings: settings as any })).settings
-  expect(await read({})).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false], ['offers of found integrations', true], ['Altimate workspace Mods (integrations, team comments)', false]])
-  expect(await read({ dbt_mods: false, healthBlocksPush: 'true', commentsInContext: false, show_edit_impact: true })).toEqual([['dbt helpers', false], ['project health blocks git push', true], ['team comments in context', false], ['edit impact notes', true], ['offers of found integrations', true], ['Altimate workspace Mods (integrations, team comments)', false]])
+  expect(await read({})).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false], ['offers of found integrations', false], ['Altimate workspace Mods (integrations, team comments)', false]])
+  expect(await read({ dbt_mods: false, healthBlocksPush: 'true', commentsInContext: false, show_edit_impact: true })).toEqual([['dbt helpers', false], ['project health blocks git push', true], ['team comments in context', false], ['edit impact notes', true], ['offers of found integrations', false], ['Altimate workspace Mods (integrations, team comments)', false]])
+  // The offers belong to the workspace Mods: with those off they are not in effect whatever integrationsBand says, and with them on the setting decides.
+  const offers = async (settings: Record<string, unknown>) => (await read(settings)).find(([label]) => label === 'offers of found integrations')?.[1]
+  expect(await offers({ workspaceMods: true })).toBe(true)
+  expect(await offers({ workspaceMods: 'true', integrationsBand: 'false' })).toBe(false)
+  expect(await offers({ workspaceMods: true, integrationsBand: false })).toBe(false)
+  expect(await offers({ integrationsBand: true })).toBe(false)
   expect(await read({ healthBlocksPush: 'yes', show_edit_impact: 'false', integrationsBand: 'false' })).toEqual([['dbt helpers', true], ['project health blocks git push', false], ['team comments in context', true], ['edit impact notes', false], ['offers of found integrations', false], ['Altimate workspace Mods (integrations, team comments)', false]])
 })
 

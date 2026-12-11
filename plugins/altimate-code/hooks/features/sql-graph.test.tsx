@@ -24,7 +24,7 @@ const COMPILED = `with paid as (
 select order_id, amount from paid`
 const MODELS: [string, string][] = [['fct_orders', 'models/fct_orders.sql'], ['orders', 'models/orders.sql'], ['v', 'models/v.sql'], ['x', 'models/x.sql'], ['d', 'models/d.sql'], ['n', 'models/n.sql'], ['p', 'models/p.sql'], ['dim_a', 'models/marts/dim_a.sql']]
 
-type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' | 'credits'; uncompiled?: boolean; profile?: boolean; scratchNodes?: Record<string, unknown>; targets?: string[] }
+type Options = { compiled?: string; nodes?: Record<string, unknown>; noManifest?: boolean; unplaced?: boolean; sql?: string; noProject?: boolean; hold?: Record<string, Promise<void>>; holdFirst?: Promise<void>; modelFiles?: boolean; readDuringLookup?: string; yml?: string; surfaces?: string[]; instance?: string; size?: number; tool?: 'refuse' | 'fail' | 'credits'; uncompiled?: boolean; profile?: boolean; scratchNodes?: Record<string, unknown>; targets?: string[]; ignoresTargetPath?: boolean | string }
 
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
@@ -118,9 +118,11 @@ async function start($: any, on: any, options: Options = {}) {
       // dbt writes its manifest, with the compiled SQL of the selected models, to the folder --target-path names.
       const at = e.argv.indexOf('--target-path')
       if (at >= 0) {
+        // An engine that ignores the flag (dbt Fusion, dbt Cloud) writes the project's own target folder.
+        const folder = typeof options.ignoresTargetPath === 'string' ? options.ignoresTargetPath : options.ignoresTargetPath ? `${ROOT}/target` : e.argv[at + 1]
         const nodes = Object.fromEntries(Object.entries(JSON.parse(manifest).nodes as Record<string, any>).map(([id, node]) => [id, node.original_file_path ? { ...node, compiled_code: options.compiled ?? COMPILED } : node]))
         Object.assign(nodes, options.scratchNodes)
-        written[`${e.argv[at + 1]}/manifest.json`] = { content: JSON.stringify({ nodes, sources: {} }), mtimeMs: 3000 }
+        written[`${folder}/manifest.json`] = { content: JSON.stringify({ nodes, sources: {} }), mtimeMs: 3000 }
       }
       return { value: { exitCode: 0, stdout: '', stderr: '' } }
     }
@@ -641,11 +643,25 @@ test('terminal: with the model file read, a CTE shows its own lines with real li
 
 test('terminal: a typed path no folder holds still shows the graph, and the header names the file once', async ($, on) => {
   const { clock } = await start($, on, { sql: 'with paid as (select 1 as id) select * from paid' })
-  await $.command.run({ command: 'sql-graph', args: 'nowhere/fct_orders.sql', ...composer } as any)
+  const reply = await $.command.run({ command: 'sql-graph', args: 'nowhere/fct_orders.sql', ...composer } as any)
   await clock.settle()
+  expect(reply.text).toBe('The SQL graph for fct_orders is open.')
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^fct_orders\.sql · / })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /\.sql\.sql/ })).toBeUndefined()
+  // The final select is the model's name, not the typed path.
+  expect(await ui.find({ type: 'Text', text: /fct_orders\s+final select/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /nowhere/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a typed path is named by its model in the pane, with the path kept in the message that says what is missing', async ($, on) => {
+  const { clock } = await start($, on, { noProject: true })
+  const reply = await $.command.run({ command: 'sql-graph', args: 'nowhere/fct_orders.sql', ...composer } as any)
+  await clock.settle()
+  expect(reply.text).toContain('nowhere/fct_orders.sql')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: 'SQL graph · fct_orders' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -773,12 +789,18 @@ test('/sql-graph does not say the graph is open when Claude Code could not place
 })
 
 test('terminal: a long SQL line wraps at a word with a hanging indent and a blank gutter, and the footer offers only keys that act', async ($, on) => {
-  const sql = "select\n    sum(case when payment_method = 'gift_card' then amount else 0 end) as gift_card_amount,\n    sum(amount) as total_amount\nfrom payments"
-  const { clock } = await start($, on, { sql })
+  const compiled = "with paid as (select\n    sum(case when payment_method = 'gift_card' then amount else 0 end) as gift_card_amount,\n    sum(amount) as total_amount\nfrom payments) select * from paid"
+  const { clock } = await start($, on, { compiled })
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 50 } } as any)
+  await ui.press({ key: 'node-cte:paid' })
+  await clock.settle()
   const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.props?.text ?? t.text ?? ''))
+  // The long line is drawn, broken after a word, its continuation under the code with a blank gutter.
+  expect(texts).toContain("2      sum(case when payment_method = 'gift_card'")
+  expect(texts).toContain('         then amount else 0 end) as')
+  expect(texts).toContain('         gift_card_amount,')
   expect(texts.some(t => /\ben\s*$/.test(t))).toBe(false)
   expect(await ui.find({ type: 'Text', text: /show SQL/ })).toBeUndefined()
   await ui.unmount()
@@ -1023,6 +1045,64 @@ test('the compile of a model with no compiled SQL runs into the plugin\'s own fo
   expect(compiles).toHaveLength(1)
 })
 
+// The rows of the read note, whole: it is drawn as one dim text per row, so they are told apart by their words.
+const noteRows = async (ui: any) => {
+  const all = (await ui.findAll({ type: 'Text' })).map((one: any) => String(one.text))
+  const from = all.findIndex((text: string) => text.startsWith('This dbt ignored'))
+  const to = all.findIndex((text: string, i: number) => i >= from && text.endsWith('there.'))
+  return from < 0 || to < 0 ? [] : all.slice(from, to + 1)
+}
+const readNote = async (ui: any) => (await noteRows(ui)).join(' ')
+
+test('an engine that ignores --target-path wrote its compile to the project\'s own folder: the graph is read from there, and the pane says so', async ($, on) => {
+  const { clock, compiles, reads } = await start($, on, { uncompiled: true, ignoresTargetPath: true })
+  const reply = await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  expect(compiles).toHaveLength(1)
+  expect(reads).toContain(`${ROOT}/target/manifest.json`)
+  expect(reply.text).not.toMatch(/no compiled SQL/)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /paid/ })).toBeDefined()
+  expect(await readNote(ui)).toBe("This dbt ignored the plugin's own folder and wrote the compile into the project's own target folder, target/. The graph is read from there.")
+  // Selecting a row clears a copy or ask note, not where the SQL was read from.
+  await ui.press({ key: 'node-cte:paid' })
+  expect(await readNote(ui)).toContain("project's own target folder, target/")
+  await ui.unmount()
+})
+
+test('an engine that ignores --target-path names the project\'s custom target folder it read', async ($, on) => {
+  const { clock } = await start($, on, { uncompiled: true, ignoresTargetPath: `${ROOT}/build/out`, yml: "name: 'shop'\ntarget-path: \"build/out\"\n" })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /paid/ })).toBeDefined()
+  expect(await readNote(ui)).toContain("project's own target folder, build/out/. The graph is read from there.")
+  await ui.unmount()
+})
+
+test('the read note is wrapped, never cut, at a narrow pane width', async ($, on) => {
+  const { clock } = await start($, on, { uncompiled: true, ignoresTargetPath: true })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 36 }, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /paid/ })).toBeDefined()
+  const rows = await noteRows(ui)
+  expect(rows.length).toBeGreaterThan(2)
+  for (const row of rows) expect(row.length).toBeLessThanOrEqual(36)
+  expect(rows.join(' ')).toBe("This dbt ignored the plugin's own folder and wrote the compile into the project's own target folder, target/. The graph is read from there.")
+  await ui.unmount()
+})
+
+test('a compile that wrote to the plugin\'s own folder says nothing about the project\'s target folder', async ($, on) => {
+  const { clock } = await start($, on, { uncompiled: true })
+  await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /paid/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /own target folder/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('a model with current compiled SQL in the project is not compiled', async ($, on) => {
   const { clock, compiles } = await start($, on)
   await $.command.run({ command: 'sql-graph', args: 'fct_orders', ...composer } as any)
@@ -1030,14 +1110,15 @@ test('a model with current compiled SQL in the project is not compiled', async (
   expect(compiles).toEqual([])
 })
 
-const selected = (compiles: string[][]) => compiles.map(argv => argv[argv.indexOf('--select') + 1])
+// The words after --select, up to the next option: one per selected node.
+const selected = (compiles: string[][]) => compiles.map(argv => argv.slice(argv.indexOf('--select') + 1, argv.findIndex((word, at) => at > argv.indexOf('--select') && word.startsWith('--'))))
 const orders = (extra: Record<string, unknown>) => ({ 'model.shop.orders': { unique_id: 'model.shop.orders', name: 'orders', resource_type: 'model', package_name: 'shop', original_file_path: 'models/orders.sql', ...extra } })
 
 test('the compile selects the manifest\'s name for the model, whatever case was typed', async ($, on) => {
   const { clock, compiles } = await start($, on, { uncompiled: true })
   await $.command.run({ command: 'sql-graph', args: 'Orders', ...composer } as any)
   await clock.settle()
-  expect(selected(compiles)).toEqual(['+orders'])
+  expect(selected(compiles)).toEqual([['+path:models/orders.sql,package:shop']])
 })
 
 test('a model only the plugin\'s own compile knows is compiled by the name that compile resolved, not the typed one', async ($, on) => {
@@ -1047,7 +1128,7 @@ test('a model only the plugin\'s own compile knows is compiled by the name that 
   await clock.settle()
   await $.command.run({ command: 'sql-graph', args: 'Ledger', ...composer } as any)
   await clock.settle()
-  expect(selected(compiles)).toEqual(['+fct_orders', '+ledger.v2'])
+  expect(selected(compiles)).toEqual([['+path:models/fct_orders.sql,package:shop'], ['+path:models/ledger.sql,package:shop']])
 })
 
 test('a compile is read back only from the folder of the session target it ran for', async ($, on) => {
@@ -1075,14 +1156,14 @@ test('the compile selects a versioned model with its version', async ($, on) => 
   const { clock, compiles } = await start($, on, { uncompiled: true, nodes: orders({ version: 2, latest_version: 2 }) })
   await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
   await clock.settle()
-  expect(selected(compiles)).toEqual(['+orders.v2'])
+  expect(selected(compiles)).toEqual([['+path:models/orders.sql,package:shop']])
 })
 
 test('the compile qualifies a model of another package with its package', async ($, on) => {
   const { clock, compiles } = await start($, on, { uncompiled: true, nodes: orders({ package_name: 'pkg' }) })
   await $.command.run({ command: 'sql-graph', args: 'orders', ...composer } as any)
   await clock.settle()
-  expect(selected(compiles)).toEqual(['+pkg.orders'])
+  expect(selected(compiles)).toEqual([['+pkg.orders']])
 })
 
 test('a second edit with a bracket in a project whose manifest is over 4 MiB asks for the adapter once', async ($, on) => {

@@ -2,7 +2,8 @@
 // column lineage dbt_lineage returns (as structured metadata, or parsed from its text for older
 // altimate-code builds), impact_analysis' severity thresholds, and the desktop SVG.
 
-import { BRACKET_NAME, bracketNames, jinjaEnd } from './sql-graph-view'
+import { cellFit, cells, clusters } from './query-wide'
+import { BRACKET_NAME, OPERAND_TAIL, bracketNames, jinjaEnd, jinjaSpans } from './sql-graph-view'
 import type {
   ColumnEdge,
   ColumnLineage,
@@ -598,6 +599,9 @@ export function touchedColumns(before: string[], after: string[], columns: strin
   return columns.filter(column => named.has(column.toLowerCase()) || rewritten.has(column.toLowerCase())).sort((a, b) => rank(b) - rank(a))
 }
 
+// After `time zone`, `year to`, `collate` or `escape` the last word is an operand, not an alias.
+const ENDS_IN_OPERAND = new RegExp(String.raw`\b(?<!\.\s*)(?:${OPERAND_TAIL})\s+["\`]?\w+["\`]?$`, 'i')
+
 /**
  * Output name → expressions for every select item in a piece of SQL, across every SELECT scope
  * (CTEs and subqueries included). The scan keeps string literals and Jinja blocks whole (their
@@ -611,6 +615,20 @@ export function selectItems(sql: string, brackets = false): Map<string, string> 
   const bracket = new RegExp(BRACKET_NAME, 'y')
   const tokens: Token[] = []
   let depth = 0
+  // A Jinja block inside a quoted text belongs to the Jinja: its own quotes do not end the text.
+  const blocks = new Map(jinjaSpans(sql, true))
+  const quoted = (from: number): string | null => {
+    const quote = sql[from]!
+    if (quote !== "'" && quote !== '"' && quote !== '`') return null
+    for (let j = from + 1; j < sql.length; ) {
+      const block = blocks.get(j)
+      if (block !== undefined) j = block
+      else if (sql[j] !== quote) j++
+      else if (quote !== '`' && sql[j + 1] === quote) j += 2
+      else return sql.slice(from, j + 1)
+    }
+    return null
+  }
   for (let i = 0; i < sql.length; ) {
     const rest = sql.slice(i)
     const skip = /^(--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\})/.exec(rest)
@@ -621,7 +639,8 @@ export function selectItems(sql: string, brackets = false): Map<string, string> 
     }
     bracket.lastIndex = i
     const jinja = rest.startsWith('{{') || rest.startsWith('{%') ? sql.slice(i, jinjaEnd(sql, i)) : null
-    const whole = jinja ? [jinja] : /^('(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`)/.exec(rest) ?? (brackets ? bracket.exec(sql) : null)
+    const text = jinja ?? quoted(i)
+    const whole = text !== null ? [text] : brackets ? bracket.exec(sql) : null
     if (whole) {
       tokens.push({ text: whole[0]!, depth, word: null })
       i += whole[0]!.length
@@ -677,7 +696,7 @@ export function selectItems(sql: string, brackets = false): Map<string, string> 
         .trim()
       const name =
         /\bas\s+["`]?([A-Za-z_]\w*)["`]?$/i.exec(bare)?.[1] ??
-        (/\b(?<!\.\s*)(?:(?<=\btime\s+)zone|(?<=\b(?:similar|year|month|day|hour|minute|second)\s+)to|(?<=\S\s+)(?:collate|escape))\s+["`]?\w+["`]?$/i.test(bare) ? undefined : /[\s)]["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]) ??
+        (ENDS_IN_OPERAND.test(bare) ? undefined : /[\s)]["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]) ??
         /^(?:[A-Za-z_]\w*\.)*["`]?([A-Za-z_]\w*)["`]?$/.exec(bare)?.[1]
       if (!name) continue
       const key = name.toLowerCase()
@@ -703,10 +722,7 @@ export function warehouseEdges(result: any): WarehouseEdge[] {
 
 const escape = (text: string) => text.replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!)
 
-/**
- * The desktop drawing: upstream (two levels) on the left, the model in the middle, downstream (two
- * levels) on the right, one column per level.
- */
+/** The columns of the desktop drawing, left to right: upstream (two levels), the model, downstream (two levels), one column per level that has nodes. */
 export function svgColumns(graph: LineageGraph, id: string, maxPerColumn = 8): GraphNode[][] {
   const focus = graph.nodes[id]
   if (!focus) return []
@@ -724,6 +740,7 @@ export function svgColumns(graph: LineageGraph, id: string, maxPerColumn = 8): G
   return columns.filter(col => col.length > 0)
 }
 
+/** The desktop drawing as SVG: the columns of `svgColumns`, with the lines between the nodes. */
 export function toSvg(graph: LineageGraph, id: string, maxPerColumn = 8): string {
   const focus = graph.nodes[id]
   if (!focus) return '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
@@ -820,7 +837,16 @@ export type Segment = { text: string; node?: string; color?: string; dim?: boole
 
 const label = (node: GraphNode) => (node.type === 'exposure' ? `◆ ${node.label ?? node.name}` : node.name)
 const fullLabel = label
-const cut = (text: string, cap: number) => (text.length > cap ? `${text.slice(0, cap - 1)}…` : text)
+/** `text` cut to at most `cap` UTF-16 units with …, on a whole character: an emoji or a letter with its marks is never split. */
+const cut = (text: string, cap: number) => {
+  if (text.length <= cap) return text
+  let out = ''
+  for (const one of clusters(text)) {
+    if (out.length + one.length > cap - 1) break
+    out += one
+  }
+  return `${out}…`
+}
 const pad = (text: string, width: number) => ' '.repeat(Math.max(0, width - text.length))
 
 /**
@@ -897,46 +923,99 @@ export function upstreamArt(graph: LineageGraph, id: string, expanded = false, w
 }
 
 /**
- * Downstream as the pane draws it: one row per direct child, with what reads that child.
+ * Downstream as the pane draws it: one row per direct child, with what reads that child. A `width` (the room the rows
+ * have) cuts the names that would make a row wider, as upstream does; 0 cuts nothing.
  *
  *   ■ fct_orders ─▶ fct_revenue_daily ─▶ ◆ Exec Revenue
  *                ─▶ mart_cohort_ltv   ─▶ ◆ Cohort LTV
  *                ─▶ 9 more models
  */
-export function downstreamArt(graph: LineageGraph, id: string, expanded = false): Segment[][] {
+export function downstreamArt(graph: LineageGraph, id: string, expanded = false, width = 0): Segment[][] {
   const focus = graph.nodes[id]
   if (!focus) return []
   const kids = (one: string) =>
     (graph.children[one] ?? []).map(child => graph.nodes[child]).filter((node): node is GraphNode => !!node && !isTest(node, node.id))
   const direct = kids(id)
-  if (direct.length === 0) return [[{ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true }, { text: ' nothing reads this model', dim: true }]]
+  // Every width below is in terminal cells (a CJK name takes two per character), and `width` budgets the whole row,
+  // the focus name included: it is cut when it alone would leave the rest no room.
+  const fit = (text: string, room: number) => (room >= 1 ? cellFit(text, room) : '')
+  const spaces = (count: number) => ' '.repeat(Math.max(0, count))
+  if (direct.length === 0) {
+    const name = width > 0 ? fit(focus.name, width - 2) : focus.name
+    const note = width > 0 ? fit(' nothing reads this model', width - 2 - cells(name)) : ' nothing reads this model'
+    return [[{ text: width === 1 ? '■' : '■ ', color: 'warning' }, { text: name, color: 'warning', bold: true }, ...(note ? [{ text: note, dim: true }] : [])]]
+  }
   // Drawn in the order the links were found, the order d walks them.
   const shown = expanded ? direct : direct.slice(0, direct.length > 4 ? 3 : 4)
-  const width = Math.max(...shown.map(node => label(node).length))
-  const indent = ' '.repeat(focus.name.length + 2)
+  // Below the room the focus mark, one cell of its name and the arrow need, the layout degrades: the focus name goes first,
+  // then the arrow, and the child is cut to what is left, so no row is ever wider than `width`.
+  if (width > 0 && width < 8) {
+    const lead = width >= 6 ? '■ ─▶ ' : width >= 3 ? '■ ' : ''
+    const rows: Segment[][] = shown.map((child, i) => {
+      const name = { text: cellFit(label(child), width - cells(lead)), node: child.id, color: child.type === 'exposure' ? 'suggestion' : undefined }
+      return i === 0 && lead ? [{ text: lead, color: 'warning' }, name] : [{ text: spaces(cells(lead)) }, name]
+    })
+    if (direct.length > shown.length) rows.push([{ text: spaces(cells(lead)) }, { text: fit(`${direct.length - shown.length} more`, width - cells(lead)), dim: true }])
+    return rows
+  }
+  // Names that would make a row wider than the pane are cut with an ellipsis, as upstream's are. One cell budget covers
+  // the whole row: the prefix and arrow, the child's column, the second arrow and every tail with its separators.
+  const widest = (cap: number) => Math.max(...shown.map(node => Math.min(cap, cells(label(node)))))
+  // Room kept for the first child when the focus name has to be cut: a short name is shown whole, a long one yields.
+  const focusName = width > 0 ? fit(focus.name, width - 6 - Math.min(widest(Infinity), 8)) || '…' : focus.name
+  const focusCells = cells(focusName)
+  const fixed = focusCells + 6
+  // What reads a child: dashboards first, then its models, then other nodes. Names are cut to `cap`; counts are not.
+  const tailOf = (child: GraphNode, cap: number): Segment[][] => {
+    const next = kids(child.id)
+    const exposures = next.filter(node => node.type === 'exposure')
+    const models = next.filter(node => FOLLOWABLE.has(node.type))
+    const parts: Segment[][] = exposures.slice(0, 2).map(node => [{ text: cellFit(label(node), cap), node: node.id, color: 'suggestion' }])
+    if (exposures.length > 2) parts.push([{ text: `+${exposures.length - 2} dashboards`, color: 'suggestion' }])
+    if (models.length === 1) parts.push([{ text: cellFit(models[0]!.name, cap), node: models[0]!.id }])
+    else if (models.length > 1) parts.push([{ text: `${models.length} more models`, dim: true }])
+    // Semantic models, metrics and saved queries read the child too.
+    const others = next.length - exposures.length - models.length
+    if (others > 0) parts.push([{ text: `${others} other node${others === 1 ? '' : 's'}`, dim: true }])
+    return parts
+  }
+  const tailWidth = (parts: Segment[][]) => parts.reduce((sum, part) => sum + part.reduce((n, one) => n + cells(one.text), 0), 0) + 2 * Math.max(0, parts.length - 1)
+  // The tail that fits `room` cells: names cut as short as needed, then trailing parts dropped; null when none fits.
+  const fitTail = (child: GraphNode, room: number): Segment[][] | null => {
+    const natural = tailOf(child, Infinity)
+    if (room === Infinity || tailWidth(natural) <= room) return natural
+    for (let cap = Math.max(...natural.flat().map(one => cells(one.text))); cap >= 1; cap--) {
+      const parts = tailOf(child, cap)
+      if (tailWidth(parts) <= room) return parts
+    }
+    const shortest = tailOf(child, 1)
+    for (let keep = shortest.length - 1; keep >= 1; keep--) if (tailWidth(shortest.slice(0, keep)) <= room) return shortest.slice(0, keep)
+    return null
+  }
+  const hasTails = shown.some(child => kids(child.id).length > 0)
+  const wantedTail = Math.max(0, ...shown.map(child => tailWidth(tailOf(child, Infinity))))
+  const reserve = hasTails ? 4 + Math.min(wantedTail, 12) : 0
+  let cap = widest(Infinity)
+  while (width > 0 && cap > 1 && fixed + widest(cap) + reserve > width) cap--
+  const column = widest(cap)
+  const room = width > 0 ? width - fixed - column - 4 : Infinity
+  const indent = spaces(focusCells + 2)
   const rows: Segment[][] = shown.map((child, i) => {
     const row: Segment[] =
-      i === 0 ? [{ text: '■ ', color: 'warning' }, { text: focus.name, color: 'warning', bold: true }] : [{ text: indent }]
+      i === 0 ? [{ text: '■ ', color: 'warning' }, { text: focusName, color: 'warning', bold: true }] : [{ text: indent }]
     row.push(
       { text: ' ─▶ ', dim: true },
-      { text: label(child), node: child.id, color: child.type === 'exposure' ? 'suggestion' : undefined },
+      { text: cellFit(label(child), cap), node: child.id, color: child.type === 'exposure' ? 'suggestion' : undefined },
     )
-    const next = kids(child.id)
-    if (next.length > 0) {
-      row.push({ text: pad(label(child), width) }, { text: ' ─▶ ', dim: true })
-      const exposures = next.filter(node => node.type === 'exposure')
-      const models = next.filter(node => FOLLOWABLE.has(node.type))
-      const parts: Segment[][] = exposures.slice(0, 2).map(node => [{ text: label(node), node: node.id, color: 'suggestion' }])
-      if (exposures.length > 2) parts.push([{ text: `+${exposures.length - 2} dashboards`, color: 'suggestion' }])
-      if (models.length === 1) parts.push([{ text: models[0]!.name, node: models[0]!.id }])
-      else if (models.length > 1) parts.push([{ text: `${models.length} more models`, dim: true }])
-      // Semantic models, metrics and saved queries read the child too.
-      const others = next.length - exposures.length - models.length
-      if (others > 0) parts.push([{ text: `${others} other node${others === 1 ? '' : 's'}`, dim: true }])
-      parts.forEach((part, at) => {
-        if (at > 0) row.push({ text: ', ', dim: true })
-        row.push(...part)
-      })
+    if (kids(child.id).length > 0) {
+      const parts = fitTail(child, room)
+      if (parts) {
+        row.push({ text: spaces(column - cells(cellFit(label(child), cap))) }, { text: ' ─▶ ', dim: true })
+        parts.forEach((part, at) => {
+          if (at > 0) row.push({ text: ', ', dim: true })
+          row.push(...part)
+        })
+      }
     }
     return row
   })
@@ -947,7 +1026,7 @@ export function downstreamArt(graph: LineageGraph, id: string, expanded = false)
     rows.push([
       { text: indent },
       { text: ' ─▶ ', dim: true },
-      { text: [models ? `${models} more model${models === 1 ? '' : 's'}` : '', others ? `${others} more` : ''].filter(Boolean).join(', '), dim: true },
+      { text: fit([models ? `${models} more model${models === 1 ? '' : 's'}` : '', others ? `${others} more` : ''].filter(Boolean).join(', '), width > 0 ? Math.max(1, width - fixed) : Infinity), dim: true },
     ])
   }
   return rows

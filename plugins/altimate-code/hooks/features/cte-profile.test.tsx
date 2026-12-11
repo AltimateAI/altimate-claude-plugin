@@ -73,6 +73,10 @@ type Setup = {
   crash?: string
   timeout?: string
   openFails?: boolean
+  /** The host answers the open with a pane it could not place (no room for it). */
+  openUnplaced?: boolean
+  /** Every read of the working folder, so a test can tell a run that looked for the projects from one that did not. */
+  cwdReads?: string[]
   surfaces?: string[]
   /** The text of the model file, for the lines of a CTE. */
   sql?: string
@@ -107,14 +111,14 @@ async function start($: any, on: any, setup: Setup = {}) {
   if (setup.surfaces) on('session.surfaces', () => ({ value: setup.surfaces! }))
   on('command.register', () => ({ value: { command: 'profile-ctes' } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
-  on('ui.open', () => (setup.openFails ? { deny: 'no surface' } : { value: {} }))
+  on('ui.open', () => (setup.openFails ? { deny: 'no surface' } : { value: setup.openUnplaced ? { isPlaced: false, reason: 'no room for the pane' } : {} }))
   const copied: string[] = []
   on('ui.copy', (_: unknown, e: { text: string }) => (copied.push(e.text), { value: { isCopied: true } }))
   on('ui.focus', () => ({ value: {} }))
   if (setup.files) {
     const files = setup.files
     const dirs = (path: string) => [...new Set(Object.keys(files).filter(one => one.startsWith(`${path}/`)).map(one => one.slice(path.length + 1).split('/')[0]!))]
-    on('session.cwd', () => ({ value: setup.cwd ?? '/proj' }))
+    on('session.cwd', () => (setup.cwdReads && setup.cwdReads.push('cwd'), { value: setup.cwd ?? '/proj' }))
     on('session.root', () => ({ value: setup.root ?? setup.cwd ?? '/proj' }))
     on('fs.read', (_: unknown, e: { path: string }) => ({ value: files[e.path] ?? setup.sql ?? '' }))
     on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path in files || Object.keys(files).some(one => one.startsWith(`${e.path}/`)) }))
@@ -385,6 +389,14 @@ test('a pane that will not open ends the command cleanly and the next command ca
   expect((await run('customers')).text).toContain('Could not open the CTEs pane')
 })
 
+test('a pane the host could not place is no open pane: the command says so and starts no run', async ($, on) => {
+  const { clock, calls, run } = await start($, on, { openUnplaced: true })
+  expect((await run('customers')).text).toContain('Could not open the CTEs pane: Error: no room for the pane')
+  await clock.settle()
+  expect(calls).toEqual([])
+  expect((await run('customers')).text).toContain('Could not open the CTEs pane')
+})
+
 test('a run left at running by an earlier session is stopped when the next session starts', async ($, on) => {
   let release!: () => void
   const until = new Promise<void>(resolve => (release = resolve))
@@ -643,6 +655,12 @@ test('the file is found through the project search alone', async ($, on) => {
 
 test('the file is found through the path the listing gives', async ($, on) => {
   await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/other/place/customers.sql': CUSTOMERS }, listedFile: '/other/place/customers.sql' })
+})
+
+test('an absolute path the listing gives is taken without searching for the project first', async ($, on) => {
+  const cwdReads: string[] = []
+  await shows($, on, { files: { '/proj/dbt_project.yml': PROJECT_YML, '/other/place/customers.sql': CUSTOMERS }, listedFile: '/other/place/customers.sql', cwdReads })
+  expect(cwdReads).toEqual([])
 })
 
 test('a search that finds two files, or only a build or package copy, picks neither', async ($, on) => {

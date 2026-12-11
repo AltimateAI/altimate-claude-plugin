@@ -15,7 +15,7 @@
 STALE_MINUTES=60
 MODE="${1:---if-stale}"
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
-SYNC_SCRIPT="$(dirname "$0")/sync-workspace-skills.py"
+SYNC_SCRIPT="$(dirname "$0")/../../hooks-handlers/sync-workspace-skills.py"
 LOCK="$PROJECT_DIR/.altimate-code/claude-skill-sync.lock"
 
 say() { [ "$MODE" = "--wait" ] && printf '%s\n' "$1"; }

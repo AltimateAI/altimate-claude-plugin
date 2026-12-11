@@ -142,7 +142,8 @@ assert (want == "-" and not found) or want in found, found
   printf 'shop:\n  target: dev\n  outputs: [unclosed\n' > "$TMP/profiles-broken.yml"
   out="$("$YPY" -c "$(cat "$TMP/PROFILE_REDACT.py")" "$TMP/dbt_project.yml" "$TMP/profiles-broken.yml" 2>&1 <<<'{}')"
   [ "$(printf '%s' "$out" | field ready)" = "False" ] || fail "redact: a profiles.yml with a YAML error must answer ready false ($out)"
-  # Without PyYAML the script still lists the env_var values it found, and says it is not ready.
+  # Without PyYAML the script still lists the env_var values it found, and says it is not ready. The bare python3 below is deliberate:
+  # the stub on PYTHONPATH makes `import yaml` fail for any interpreter, with PyYAML installed or not.
   mkdir -p "$TMP/no-yaml" && printf 'raise ImportError("none")\n' > "$TMP/no-yaml/yaml.py"
   printf "shop:\n  outputs:\n    dev:\n      password: \"{{ env_var('SHOP_PASSWORD') }}\"\n" > "$TMP/profiles-noyaml.yml"
   out="$(PYTHONPATH="$TMP/no-yaml" python3 -c "$(cat "$TMP/PROFILE_REDACT.py")" "$TMP/dbt_project.yml" "$TMP/profiles-noyaml.yml" 2>&1 <<<'{"env": {"SHOP_PASSWORD": "SENTINEL_NO_YAML"}}')"

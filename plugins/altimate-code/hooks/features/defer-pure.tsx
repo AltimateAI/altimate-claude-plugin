@@ -1,6 +1,7 @@
 // The helpers of the defer feature that take no engine and register nothing; the rest is in integrations.tsx.
 import type { DeferState } from '../../types'
 import { parseDbtCommand } from '../dbt-command'
+import { projectDirOf } from '../dbt-mods-core'
 
 // The flags added to each rewritten call, by the call's tool_use_id (the command as it ran when there is none), for its result.
 export const addedTo = new Map<string, { command: string; added: string[]; env: string }>()
@@ -236,8 +237,9 @@ export function runsInProject(command: string, root: string, projectDir: string,
   // Only a single dbt invocation, with the project named inside it, is judged: elsewhere in the line it is another command's.
   if (invocations.length !== 1 || !before) return false
   if (named.some(match => match.index < first.start || match.index >= first.end)) return false
-  // Exactly the project: a folder below it may be a separate dbt project with its own settings.
-  return named.every(match => resolvePath(before!, match[1]!.replace(UNQUOTE, '')) === project)
+  // The folder dbt itself works in is the one the shared rule gives (the flag over the variable). Exactly the project: a folder below it may be a separate dbt project with its own settings.
+  const { dir: chosen } = projectDirOf(first.argv, first.env)
+  return chosen !== null && resolvePath(before, chosen) === project
 }
 
 /** The environment the state was built from, as a person names it: the state folder's name without "-state", else "state". Never a path. */

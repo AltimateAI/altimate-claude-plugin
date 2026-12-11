@@ -773,6 +773,8 @@ test("a status line that cannot be drawn is logged and does not stop the rest of
   const hooks: { event: string; matcher: unknown; handler: any }[] = []
   const on: any = (event: string, ...rest: any[]) => {
     hooks.push({ event, matcher: rest.length > 1 ? rest[0] : undefined, handler: rest[rest.length - 1] })
+    // A registration is a promise in the host: the gating hooks end it with a catch.
+    return Promise.resolve()
   }
   register(on, { workspaceMods: true } as any)
   const start = hooks.find(hook => hook.event === 'session.start')!.handler
@@ -962,6 +964,75 @@ kitTest('the "Offer found integrations" setting off keeps the band away', { opti
   const band = await $.ui.mount({ ...BAND_PROPS, surface: 'desktop' } as any)
   expect(await band.find({ key: 'connect-all' })).toBeUndefined()
   await band.unmount()
+})
+
+for (const setting of [false, 'false']) {
+  test(`/integrations restore reads the plugin setting ${JSON.stringify(setting)} as offers off`, async () => {
+    // The host can hand a boolean setting over as text, which the test engine would refuse, so the command is run against a small stand-in for $.
+    const hooks: { event: string; handler: any }[] = []
+    const on: any = (event: string, ...rest: any[]) => {
+      hooks.push({ event, handler: rest[rest.length - 1] })
+      return Promise.resolve()
+    }
+    register(on, { workspaceMods: true, integrationsBand: setting } as any)
+    const run = hooks.find(hook => hook.event === 'command.run')!.handler
+    const store = new Map<string, unknown>()
+    const $ = {
+      state: {
+        get: async (key: unknown) => ({ value: store.get(JSON.stringify(key)) }),
+        set: async (key: unknown, value: unknown) => (store.set(JSON.stringify(key), value), { isSet: true }),
+      },
+      ui: { log: () => {} },
+    }
+    const result = await run($, { command: 'integrations', args: 'restore' }, async () => ({}))
+    expect(result.text).toBe('Offers are off, so no offer shows. Turn offers on (the "Offer found integrations" plugin setting, or Settings in the desktop pane), then run /integrations restore.')
+  })
+}
+
+/** The pane's drawing for a plugin setting the host handed over as it is (the test engine refuses a text one), against a small stand-in for $ that holds one found provider the person dismissed. */
+async function paneWithSetting(setting: unknown, surface: 'desktop' | 'terminal') {
+  const hooks: { event: string; matcher: any; handler: any }[] = []
+  const on: any = (event: string, ...rest: any[]) => (hooks.push({ event, matcher: rest.length > 1 ? rest[0] : undefined, handler: rest[rest.length - 1] }), Promise.resolve())
+  register(on, { workspaceMods: true, integrationsBand: setting } as any)
+  const render = hooks.find(hook => hook.event === 'ui.render' && hook.matcher?.component === 'Pane')!.handler
+  const kept: Record<string, unknown> = {
+    status: { workspace: { name: 'Acme', tenant: 'acme', linked: true, signedIn: true }, providers: [provider('github', 'GitHub', 'detected', { source: { kind: 'cli', label: 'gh' } })] },
+    dismissed: { github: 'detected|gh|' },
+  }
+  const $: any = {
+    // A shaped atom (the status) is stored with its shape; the others as they are.
+    state: { get: async (key: { key: string }) => ({ value: key.key === 'status' ? { value: kept.status, shape: 'integrations-status-4' } : kept[key.key] }), set: async () => ({ isSet: true }) },
+    clock: { now: async () => 0 },
+    ui: { resolve: () => ({ Box: 'Box', Text: 'Text', Button: 'Button', Select: 'Select' }) },
+  }
+  return render($, { component: 'Pane', requestId: PANE.requestId, surface })
+}
+
+/** Every element of a drawing with its key and its text. */
+function elementsOf(node: any): { key?: string; props: any; text: string }[] {
+  if (node == null || typeof node !== 'object') return []
+  if (Array.isArray(node)) return node.flatMap(elementsOf)
+  const kids = [...(Array.isArray(node.children) ? node.children : []), ...(node.props?.children === undefined ? [] : [node.props.children])]
+  const text = kids.filter(one => typeof one === 'string').join('')
+  return [{ key: node.props?.key ?? node.key, props: node.props ?? {}, text }, ...kids.flatMap(elementsOf)]
+}
+
+// The host can hand a boolean setting over as text. The pane reads it the way the band does, so Off shows as Off.
+for (const setting of [false, 'false'] as const) {
+  test(`the /integrations pane on the desktop shows the Select Off for the plugin setting ${JSON.stringify(setting)}`, async () => {
+    const drawn = elementsOf(await paneWithSetting(setting, 'desktop'))
+    expect(drawn.find(one => one.key === 'band-offers')?.props.value).toBe('off')
+    expect(drawn.some(one => one.key === 'restore-offers')).toBe(false)
+  })
+  test(`the /integrations pane in the terminal says offers are off for the plugin setting ${JSON.stringify(setting)}`, async () => {
+    const drawn = elementsOf(await paneWithSetting(setting, 'terminal'))
+    expect(drawn.some(one => one.text.startsWith('Offers are off, so it stays hidden.'))).toBe(true)
+    expect(drawn.some(one => one.key === 'restore-offers')).toBe(false)
+  })
+}
+
+test('the /integrations pane shows the Select On for the plugin setting true held as text or as a boolean', async () => {
+  for (const setting of [true, 'true', undefined]) expect(elementsOf(await paneWithSetting(setting, 'desktop')).find(one => one.key === 'band-offers')?.props.value).toBe('on')
 })
 
 test('a connected provider with no credential source on this machine is not said to be missing from it', async ($, on) => {
@@ -1490,6 +1561,18 @@ test('terminal: an expiry shows only when expired or within 30 days, and the sou
   expect(await texts(pane, /expires in (89|90)d/)).toBe(false)
   expect(await texts(pane, /from your environment · saved in your account/)).toBe(true)
   expect(await texts(pane, /GITHUB_TOKEN|synced to workspace/)).toBe(false)
+  await pane.unmount()
+})
+
+test('terminal: a date already past on a connection whose state has not caught up reads expired, not "expires in"', async ($, on) => {
+  const now = Date.parse('2026-12-03T00:00:00Z')
+  const rows = [provider('jira', 'Jira', 'connected', { sync: 'synced', expiresAt: new Date(now - 3 * 86_400_000).toISOString() })]
+  const session = await offerSession($, on, rows, new Map(), false, { name: 'acme', tenant: 'acme', linked: false, signedIn: true }, now)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await session.clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await texts(pane, /Expired · 3d ago/)).toBe(true)
+  expect(await texts(pane, /expires in/)).toBe(false)
   await pane.unmount()
 })
 

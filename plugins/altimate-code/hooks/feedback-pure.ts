@@ -1,6 +1,9 @@
 // The helpers of feedback that take no engine and register nothing; the rest is in integrations.tsx.
+import type { PluginOptions } from 'claude-code'
+
 import { redactionForms, redactionValues } from './dbt-mods-core'
 import type { DoctorFacts } from './last-problem'
+import { integrationsBandOn } from './workspace-mods'
 
 export const REPO = 'AltimateAI/altimate-claude-plugin'
 
@@ -35,12 +38,12 @@ export const offUnlessTrue = (value: unknown) => value === true || value === 'tr
  * The plugin settings that are shown, each read the way the feature it switches reads it, so the issue says what is in effect:
  * an allow-list, so a setting that holds a path or a name is never read.
  */
-export const SETTINGS: ReadonlyArray<readonly [string, string, (value: unknown) => boolean]> = [
+export const SETTINGS: ReadonlyArray<readonly [string, string, (value: unknown, all: PluginOptions | Record<string, unknown>) => boolean]> = [
   ['dbt_mods', 'dbt helpers', onUnlessFalse],
   ['healthBlocksPush', 'project health blocks git push', offUnlessTrue],
   ['commentsInContext', 'team comments in context', onUnlessFalse],
   ['show_edit_impact', 'edit impact notes', offUnlessTrue],
-  ['integrationsBand', 'offers of found integrations', value => value !== false && value !== 'false'],
+  ['integrationsBand', 'offers of found integrations', (_, all) => integrationsBandOn(all)],
   ['workspaceMods', 'Altimate workspace Mods (integrations, team comments)', offUnlessTrue],
 ]
 

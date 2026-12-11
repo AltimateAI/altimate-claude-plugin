@@ -1,8 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import type { RunRecord } from '../../types'
+import { scalesLinearly } from '../scaling.testkit'
 import { clearRedactions, launcherMoves, setRedactions, testLabelFromId, testParts, whenText } from '../dbt-mods-core'
-import { runsExplainPrompt as explainPrompt, fitStore, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, middleCut, runsNodeLabel as nodeLabel, orderedRows, outcomeParts, resultsInvocations, shortCommand, shortWhen, shownCommand, statusMark, summaryLine, toRecord, utf8Length, withRun, wrapCommand, writer } from './runs-pure'
+import { runsExplainPrompt as explainPrompt, fitStore, MAX_MESSAGE, MAX_ROWS, MAX_RUNS, MAX_STORE_BYTES, middleCut, runsNodeLabel as nodeLabel, dbtInvocations, orderedRows, movedBefore, outcomeParts, resultsInvocations, shortCommand, shortWhen, shownCommand, statusMark, summaryLine, toRecord, utf8Length, withRun, wrapCommand, writer } from './runs-pure'
 
 const ROOT = '/repo'
 const T0 = Date.parse('2026-11-13T10:00:00.000Z')
@@ -1014,9 +1015,9 @@ test('desktop: the header gives the last run\'s result; Re-run failed is the one
   await $.tool.call({ tool: 'Bash', command: 'uv run dbt build -s orders' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: 'dbt runs' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · 2 passed, 1 failed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · ✗ 1 failed, ✓ 2 passed' })).toBeDefined()
   for (const header of ['Command', 'When', 'Time', 'Result']) expect(await ui.find({ type: 'Text', text: header })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '2 passed, 1 failed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✗ 1 failed, ✓ 2 passed' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'just now' })).toBeDefined()
   const retry: any = await ui.find({ key: 'runs-retry' })
   const again: any = await ui.find({ key: 'runs-rerun' })
@@ -1070,7 +1071,7 @@ test('desktop: skipped nodes are counted in the summary and listed grey at the e
   await start($, on, () => view('inv-s', [['model.shop.orders', 'success', null], ['model.shop.downstream', 'skipped', null], ['model.shop.later', 'no-op', null]]))
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · 1 passed, 2 skipped' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · ✓ 1 passed, – 2 skipped' })).toBeDefined()
   await ui.press({ key: 'run-inv-s' })
   expect(await ui.find({ type: 'Text', text: '– 2 skipped' })).toBeDefined()
   expect(await ui.find({ key: 'runs-retry' })).toBeUndefined()
@@ -1093,7 +1094,7 @@ test('desktop: a run with no failure has no Re-run failed; Re-run is the only ac
   await start($, on, () => view('inv-2'))
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · 1 passed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · ✓ 1 passed' })).toBeDefined()
   expect(await ui.find({ key: 'runs-retry' })).toBeUndefined()
   expect(((await ui.find({ key: 'runs-rerun' })) as any).props.variant).toBe('secondary')
   await ui.unmount()
@@ -1291,7 +1292,7 @@ test('a run that only warned reads as a warning in the list on the terminal and 
   expect(await term.find({ type: 'Button', text: /^! dbt build .* 1 of 2 warn/ })).toBeDefined()
   await term.unmount()
   const app = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await app.find({ type: 'Text', text: '1 passed, 1 warn' })).toBeDefined()
+  expect(await app.find({ type: 'Text', text: '✓ 1 passed, ! 1 warn' })).toBeDefined()
   await app.unmount()
 })
 
@@ -1419,25 +1420,47 @@ test('a value that starts another held value leaves no tail of the longer one in
   }
 })
 
-test('a secret in an environment assignment before dbt is not sent by Explain after a restart, whatever the variable is named', () => {
+const ROWS = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
+/** The command Explain's prompt names, whatever the line held before it. */
+const namedCommand = (line: string) => /^The dbt command(?: `([^`]*)`)? had /.exec(explainPrompt(line, ROWS))?.[1] ?? null
+
+test('Explain names the dbt invocation and none of the line before it, so a value there is not sent after a restart', () => {
   const value = 'synthetic-env-value-1234'
-  const rows = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
   setRedactions('/profile', [value])
   const run = toRecord(view('inv-env', [['model.shop.orders', 'error', 'boom']]) as any, { commandLine: `cd '/shop' && VALUE=${value} OTHER="a b ${value}" dbt build`, retryLine: '' }, true)!
   // A fresh process: nothing is held to cut the value out with.
   clearRedactions()
-  const prompt = explainPrompt(run.commandLine, rows)
+  const prompt = explainPrompt(run.commandLine, ROWS)
   expect(prompt).not.toContain(value)
-  expect(prompt).toContain("cd '/shop' && VALUE=*** OTHER=*** dbt build")
+  expect(prompt).not.toContain('/shop')
+  expect(namedCommand(run.commandLine)).toBe('dbt build')
   expect(run.commandLine).toContain(`VALUE=${value}`)
 })
 
-test('environment values are masked after a cd into a folder whose quoted name holds a quote, and after env and export', () => {
+test('Explain names the dbt invocation alone after a cd, env, export or time, whatever the folder is called', () => {
   const value = 'synthetic-env-value-5678'
   clearRedactions()
-  const rows = [{ uniqueId: 'model.shop.orders', name: 'orders', status: 'error', executionTimeSec: 1, message: 'boom' }]
-  for (const line of [`cd '/repo/John'\\''s project' && VALUE=${value} dbt build`, `cd /a\\ b; VALUE=${value} dbt build`, `env VALUE=${value} dbt build`, `export VALUE=${value} && dbt build`, `time VALUE=${value} dbt build`, `time -p VALUE=${value} dbt build`]) {
-    expect(explainPrompt(line, rows)).not.toContain(value)
+  for (const line of [`cd '/repo/John'\\''s project' && VALUE=${value} dbt build`, `cd /a\\ b; VALUE=${value} dbt build`, `env VALUE=${value} dbt build`, `export VALUE=${value} && dbt build`, `time VALUE=${value} dbt build`, `time -p VALUE=${value} dbt build`, `true && env VALUE=${value} dbt build`, `false || VALUE=${value} dbt build`]) {
+    expect(explainPrompt(line, ROWS)).not.toContain(value)
+    expect(namedCommand(line)).toBe('dbt build')
+  }
+})
+
+test('Explain names no command when the line has no dbt invocation it can read, and sends no value of the line', () => {
+  const value = 'sentinel-launcher-secret-9f3a'
+  clearRedactions()
+  for (const line of [
+    `env -C '/work/with spaces' MY_SECRET=${value} dbt build`,
+    `sudo -u 'a b' -g "c d" env MY_SECRET=${value} dbt run`,
+    `time -o '/tmp/a b' MY_SECRET=${value} dbt run`,
+    `bash -c 'MY_SECRET=${value} dbt run'`,
+    'echo hi',
+    '',
+  ]) {
+    const prompt = explainPrompt(line, ROWS)
+    expect(prompt).not.toContain(value)
+    expect(namedCommand(line)).toBeNull()
+    expect(prompt.startsWith('The dbt command had 1 failure:')).toBe(true)
   }
 })
 
@@ -1457,8 +1480,8 @@ test('a truncated run says some may warn in the header, the list rows and the li
   await start($, on, () => sent)
   await $.tool.call({ tool: 'Bash', command: 'dbt build' })
   const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await desktop.find({ type: 'Text', text: `Last: dbt build · ${MAX_ROWS + 1} passed, some may warn` })).toBeDefined()
-  expect(await desktop.find({ type: 'Text', text: `${MAX_ROWS + 1} passed, some may warn` })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: `Last: dbt build · ✓ ${MAX_ROWS + 1} passed, some may warn` })).toBeDefined()
+  expect(await desktop.find({ type: 'Text', text: `✓ ${MAX_ROWS + 1} passed, some may warn` })).toBeDefined()
   await desktop.unmount()
   const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await terminal.find({ type: 'Button', text: new RegExp(`${MAX_ROWS + 1} of ${MAX_ROWS + 1} passed, some may warn`) })).toBeDefined()
@@ -1470,4 +1493,101 @@ test('a launcher that runs dbt in another folder is seen however its words are q
     expect(launcherMoves(line)).toBe(true)
   }
   for (const line of ['uv run dbt compile --project-dir x', 'pdm run dbt run', 'uv run "dbt" compile', 'dbt run']) expect(launcherMoves(line)).toBe(false)
+})
+
+test('the folder before each of thousands of dbt calls in a line with a cd is told in time linear in its length', async () => {
+  const line = (calls: number) => `cd sub && ${Array.from({ length: calls }, (_, i) => `dbt run -s model_${i}`).join(' && ')}`
+  const starts = (text: string) => [...text.matchAll(/dbt run/g)].map(match => match.index!)
+  const text = line(3)
+  const at = movedBefore(text)
+  expect(starts(text).map(start => at(start, ROOT))).toEqual([`${ROOT}/sub`, `${ROOT}/sub`, `${ROOT}/sub`])
+  await scalesLinearly(calls => {
+    const long = line(calls)
+    const where = movedBefore(long)
+    for (const start of starts(long)) where(start, ROOT)
+  }, 4000)
+})
+
+test('a cd after the dbt call does not move it, and a cd the call is not chained to leaves the folder unknown', () => {
+  expect(resultsInvocations('dbt run -s a && cd sub && dbt run -s b', ROOT).map(one => one.projectDir)).toEqual(['/repo', '/repo/sub'])
+  expect(resultsInvocations('cd sub; dbt run -s a && cd other; dbt run -s b', ROOT).map(one => one.projectDir)).toEqual(['/repo/sub'])
+  expect(resultsInvocations('true && cd sub; dbt run -s a', ROOT)).toEqual([])
+})
+
+test('Explain names each dbt invocation from its dbt word to its end, joined with &&, and nothing before any of them', () => {
+  const value = 'hunter2'
+  const named: [string, string][] = [
+    [`cd /repo && A=1 B="two words" ${value}=x dbt run -s a`, 'dbt run -s a'],
+    [`export MY_VALUE=${value} && dbt build`, 'dbt build'],
+    [`VALUE=${value} .venv/bin/dbt run --target prod`, '.venv/bin/dbt run --target prod'],
+    [`A=${value} uv run dbt build -s x --vars "a: 1" | tee out`, 'dbt build -s x --vars "a: 1"'],
+    [`A="x dbt y ${value}" dbt run`, 'dbt run'],
+    [`true; MY_VALUE=${value} dbt run`, 'dbt run'],
+    [`dbt run -s a | cat; MY_VALUE=${value} dbt test`, 'dbt run -s a && dbt test'],
+    [`dbt run --vars '{a: 1}' -s env; MY_VALUE=${value} dbt test || D=3 dbt build`, "dbt run --vars '{a: 1}' -s env && dbt test && dbt build"],
+    [`cd /a && X=${value} dbt run && cd /b && Y=${value} dbt test`, 'dbt run && dbt test'],
+  ]
+  for (const [line, want] of named) {
+    expect(namedCommand(line)).toBe(want)
+    expect(explainPrompt(line, [])).not.toContain(value)
+  }
+  expect(dbtInvocations('dbt run -s env')).toBe('dbt run -s env')
+})
+
+test('dbtInvocations starts at the dbt executable token, quoted or not, whatever launcher precedes it', () => {
+  const cases: [string, string][] = [
+    ['uv run --project dbt --env-file private.env "dbt" run', '"dbt" run'],
+    ['"dbt" run', '"dbt" run'],
+    ['uv run "dbt" run', '"dbt" run'],
+    ['dbt run -s a', 'dbt run -s a'],
+    ['cd /a && dbt run', 'dbt run'],
+    ['A=1 dbt run', 'dbt run'],
+    ['uv run dbt build', 'dbt build'],
+    ['poetry run dbt test', 'dbt test'],
+  ]
+  for (const [line, want] of cases) expect(dbtInvocations(line)).toBe(want)
+})
+
+test('Explain does not send what a wrapping shell or a split string holds around dbt, in any quoting', () => {
+  const lines = [
+    `dbt run; bash -c "MY_VALUE=\\"two words\\" dbt run"`,
+    `dbt run; env -S'MY_VALUE=two words dbt run'`,
+    `dbt run; env -S 'MY_VALUE=two words dbt run'`,
+    `dbt run; env --split-string='MY_VALUE=two words dbt run'`,
+    `dbt run; sh -c "cd /repo && MY_VALUE='two words' dbt run"`,
+    `dbt run; timeout 60 bash -c 'env MY_VALUE=two dbt run'`,
+  ]
+  for (const line of lines) {
+    const prompt = explainPrompt(line, ROWS)
+    expect(prompt).not.toContain('MY_VALUE')
+    expect(prompt).not.toContain('words')
+    expect(namedCommand(line)).toBe('dbt run')
+  }
+  // With no dbt of its own before it, the nested one is not read: no command is named.
+  for (const line of [`bash -c 'MY_VALUE=hunter2 dbt run'`, `env -S'MY_VALUE=hunter2 dbt run'`, `bash -c "true; MY_VALUE=hunter2 dbt run"`]) {
+    expect(explainPrompt(line, ROWS)).not.toContain('hunter2')
+    expect(namedCommand(line)).toBeNull()
+  }
+})
+
+test('a value inside dbt\'s own arguments is cut out by the profile values, as before', () => {
+  const value = ['profile', 'sentinel', '88'].join('-')
+  setRedactions('/profile', [value])
+  try {
+    const prompt = explainPrompt(`VALUE=other dbt run --vars 'token: ${value}'`, ROWS)
+    expect(prompt).not.toContain(value)
+    expect(prompt).not.toContain('VALUE=other')
+    expect(prompt).toContain('dbt run --vars')
+  } finally {
+    clearRedactions()
+  }
+})
+
+test('desktop: a run with no results says so in the header and the list', async ($, on) => {
+  await start($, on, () => view('inv-none', []))
+  await $.tool.call({ tool: 'Bash', command: 'dbt build' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Last: dbt build · no results' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'no results' })).toBeDefined()
+  await ui.unmount()
 })

@@ -37,7 +37,7 @@ export const UNSURE = 'Not sure'
 
 // Columns the pane's Apply asked Claude to write a description for, with the description asked for, so that
 // writing is not offered again (once each, and only that text: a different description written to the same
-// column later is a new one; whatever Apply's turn does not write stays until the session starts again).
+// column later is a new one; whatever Apply's turn does not write stays until the session starts again or ends).
 export const applied = new Map<string, string>()
 
 // The latest edit of each model column (keyed by schema file, model and column, not the file alone): a trace that goes on in the background belongs to one edit, and a later edit of that column replaces it.
@@ -165,6 +165,25 @@ export function listedColumns(yaml: string): { model: string; column: string }[]
 export type ColumnScan = {
   out: { model: string; column: string; description: string; v: string | null }[]
   models: { model: string; latest: string | null; versions: Set<string>; rules: { v: string | null; include: 'all' | string[] | null; exclude: string[] }[] }[]
+  /** Built once with the reading, whatever versions are picked from it: the versions each model's own columns carry, and each model's first record. */
+  index: { versionsOf: Map<string, Set<string>>; recOf: Map<string, ColumnScan['models'][number]> }
+}
+
+/** How much reading and indexing of schema files has been done, so a test can show a file is not read again for each column asked of it. */
+export const scanWork = { parses: 0, indexes: 0 }
+
+function indexScan(out: ColumnScan['out'], models: ColumnScan['models']): ColumnScan['index'] {
+  scanWork.indexes++
+  const versionsOf = new Map<string, Set<string>>()
+  for (const one of out) {
+    if (one.v === null) continue
+    const versions = versionsOf.get(one.model)
+    if (versions) versions.add(one.v)
+    else versionsOf.set(one.model, new Set([one.v]))
+  }
+  const recOf = new Map<string, ColumnScan['models'][number]>()
+  for (const rec of models) if (!recOf.has(rec.model)) recOf.set(rec.model, rec)
+  return { versionsOf, recOf }
 }
 
 /** The parse of schema file texts kept for one operation, so a file read for many columns is parsed once. */
@@ -173,6 +192,7 @@ export type ParseCache = Map<string, ColumnScan>
 export function scanColumns(yaml: string, pick?: VersionPick, cache?: ParseCache): { described: { model: string; column: string; description: string }[]; listed: { model: string; column: string }[]; chosen: Map<string, string | null> } {
   let read = cache?.get(yaml)
   if (!read) {
+    scanWork.parses++
     read = readColumns(yaml)
     cache?.set(yaml, read)
   }
@@ -339,15 +359,16 @@ export function readColumns(yaml: string): ColumnScan {
       }
     }
   }
-  return { out, models }
+  return { out, models, index: indexScan(out, models) }
 }
 
-export function pickColumns({ out, models }: ColumnScan, pick?: VersionPick): ReturnType<typeof scanColumns> {
+export function pickColumns({ out, models, index }: ColumnScan, pick?: VersionPick): ReturnType<typeof scanColumns> {
   // A versioned model is described by one version: the one the caller resolved, else the model's declared latest, else its highest.
   // That version's own list of a column replaces the model's (its description may be none); a column it does not list keeps the model's.
   const chosen = new Map<string, string | null>()
+  const { versionsOf, recOf } = index
   for (const rec of models) {
-    const seen = new Set([...rec.versions, ...out.filter(one => one.model === rec.model && one.v !== null).map(one => one.v!)])
+    const seen = new Set([...rec.versions, ...(versionsOf.get(rec.model) ?? [])])
     const wanted = pick && sameName(pick.model, rec.model) && pick.version != null ? String(pick.version) : null
     // dbt orders versions as numbers when all are numeric, else as strings.
     const numeric = [...seen].every(v => v.trim() !== '' && Number.isFinite(Number(v)))
@@ -357,7 +378,7 @@ export function pickColumns({ out, models }: ColumnScan, pick?: VersionPick): Re
   const own = new Set(out.filter(one => one.v !== null && one.v === chosen.get(one.model)).map(one => `${one.model}\0${one.column}`))
   // A column the chosen version's include/exclude rule leaves out is not inherited from the model's list.
   const inherits = (one: (typeof out)[number]) => {
-    const rule = models.find(rec => rec.model === one.model)?.rules.find(r => r.v !== null && r.v === chosen.get(one.model))
+    const rule = recOf.get(one.model)?.rules.find(r => r.v !== null && r.v === chosen.get(one.model))
     if (!rule || (rule.include === null && rule.exclude.length === 0)) return true
     return (rule.include === null || rule.include === 'all' || rule.include.includes(one.column)) && !rule.exclude.includes(one.column)
   }
@@ -703,12 +724,12 @@ export function traceColumn(graph: SqlGraphView, id: string, column: string, bra
   const ctes = graph.nodes.filter(one => one.type === 'cte')
   const at = graph.nodes.find(one => one.id === id)
   if (!at) return null
-  const analysis = analyse(at.sql, brackets)
+  const analysis = analyse(at.sql, brackets, false)
   if (analysis.uncertain || analysis.derived || analysis.sets || !analysis.items) return null
   // A table function in FROM or JOIN is not a table the graph's reader lists: the block's other reads would look like all of them.
-  if ((brackets ? FUNCTION_READ.names : FUNCTION_READ.plain).test(blanked(at.sql, brackets))) return null
-  const stars = analysis.items.filter(one => one.star !== null)
-  const named = analysis.items.filter(one => one.star === null && sameName(one.name, column))
+  if ((brackets ? FUNCTION_READ.names : FUNCTION_READ.plain).test(blanked(at.sql, brackets, false))) return null
+  const stars = analysis.items.filter(one => one.star)
+  const named = analysis.items.filter(one => !one.star && sameName(one.name, column))
   // The block's columns are known (the graph leaves them all out when any is not) and name this one once; or they are unknown and
   // the column can only come through an unmodified star of the model's own final select, whose source table's own columns settle it
   // at the end of the trace. A block's own column list (`with c(a, b) as ...`) renames columns the graph does not mark when they
@@ -749,8 +770,8 @@ export function traceColumn(graph: SqlGraphView, id: string, column: string, bra
     // Only an unqualified star over one table, or a star qualified by one table's name or alias, tells which table passes it on.
     const hit = new Set<(typeof reads)[number]>()
     for (const star of stars) {
-      if (star.star === '') for (const one of reads) hit.add(one)
-      else for (const one of reads) if ((one.alias ? one.alias : one.parts[one.parts.length - 1]!).toLowerCase() === star.star!.split('.').pop()!.toLowerCase()) hit.add(one)
+      const table = star.qualifier?.parts.at(-1)?.toLowerCase()
+      for (const one of reads) if (table === undefined || (one.alias ? one.alias : one.parts[one.parts.length - 1]!).toLowerCase() === table) hit.add(one)
     }
     if (hit.size !== 1) return null
     read = [...hit][0]

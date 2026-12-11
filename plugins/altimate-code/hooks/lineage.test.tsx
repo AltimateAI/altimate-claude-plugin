@@ -65,7 +65,7 @@ const REACH = {
   },
 }
 
-type Options = { surfaces?: string[]; duringTool?: () => Promise<void>; fileText?: (path: string) => string | undefined; shell?: (argv: readonly string[]) => { exitCode: number; stdout: string } | undefined; mcp?: boolean; warehouse?: boolean; structured?: boolean; size?: number; mtime?: () => number; reach?: Record<string, unknown>; capped?: boolean; lineageText?: string; toolResult?: (e: { tool: string }) => unknown; failColumn?: string; holdFirstManifestRead?: Promise<void>; holdReach?: { column: string; until: Promise<void> }; modelLineage?: Record<string, unknown>; cliTooLarge?: boolean; cliCutOff?: (tool?: string) => boolean; cliCutOffExit?: number; cliStdout?: string; cliFailure?: boolean; sqlFiles?: Record<string, string>; holdFirstSqlRead?: Promise<void>; holdManifestStat?: { at: number; until: Promise<void> }; noRootProject?: boolean; mcpHang?: string; narrow?: string; fileMtime?: (path: string) => number | undefined; manifest?: unknown; cliLineage?: Record<string, unknown>; persisted?: { readable: boolean }; holdCliLineage?: Promise<void>; cliGraph?: (graph: any) => any; packageRepo?: boolean; runnerManifestGone?: () => boolean; cliId?: (model: string) => string; cliModels?: string[]; present?: string[]; listed?: string[]; missing?: (path: string) => boolean; holdRead?: (path: string) => Promise<void> | undefined; holdExists?: (path: string) => Promise<void> | undefined; holdShell?: Promise<void> }
+type Options = { surfaces?: string[]; duringTool?: () => Promise<void>; fileText?: (path: string) => string | undefined; shell?: (argv: readonly string[]) => { exitCode: number; stdout: string } | undefined; mcp?: boolean; warehouse?: boolean; structured?: boolean; size?: number; mtime?: () => number; reach?: Record<string, unknown>; capped?: boolean; lineageText?: string; toolResult?: (e: { tool: string }) => unknown; failColumn?: string; holdFirstManifestRead?: Promise<void>; holdReach?: { column: string; until: Promise<void> }; modelLineage?: Record<string, unknown>; cliTooLarge?: boolean; cliCutOff?: (tool?: string) => boolean; cliCutOffExit?: number; cliStdout?: string; cliFailure?: boolean; sqlFiles?: Record<string, string>; holdFirstSqlRead?: Promise<void>; holdManifestStat?: { at: number; until: Promise<void> }; noRootProject?: boolean; mcpHang?: string; narrow?: string; fileMtime?: (path: string) => number | undefined; manifest?: unknown; cliLineage?: Record<string, unknown>; persisted?: { readable: boolean }; holdCliLineage?: Promise<void>; holdMcpLineage?: { model: string; until: Promise<void> }; failMcpLineage?: string; cliGraph?: (graph: any) => any; packageRepo?: boolean; runnerManifestGone?: () => boolean; cliId?: (model: string) => string; cliModels?: string[]; present?: string[]; listed?: string[]; missing?: (path: string) => boolean; holdRead?: (path: string) => Promise<void> | undefined; holdExists?: (path: string) => Promise<void> | undefined; holdShell?: Promise<void> }
 
 /**
  * A dbt project at /repo, the plugin's MCP server (or the CLI when it is not connected), and the
@@ -180,12 +180,15 @@ async function start($: any, on: any, options: Options = {}) {
     value: warehouse ? [{ name: 'mcp__altimate_saas__table_lineage', description: 'Snowflake table lineage', mcp: true }] : [],
   }))
   on('mcp.connect', () => ({ value: mcp ? { isConnected: true, server: 'plugin:altimate-code:altimate-code' } : { isConnected: false, reason: 'not_connected', message: 'off' } }))
-  on('mcp.call', (_: unknown, e: { server: string; tool: string; args?: Record<string, any> }) => {
+  on('mcp.call', async (_: unknown, e: { server: string; tool: string; args?: Record<string, any> }) => {
     calls.push(`mcp:${e.tool}${e.args?.column ? `:${e.args.column}` : ''}`)
     // A server that never answers this tool.
     if (e.tool === options.mcpHang) return new Promise(() => {})
     // Claude Code passes structured content on as a JSON text block in place of the text.
     if (e.tool === 'dbt_lineage') {
+      if (e.args?.model === options.failMcpLineage) return { value: { content: [{ type: 'text', text: 'the lineage could not be read' }], isError: true } }
+      // A lineage read that answers only when the test lets it.
+      if (e.args?.model === options.holdMcpLineage?.model) await options.holdMcpLineage!.until
       // With the dbt integration, the structured result is its model lineage, plus the report.
       if (options.modelLineage) return { value: { content: [{ type: 'text', text: JSON.stringify({ ...options.modelLineage, report: 'Model: fct_orders' }) }], isError: false } }
       const text = options.lineageText ?? (structured ? JSON.stringify({ ...LINEAGE, report: LINEAGE_TEXT }) : LINEAGE_TEXT)
@@ -319,6 +322,20 @@ test('a package repo whose integration_tests manifest went away (dbt clean): r f
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /No dbt manifest at that path/ })).toBeUndefined()
   expect([...toasts, ...logs].some(one => one.includes('No dbt manifest at that path'))).toBe(false)
+  await ui.unmount()
+})
+
+test('a package repo: Refresh looks again for the project that installs it, so one set up since is found', async ($, on) => {
+  const looked: string[] = []
+  const { clock } = await start($, on, { packageRepo: true, holdExists: path => void (path === `${ROOT}/integration_tests/dbt_project.yml` && looked.push(path)) })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const before = looked.length
+  expect(before).toBeGreaterThan(0)
+  await ui.press({ key: 'lineage-refresh' })
+  await clock.settle()
+  expect(looked.length).toBeGreaterThan(before)
   await ui.unmount()
 })
 
@@ -689,6 +706,32 @@ test('reading a model points the pane at it: the manifest graph, then its column
   expect(await ui.find({ type: 'Button', text: /int_orders/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /5 direct · 1 transitive · 1 test ·/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /← int_orders\.revenue\s+Transformation/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the reading line shows only once a load has run a moment, and is gone when it ends', async ($, on) => {
+  const { clock } = await start($, on, { mcpHang: 'dbt_lineage' })
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.advance(100)
+  const reading = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const found = await ui.find({ type: 'Text', text: /reading…/ })
+    await ui.unmount()
+    return found
+  }
+  // The column read is still out, but it has not run long enough to say so.
+  expect(await reading()).toBeUndefined()
+  await clock.advance(500)
+  expect(await reading()).toBeDefined()
+})
+
+test('a load that ends before the delay never shows the reading line', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.settle()
+  await clock.advance(1000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /reading…/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -1605,6 +1648,29 @@ test("a CLI column answer that fails late never replaces the columns the pane re
   await $.tool.call({ tool: 'Edit', file_path: FILE, old_string: 'sum(amount) as net_revenue', new_string: 'sum(amount) - 1 as net_revenue' })
   await clock.settle()
   expect(calls).toContain('cli:impact_analysis:net_revenue')
+})
+
+test('an older focus whose lineage read is still out cannot turn loading back on after a newer focus has finished', async ($, on) => {
+  let release!: () => void
+  // The read for fct_orders answers only when released; the one for int_orders fails at once, so the pane has no columns and shows the reading line while loading.
+  const { clock } = await start($, on, { holdMcpLineage: { model: 'model.shop.fct_orders', until: new Promise<void>(resolve => (release = resolve)) }, failMcpLineage: 'model.shop.int_orders' })
+  const reading = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const found = await ui.find({ type: 'Text', text: /reading…/ })
+    await ui.unmount()
+    return found
+  }
+  await $.tool.call({ tool: 'Read', file_path: FILE })
+  await clock.advance(100)
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/models/int_orders.sql` })
+  await clock.advance(100)
+  // int_orders has finished; the first read's delay has not yet run out.
+  expect(await reading()).toBeUndefined()
+  await clock.advance(1000)
+  expect(await reading()).toBeUndefined()
+  release()
+  await clock.settle()
+  expect(await reading()).toBeUndefined()
 })
 
 test('a graph found too big is not drawn again when the pane goes back to a width it had', async ($, on) => {
@@ -2700,6 +2766,14 @@ test("the pane's MCP column trace that never answers is given up on, and the CLI
   expect(calls.indexOf('mcp:impact_analysis:revenue')).toBeGreaterThan(-1)
   expect(calls.indexOf('mcp:impact_analysis:revenue')).toBeLessThan(calls.indexOf('cli:impact_analysis:revenue'))
   expect(debug.some(line => line.includes('impact_analysis(fct_orders, column: revenue) · read by 2 models'))).toBe(true)
+})
+
+test('a cd to a Windows drive path is absolute, not joined to the folder before it', () => {
+  expect(commandDir("cd 'C:\\proj'", '/repo')).toBe('C:/proj')
+  expect(commandDir('cd C:/proj', '/repo')).toBe('C:/proj')
+  expect(commandDir('cd sub && cd C:\\proj && cd models', '/repo')).toBe('C:/proj/models')
+  expect(commandDir('cd c:\\a', '/repo')).toBe('c:/a')
+  expect(commandDir('cd sub', '/repo')).toBe('/repo/sub')
 })
 
 test('each cd in a command moves the folder it reads from, after any separator or blank line', () => {

@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import type { ColumnReachView, LineageGraph } from '../types'
 import { buildGraph, type Segment } from './lineage-graph'
 import { scalesLinearly } from './scaling.testkit'
-import { drawLayered, columnOf, drawStack, endsView, foldersView, graphView, sliceRows, type Layered } from './lineage-layout'
+import { drawLayered, columnOf, drawStack, endsView, foldersView, graphView, sliceRows, wrap, type Layered } from './lineage-layout'
 
 const model = (name: string, deps: string[], folder = 'marts') => ({
   resource_type: 'model',
@@ -480,6 +480,7 @@ test('columnOf finds where the focus box starts', () => {
 
 test('drawLayered draws a 500-node lineage with an unbounded width, and the time grows linearly with the number of nodes on a level', { timeoutMs: 120_000 }, async ($, on) => {
   const node = (id: string) => ({ id, name: id, label: null, type: 'model', path: `models/m/${id}.sql`, materialized: null, relation: null, columns: [] })
+  // `fan` children of the focus and a fixed chain of 49 below the first: the graph is `fan` + 50 nodes, so 450 gives 500.
   const build = (fan: number) => {
     const big: LineageGraph = { nodes: { f: node('f') }, parents: { f: [] }, children: { f: [] } }
     for (let i = 0; i < fan; i++) {
@@ -489,7 +490,7 @@ test('drawLayered draws a 500-node lineage with an unbounded width, and the time
       big.children.f!.push(`c${i}`)
     }
     let prev = 'c0'
-    for (let i = 0; i < 249; i++) {
+    for (let i = 0; i < 49; i++) {
       big.nodes[`d${i}`] = node(`d${i}`)
       big.parents[`d${i}`] = [prev]
       big.children[`d${i}`] = []
@@ -499,11 +500,15 @@ test('drawLayered draws a 500-node lineage with an unbounded width, and the time
     return big
   }
   const draw = (fan: number) => drawLayered(graphView(build(fan), 'f', { up: Infinity, down: Infinity, capUp: Infinity, capDown: Infinity }), Infinity)
-  const { rows, hidden } = draw(250)
+  const started = performance.now()
+  const { rows, hidden } = draw(450)
+  // A hang guard for the 500-node drawing, far above what it takes.
+  expect(performance.now() - started).toBeLessThan(30_000)
   expect(hidden).toBe(0)
-  expect(rows).toHaveLength(999)
-  expect(text(rows).join('\n')).toContain('│ d248 ')
-  await scalesLinearly(fan => draw(fan), 100)
+  expect(rows).toHaveLength(1799)
+  expect(text(rows).join('\n')).toContain('│ d48 ')
+  // 250 against 1000 children: the whole graph, chain included, grows 3.5x.
+  await scalesLinearly(fan => draw(fan), 250)
 })
 
 test('drawLayered rows on a small fork and merge are exactly these', () => {
@@ -531,4 +536,39 @@ test('drawLayered rows on a small fork and merge are exactly these', () => {
     '└───┘                                 └───┘',
   ])
   expect(rows[3]!.some(one => one.dim)).toBe(true)
+})
+
+test('a long name is cut on whole characters: no emoji is split by the middle cut or the hard split', () => {
+  const emoji = '😀'.repeat(12)
+  const cutName = `fct_${emoji}_end`
+  const cutView = graphView(chain(cutName, 'b'), `model.shop.${cutName}`, { up: 0, down: 0, capUp: 0, capDown: 0 })
+  for (const room of [14, 17, 21]) {
+    const joined = text(drawLayered(cutView, room).rows).join('')
+    expect(joined).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/)
+  }
+  const hard = `${'😀'.repeat(10)}${'😀'.repeat(6)}`
+  const hardView = graphView(chain(hard, 'b'), 'model.shop.b', { up: 1, down: 0, capUp: 0, capDown: 0 })
+  const rows = text(drawLayered(hardView, 28).rows).join('')
+  expect(rows).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/)
+})
+
+test('a hard split of a name of multi-code-point emoji fits its second line too: no lone surrogate at any width', () => {
+  const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
+  const name = '👩‍💻'.repeat(3)
+  const view = graphView(chain(name, 'b'), `model.shop.${name}`, { up: 0, down: 0, capUp: 0, capDown: 0 })
+  for (let width = 8; width <= 24; width++) expect(text(drawLayered(view, width).rows).join('\n')).not.toMatch(lone)
+})
+
+test('every line a box name wraps to fits its room and keeps a character whole: a mark stays with its letter, and a long via count is cut', () => {
+  const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
+  const labels = ['abcdefg_\u0301hijklmn', 'abcdefg_ \u0301hijklmn', 'ab \u0301cd_ef', 'a · via 1000', '👩‍💻'.repeat(3), 'orders_e\u0301te_summary · via 12', 'stg_payments_daily_rollup']
+  for (const label of labels) {
+    for (let room = 4; room <= 16; room++) {
+      for (const line of wrap(label, room)) {
+        expect(line.length).toBeLessThanOrEqual(room)
+        expect(line).not.toMatch(/^\p{M}/u)
+        expect(line).not.toMatch(lone)
+      }
+    }
+  }
 })

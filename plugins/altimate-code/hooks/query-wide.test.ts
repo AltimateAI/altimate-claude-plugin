@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
+import { cellText, columnWidths } from './dbt-mods-core'
 import { cellWidth } from './sql-graph-view'
 import { cellFit, cells, clampOffset, columnsLabel, drawRow, lastOffset, recordLines, scrollsByColumn, visibleColumns, wideWidths } from './query-wide'
 
@@ -114,4 +115,17 @@ test('a symbol drawn two cells wide is two cells, and the table and the SQL pane
   expect(cells('\u{1f004}')).toBe(2)
   expect(cells(cellFit('⌚'.repeat(24), 24))).toBeLessThanOrEqual(24)
   for (const text of ['⌚⌛ok', 'e\u0301x', 'a\u1dc0', '漢字', '❤️', '👩‍💻', '🇫🇷', '👍🏽', '\u{1f004}', 'plain']) expect(cells(text)).toBe(cellWidth(text))
+})
+
+test('cellText and columnWidths count terminal cells, not UTF-16 units', () => {
+  expect(cellText('漢字漢字漢字', 5)).toBe('漢字…')
+  expect(cells(cellText('漢字漢字漢字', 5))).toBeLessThanOrEqual(5)
+  expect(cellText('👩‍💻👩‍💻👩‍💻', 3)).toBe('👩‍💻…')
+  expect(cellText('abcdefgh', 5)).toBe('abcd…')
+  expect(cellText(null, 10)).toBe('NULL')
+  expect(cellText('a\n  b', 10)).toBe('a b')
+  // Four CJK characters are 8 cells (not 4 units), so the column is 8 wide.
+  expect(columnWidths({ columns: ['id', 'name'], rows: [['1', '漢字漢字']] }, 100)).toEqual([3, 8])
+  // A CJK header counts in cells too.
+  expect(columnWidths({ columns: ['名前名前', 'b'], rows: [['x', 'y']] }, 100)).toEqual([8, 3])
 })

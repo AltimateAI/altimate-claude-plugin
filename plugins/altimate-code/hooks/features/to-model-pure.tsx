@@ -2,7 +2,8 @@
 import type { ToModelState } from '../../types'
 import { parseDbtCommand } from '../dbt-command'
 import { launcherMoves, projectDirOf } from '../dbt-mods-core'
-import { withoutJinja } from '../impact-report'
+import { cellFit, cells, clusterCells, clusters } from '../query-wide'
+import { OPERAND_TAIL, withoutJinja } from '../sql-graph-view'
 
 // Also registered under this name in integrations.tsx; a test keeps the two the same.
 export const TO_MODEL_COMMAND = 'to-model'
@@ -28,6 +29,9 @@ export type MatchKind = RelationRow['match']
 
 export type RelationRow = ToModelState['rows'][number]
 
+/** Whether a path starts at a root: a `/` or a backslash, or a drive letter (`C:\proj`, `C:/proj`). */
+export const isAbsolute = (path: string) => /^([\\/]|[A-Za-z]:)/.test(path)
+
 /** The SQL file sits at the project's root: written bare (or ./), or by a full path whose folder is the project's. */
 export function atRoot(source: string, projectDir: string | undefined, root: string | null): boolean {
   const norm = (text: string) => text.replace(/\\/g, '/').replace(/\/$/, '')
@@ -37,7 +41,6 @@ export function atRoot(source: string, projectDir: string | undefined, root: str
   return full.replace(/\/[^/]*$/, '') === norm(projectDir ?? root ?? '')
 }
 
-export const isAbsolute = (path: string) => /^([\\/]|[A-Za-z]:)/.test(path)
 
 /** `<name> [path]`: the model name, then an optional SQL file. */
 export function parseArgs(args: string): { name: string; path: string | null } | { error: string } {
@@ -167,10 +170,22 @@ export function summary(rows: RelationRow[], name = ''): string {
   return parts.join(' · ')
 }
 
-// Where the shell was, and which model state stood, when a command began, by command: Claude's shell keeps its `cd`s between calls.
-export const shellStart = new Map<string, { cwd: string | null; epoch: number }[]>()
+// Where the shell was, which model state stood, and what the model's files held when a command began, by command: Claude's shell keeps its `cd`s between calls.
+export const shellStart = new Map<string, { cwd: string | null; epoch: number; files: Map<string, string | null> }[]>()
 
-export const clipLine = (text: string, max: number) => (text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text)
+/** A line cut to `max` terminal cells with …, keeping its spacing; a wide character counts for the cells it takes. */
+export function clipLine(text: string, max: number): string {
+  if (cells(text) <= max) return text
+  let out = ''
+  let used = 0
+  for (const one of clusters(text)) {
+    const width = clusterCells(one)
+    if (used + width > Math.max(0, max - 1)) break
+    out += one
+    used += width
+  }
+  return `${out}…`
+}
 
 /** `a, b, c` cut at `room` characters with "+N" for the names left out; the first name is cut too when it alone is too long. */
 export function listWithMore(names: string[], room: number): string {
@@ -178,7 +193,7 @@ export function listWithMore(names: string[], room: number): string {
   let out = ''
   for (let i = 0; i < names.length; i++) {
     const next = out ? `${out}, ${names[i]}` : names[i]!
-    if (next.length + more(names.length - i - 1).length > room) {
+    if (cells(next) + more(names.length - i - 1).length > room) {
       if (i === 0) return `${clipLine(names[0]!, Math.max(1, room - more(names.length - 1).length))}${more(names.length - 1)}`
       return `${out}${more(names.length - i)}`
     }
@@ -219,10 +234,10 @@ export function mappedLine(exact: RelationRow[], total: number): string | null {
 
 /** Rows of cells as lines whose columns line up, the last column cut to what is left of `width`. */
 export function alignedRows(rows: string[][], width: number): string[] {
-  const widths = [0, 1, 2].map(col => Math.max(...rows.map(row => (row[col] ?? '').length)))
+  const widths = [0, 1, 2].map(col => Math.max(...rows.map(row => cells(row[col] ?? ''))))
   widths[1] = Math.min(widths[1]!, 30)
   widths[2] = Math.min(widths[2]!, 40)
-  return rows.map(row => clipLine(`${row[0]!.padEnd(widths[0]!)}  ${clipLine(row[1]!, widths[1]!).padEnd(widths[1]!)} → ${clipLine(row[2]!, widths[2]!).padEnd(widths[2]!)}  ${row[3]}`, width))
+  return rows.map(row => clipLine(`${cellFit(row[0], widths[0]!, true)}  ${cellFit(row[1], widths[1]!, true)} → ${cellFit(row[2], widths[2]!, true)}  ${row[3]}`, width))
 }
 
 /** SQL without its comments; a `--` or `/*` inside a quoted string is text. */
@@ -250,7 +265,7 @@ export function stripComments(sql: string): string {
 /** The output column names of a model's one select; null when they cannot be told (a CTE, a star, a set operation). */
 export function columnNames(sql: string, brackets = false): string[] | null {
   // Jinja is not SQL: a hook's or a macro's select is not the model's.
-  const text = withoutJinja(stripComments(sql))
+  const text = stripComments(withoutJinja(sql))
   // One plain select: a CTE, a subquery, a set operation or a star leaves the names unknown.
   const bare = text.replace(/'[^']*'/g, "''")
   if (/\bwith\b|\(\s*select\b|\b(union|intersect|except)\b/i.test(bare) || /(\bselect\b(\s+(distinct|all)\b)?|,)\s*\*|\.\s*\*/i.test(bare)) return null
@@ -281,7 +296,7 @@ export function columnNames(sql: string, brackets = false): string[] | null {
     if (alias) return alias[1] ?? alias[2] ?? alias[3]!
     // An alias without `as`: a name after an expression or a column, when that is not an operator or a keyword that takes one more word.
     const bare = /^([\s\S]*[)\w"`\]])\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
-    if (bare && !/(?:^|[^\w$.])(?<!\.\s*)(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval|(?<=\btime\s+)zone|(?<=\b(?:similar|year|month|day|hour|minute|second)\s+)to|(?<=\S\s+)(?:collate|escape))$/i.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
+    if (bare && !ENDS_IN_KEYWORD.test(bare[1]!) && !/^(?:end|null|true|false|and|or|not|is|in|like|between|then|else|when|case|over|asc|desc|filter)$/i.test(bare[4] ?? '\u0000')) return bare[2] ?? bare[3] ?? bare[4]!
     // Without an alias only a plain column reference names its output; an expression's name is not in the SQL.
     const column = /^(?:(?:"[^"]+"|`[^`]+`|[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*)*(?:"([^"]+)"|`([^`]+)`|([A-Za-z_$][A-Za-z0-9_$]*))$/.exec(item)
     const name = column?.[1] ?? column?.[2] ?? column?.[3] ?? ''
@@ -314,12 +329,12 @@ export function runDir(one: ReturnType<typeof parseDbtCommand>[number], base: st
   let dir = base
   for (const target of one.cds) {
     if (target === null) return null
-    dir = target.startsWith('/') ? target : `${dir.replace(/\/+$/, '')}/${target}`
+    dir = isAbsolute(target) ? target : `${dir.replace(/\/+$/, '')}/${target}`
   }
   // The same precedence as a recorded run: --project-dir, then DBT_PROJECT_DIR, then where it ran; a folder the shell expands, or a launcher that moves dbt, is not guessed.
   const { dir: given, unknown } = projectDirOf(one.argv, one.env)
   if (unknown || launcherMoves(head)) return null
-  return given ? (given.startsWith('/') ? given : `${dir.replace(/\/+$/, '')}/${given}`) : dir
+  return given ? (isAbsolute(given) ? given : `${dir.replace(/\/+$/, '')}/${given}`) : dir
 }
 
 export const DBT_ERROR = /(Compilation|Database|Runtime|Parsing) Error/
@@ -327,30 +342,106 @@ export const DBT_ERROR = /(Compilation|Database|Runtime|Parsing) Error/
 /** Where the converted file is, for the selectors that name more than its name: its path, and its fqn (package, folders under the models folder, name). */
 export type SelectorTarget = { file: string; fqn: string[] | null; owner: string | null }
 
-export const sameParts = (a: string[], b: string[]) => a.length === b.length && a.every((part, i) => part === b[i])
+export const sameParts = (a: string[], b: string[]) => a.length === b.length && a.every((part, i) => matchesPart(part, b[i]!))
 
-/** Whether the command writes the model after its last dbt compile, build or run (a write before it is what that run read). */
-export function writtenAfterDbt(command: string, name: string, modelsDir: string | undefined, start: string): boolean {
-  const parts = splitAt(maskHeredocs(command))
-  let last = -1
-  parts.forEach((part, i) => void (parseDbtCommand(part.text).some(one => ['compile', 'build', 'run'].includes(one.subcommand ?? '')) && (last = i)))
-  if (last < 0) return false
-  // The shell's folder after the `cd`s before that run: a relative path written after it is read from there.
-  let cwd = start
-  for (const part of parts.slice(0, last)) {
-    const to = /^\s*cd\s+(?:'([^']*)'|"([^"]*)"|(\S+))/.exec(part.text)
-    const dir = to?.[1] ?? to?.[2] ?? to?.[3]
-    if (dir) cwd = isAbsolute(dir) ? dir : cwd ? `${cwd.replace(/\/$/, '')}/${dir}` : dir
+
+// A word that ends the text before a bare name makes that name an operand, not an alias.
+export const ENDS_IN_KEYWORD = new RegExp(String.raw`(?:^|[^\w$.])(?<!\.\s*)(?:and|or|not|is|in|like|ilike|between|then|else|when|case|over|distinct|by|from|on|interval|${OPERAND_TAIL})$`, 'i')
+
+/** A dbt wildcard pattern (fnmatch: `*` for any run, `?` for one character, `[abc]`, `[a-z]` and `[!abc]` for a class) as a regular expression, or null when it holds no wildcard. */
+export function wildcard(pattern: string): RegExp | null {
+  let source = ''
+  let wild = false
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!
+    if (ch === '*') {
+      wild = true
+      if (!source.endsWith('[\\s\\S]*')) source += '[\\s\\S]*'
+    } else if (ch === '?') {
+      wild = true
+      source += '[\\s\\S]'
+    } else if (ch === '[') {
+      // A class closes at the first `]` after its first member (`[]]` holds a `]`); without one the `[` is literal.
+      const negated = pattern[i + 1] === '!'
+      const start = i + 1 + (negated ? 1 : 0)
+      const end = pattern.indexOf(']', start + (pattern[start] === ']' ? 1 : 0))
+      if (end < 0) source += '\\['
+      else {
+        wild = true
+        source += `[${negated ? '^' : ''}${pattern.slice(start, end).replace(/[\\\]^]/g, '\\$&')}]`
+        i = end
+      }
+    } else source += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   }
-  return shellWrite(command.slice(parts[last]!.from + parts[last]!.text.length), name, modelsDir, cwd) !== null
+  return wild ? new RegExp(`^${source}$`) : null
+}
+
+export const isWildcard = (pattern: string) => wildcard(pattern) !== null
+
+/** One part of a selector against a name: equal, or a dbt wildcard that matches it. */
+export function matchesPart(pattern: string, text: string): boolean {
+  return pattern === text || (wildcard(pattern)?.test(text) ?? false)
+}
+
+/**
+ * The dotted parts of a selector without the version label after the model's name (`order_totals.v1`, `order_totals.v1.5`,
+ * `order_totals.vfinal`): dbt's labels are strings, and one may hold a dot, so what follows the name is the label.
+ */
+export function withoutVersion(parts: string[], name: string): string[] {
+  const at = parts.findIndex((part, index) => index > 0 && /^v/.test(part) && matchesPart(parts[index - 1]!, name))
+  return at > 0 ? parts.slice(0, at) : parts
+}
+
+/** The version label a selector puts after the model's name (`order_totals.v1.5` gives `1.5`), or undefined for a bare name. */
+export function versionLabel(parts: string[], name: string): string | undefined {
+  const at = parts.findIndex((part, index) => index > 0 && /^v/.test(part) && matchesPart(parts[index - 1]!, name))
+  return at > 0 ? parts.slice(at).join('.').slice(1) : undefined
+}
+
+export type ToModelGraphNode = { unique_id?: string; version?: string | number; name?: string; package_name?: string; resource_type?: string; fqn?: string[]; depends_on?: { nodes?: string[] } }
+
+/** Whether a selector is a model, or a whole package (`package:external+`), in another package, with a graph operator on it (`external.order_totals+`): what it reaches may include this model, but dbt's lines for the same name are not this model's. */
+export function otherPackage(word: string, at: SelectorTarget): boolean {
+  const body = word.replace(/^(?:\d*\+|@)|\+\d*$/g, '').replace(/^(?:fqn|model):/, '')
+  const pkg = /^package:(.*)$/.exec(body)
+  if (pkg) return !!at.fqn && !matchesPart(pkg[1]!, at.fqn[0]!)
+  if (!at.fqn || /^[A-Za-z_]+:|[\\/]/.test(body)) return false
+  const parts = withoutVersion(body.replace(/\.sql$/, '').split('.'), at.fqn.at(-1)!)
+  return parts.length > 1 && !matchesPart(parts[0]!, at.fqn[0]!)
+}
+
+/**
+ * The paths a command's text names for the model: a word ending in `<name>.sql`, or a models folder a file may be copied into.
+ * This only says where to look: whether the command wrote there is told by the file's text before and after it.
+ * Limit: a path built by the shell (a variable, a glob, a `cd` earlier in the same command that this text does not show) is not
+ * found; the conversion's own file, once known, is always compared.
+ */
+export function mentionedPaths(command: string, name: string, modelsDir?: string): string[] {
+  const folder = (modelsDir ?? 'models').replace(/^\.\/?$/, '').replace(/[\\/]+$/, '')
+  const escaped = folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const file = new RegExp(`(^|[\\\\/])${name}\\.sql$`)
+  const into = folder ? new RegExp(`(^|[\\\\/])${escaped}([\\\\/]|$)`) : null
+  const words = [...command.matchAll(/(?:\\ |[^\s'"`()<>|;&,=])+/g)].map(m => m[0].replace(/\\ /g, ' '))
+  // A quoted path may hold spaces: its quotes are read as a pair, not as separators.
+  for (const m of command.matchAll(/'([^']*)'|"((?:\\.|[^"\\])*)"/g)) {
+    const text = m[1] ?? m[2]!
+    if (/\s/.test(text) && !/['"\n]/.test(text)) words.push(text)
+  }
+  const found: string[] = []
+  for (const word of words) {
+    if (file.test(word)) found.push(word)
+    else if (into && /[\\/]/.test(word) && into.test(word) && !/\.sql$/i.test(word)) found.push(`${word.replace(/[\\/]+$/, '')}/${name}.sql`)
+  }
+  return [...new Set(found)]
 }
 
 /** The quote state of a `$'...'` string, where a backslash escapes the next character. */
 export const TO_MODEL_ANSI = '$'
 
-/** The parts of a command between `&&`, `||`, `;`, `|` and newlines that are not inside quotes, each with where it starts. */
-export function splitAt(command: string): { text: string; from: number }[] {
-  const parts: { text: string; from: number }[] = []
+
+/** The parts of a command between `&&`, `||`, `;`, `|` and newlines that are not inside quotes; a comment is not part of one. */
+export function splitCommand(command: string): string[] {
+  const parts: string[] = []
   let quote = ''
   let from = 0
   for (let i = 0; i < command.length; i++) {
@@ -364,18 +455,13 @@ export function splitAt(command: string): { text: string; from: number }[] {
     else if (ch === '#' && (i === from || /[\s;|&]/.test(command[i - 1]!))) {
       while (i + 1 < command.length && command[i + 1] !== '\n') i++
     } else if (/[;|\n]/.test(ch) || (ch === '&' && command[i + 1] === '&')) {
-      parts.push({ text: command.slice(from, i), from })
+      parts.push(command.slice(from, i))
       if (ch === '&' || (ch === '|' && command[i + 1] === '|')) i++
       from = i + 1
     }
   }
-  parts.push({ text: command.slice(from), from })
+  parts.push(command.slice(from))
   return parts
-}
-
-/** The parts of a command between `&&`, `||`, `;`, `|` and newlines that are not inside quotes. */
-export function splitCommand(command: string): string[] {
-  return splitAt(command).map(part => part.text)
 }
 
 /** A command without the bodies of its heredocs (`cat > f <<'EOF' ... EOF`): the dbt command after one is still read. */
@@ -383,114 +469,10 @@ export function withoutHeredocs(command: string): string {
   return command.replace(/<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_][A-Za-z0-9_]*))([^\n]*)\n[\s\S]*?\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g, '$4')
 }
 
-/** A command with each heredoc's operator and body blanked out to the same length, so offsets in it are offsets in the command. */
-export function maskHeredocs(command: string): string {
-  return command.replace(/<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_][A-Za-z0-9_]*))([^\n]*)\n[\s\S]*?\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g, (match, _a, _b, _c, rest: string) => {
-    const operator = /^<<-?[ \t]*(?:'[^'\n]*'|"[^"\n]*"|[A-Za-z_][A-Za-z0-9_]*)/.exec(match)![0].length
-    return `${' '.repeat(operator)}${rest}${' '.repeat(match.length - operator - rest.length)}`
-  })
-}
 
-/** A script that opens the model for writing: open(path, 'w'), open(path, mode='w'), write_text, writeFile. */
-export function scriptWrite(segment: string, name: string): string | null {
-  const quoted = `['"]((?:[^'"\\s]*[\\\\/])?${name}\\.sql)['"]`
-  const script = new RegExp(`\\bopen\\(\\s*${quoted}\\s*,\\s*(?:mode\\s*=\\s*)?['"][wax]|\\b(?:write_text|writeFile(?:Sync)?)\\(\\s*${quoted}|${quoted}\\s*\\)\\s*\\.write_text\\(`).exec(segment)
-  return script?.[1] ?? script?.[2] ?? script?.[3] ?? null
-}
 
-/** A command segment without its trailing comment: a `#` starts one only outside quotes, at the start of a word. */
-export function toModelWithoutComment(segment: string): string {
-  let quote = ''
-  for (let i = 0; i < segment.length; i++) {
-    const ch = segment[i]!
-    if (quote) {
-      if (ch === '\\' && (quote === '"' || quote === TO_MODEL_ANSI)) i++
-      else if (ch === (quote === TO_MODEL_ANSI ? "'" : quote)) quote = ''
-    } else if (ch === '\\') i++
-    else if (ch === "'" || ch === '"') quote = ch === "'" && segment[i - 1] === '$' ? TO_MODEL_ANSI : ch
-    else if (ch === '#' && (i === 0 || /\s/.test(segment[i - 1]!))) return segment.slice(0, i)
-  }
-  return segment
-}
 
-/** A segment with each `$'...'` string as a plain quoted word and each backslash-escaped character outside quotes as a filler letter, so a quote or redirect that bash reads as text is not read as syntax. */
-export function plainQuotes(segment: string): string {
-  let out = ''
-  let quote = ''
-  for (let i = 0; i < segment.length; i++) {
-    const ch = segment[i]!
-    if (quote === TO_MODEL_ANSI) {
-      if (ch === '\\') { out += '__'; i++ } else { out += ch; if (ch === "'") quote = '' }
-    } else if (quote) {
-      out += ch
-      if (ch === '\\' && quote === '"' && i + 1 < segment.length) out += segment[++i]
-      else if (ch === quote) quote = ''
-    } else if (ch === '\\' && i + 1 < segment.length) { out += '__'; i++ }
-    else if (ch === "'" && segment[i - 1] === '$') { out = out.slice(0, -1) + "'"; quote = TO_MODEL_ANSI }
-    else { out += ch; if (ch === "'" || ch === '"') quote = ch }
-  }
-  return out
-}
 
-/** The path a shell command writes the model to (`models/.../<name>.sql`), or null. */
-export function shellWrite(command: string, name: string, modelsDir?: string, startAt = ''): string | null {
-  const folder = (modelsDir ?? 'models').replace(/^\.\/?$/, '')
-  const file = `${name}.sql`
-  const inside = (path: string) => !folder || `/${path}`.includes(`/${folder}/`)
-  let cwd = startAt
-  for (const part of splitCommand(withoutHeredocs(command))) {
-    // A trailing comment is not an argument.
-    const segment = plainQuotes(toModelWithoutComment(part))
-    // An unquoted word with a redirection stuck to it (`cat>f`, `x 2>log`) is split at the operator.
-    const tokens = (segment.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []).flatMap(t =>
-      (t.match(/'[^']*'|"[^"]*"|[^'"]+/g) ?? [])
-        .map(p => (/^['"]/.test(p) ? p.slice(1, -1).replace(/\s/g, '\u0001').replace(/>/g, '\u0002') : p.replace(/(\d?>>?|&>>?)/g, ' $1 ')))
-        .join('')
-        .split(/\s+/)
-        .filter(Boolean)
-        .map(w => w.replace(/\u0001/g, ' ')),
-    )
-    // A `>` inside quotes was kept apart as \u0002 so it is not read as a redirection; it is a plain character in a path.
-    const plain = (word: string) => word.replace(/\u0002/g, '>')
-    const head = plain(tokens.find(t => !/^\w+=/.test(t) && t !== 'sudo') ?? '')
-    if (head === 'cd' && tokens.length > 1) {
-      const to = plain(tokens[tokens.indexOf('cd') + 1]!)
-      cwd = isAbsolute(to) ? to : cwd ? `${cwd.replace(/\/$/, '')}/${to}` : to
-      continue
-    }
-    const scripted = scriptWrite(segment, name)
-    if (scripted) {
-      const placed = cwd && !isAbsolute(scripted) ? `${cwd.replace(/\/$/, '')}/${scripted}` : scripted
-      if (inside(placed)) return placed
-    }
-    const at = (path: string) => (cwd && !isAbsolute(path) ? `${cwd.replace(/\/$/, '')}/${path}` : path)
-    // A redirection (`2>log`, `>/dev/null`, `2>&1`) is not an argument of cp or mv.
-    const redirected = tokens.map((t, i) => /^(\d?>>?|&>>?)/.test(t) || /^(\d?>>?|&>>?)$/.test(tokens[i - 1] ?? ''))
-    let last = -1
-    tokens.forEach((t, i) => void (!t.startsWith('-') && !redirected[i] && (last = i)))
-    const copies = /^(cp|mv|install)$/.test(head)
-    for (let i = 0; i < tokens.length; i++) {
-      const redirect = /^\d?>>?\|?/.exec(tokens[i]!)
-      const path = plain(tokens[i]!.replace(/^\d?>>?\|?/, '').replace(/^of=/, ''))
-      const after = /^\d?>>?\|?$/.test(tokens[i - 1] ?? '')
-      // `cp /tmp/<name>.sql models/marts/`: the destination is a folder the file lands in.
-      if (copies && i < last && (path === file || path.endsWith(`/${file}`)) && !plain(tokens[last]!).endsWith('.sql')) {
-        const landed = `${plain(tokens[last]!).replace(/[\\/]$/, '')}/${file}`
-        if (inside(at(landed))) return at(landed)
-      }
-      if (path !== file && !path.endsWith(`/${file}`)) continue
-      const writes = !!redirect || after || tokens[i]!.startsWith('of=') || head === 'tee' || (copies && i === last) || (/^(sed|perl)$/.test(head) && tokens.some(t => /^-[A-Za-z]*i/.test(t)))
-      if (writes && inside(at(path))) return at(path)
-    }
-  }
-  // A python or node script fed through a heredoc: its body is the script, read whole, not as shell lines.
-  for (const doc of command.matchAll(/<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_][A-Za-z0-9_]*))[^\n]*\n([\s\S]*?)\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g)) {
-    const scripted = /python|node/.test(command.slice(0, doc.index)) ? scriptWrite(doc[4]!, name) : null
-    const placed = scripted && cwd && !isAbsolute(scripted) ? `${cwd.replace(/\/$/, '')}/${scripted}` : scripted
-    if (placed && inside(placed)) return placed
-  }
-  return null
-}
 
 /** Whether dbt's output names the model on a line that is not about a selection that matched nothing. */
 export const named = (text: string, name: string) => text.split('\n').some(line => !/selection criterion|does not match any/i.test(line) && new RegExp(`(^|[^A-Za-z0-9_])${name}([^A-Za-z0-9_]|$)`).test(line))

@@ -22,6 +22,9 @@ export function clusterCells(cluster: string): number {
 }
 export const cells = (text: string) => clusters(text).reduce((sum, one) => sum + clusterCells(one), 0)
 
+/** `text` followed by spaces up to `width` terminal cells (no change when it is already as wide). */
+export const padCells = (text: string, width: number) => text + ' '.repeat(Math.max(0, width - cells(text)))
+
 /** A value on one line, cut to `width` terminal cells with …, and padded to it when `pad` is set. */
 export function cellFit(value: unknown, width: number, pad = false): string {
   const text = flat(value)
@@ -37,7 +40,7 @@ export function cellFit(value: unknown, width: number, pad = false): string {
     }
     out += '…'
   }
-  return pad ? out + ' '.repeat(Math.max(0, width - cells(out))) : out
+  return pad ? padCells(out, width) : out
 }
 
 export const WIDE_MIN = 6

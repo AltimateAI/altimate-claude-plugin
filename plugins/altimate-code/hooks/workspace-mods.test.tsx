@@ -90,14 +90,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(await band.find({ key: 'connect-all' })).toBeUndefined()
     await band.unmount()
 
-
-    const pane = await $.ui
-      .mount({ plugin: 'altimate-code', surface, component: 'Pane', requestId: PANES[0]!.requestId, props: { title: PANES[0]!.title, isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } } as any)
-      .catch(() => null)
-    if (pane) {
-      expect(await pane.find({ type: 'Text', text: /GitHub|Jira|Linear|Add credentials/ })).toBeUndefined()
-      await pane.unmount()
-    }
+    const pane = await $.ui.mount({ plugin: 'altimate-code', surface, component: 'Pane', requestId: PANES[0]!.requestId, props: { title: PANES[0]!.title, isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } } as any)
+    expect(pane).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: /GitHub|Jira|Linear|Add credentials/ })).toBeUndefined()
+    await pane.unmount()
   })
 
   kitTest(`the team comments Mod is hidden on the ${surface} by default: no command, band, pane, context block or workspace call`, { options: { dbt_mods: false } }, async ($: any, on: any) => {
@@ -111,13 +107,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(await band.find({ type: 'Text', text: /comments/i })).toBeUndefined()
     await band.unmount()
 
-    const pane = await $.ui
-      .mount({ plugin: 'altimate-code', surface, component: 'Pane', requestId: PANES[1]!.requestId, props: { title: PANES[1]!.title, isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } } as any)
-      .catch(() => null)
-    if (pane) {
-      expect(await pane.find({ type: 'Text', text: /Ada Lovelace|Reply|Resolve/ })).toBeUndefined()
-      await pane.unmount()
-    }
+    const pane = await $.ui.mount({ plugin: 'altimate-code', surface, component: 'Pane', requestId: PANES[1]!.requestId, props: { title: PANES[1]!.title, isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } } as any)
+    expect(pane).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: /Ada Lovelace|Reply|Resolve/ })).toBeUndefined()
+    await pane.unmount()
   })
 
   kitTest(`the review-decision toasts are hidden on the ${surface} by default: no workspace review call`, { options: { dbt_mods: false } }, async ($: any, on: any) => {

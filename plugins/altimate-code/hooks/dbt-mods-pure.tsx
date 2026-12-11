@@ -670,9 +670,25 @@ export const takeStart = (key: string): Start | undefined => {
 // The dbt verbs that compile the models they select: a shell edit in a command that runs one is left to that run, whichever models it selects.
 export const BUILD_VERBS = new Set(['run', 'build', 'compile', 'show'])
 
+// One readiness wait per call: the features that each need the values after a call share it, and so does the call's own start,
+// so every wait for the profile is one deadline that began at the first of them, not one after another. Keyed by the host's id
+// of the call when it gives one, so two concurrent calls of the same command neither share nor delete each other's.
+// `late` is the load's own verdict once it has finished, so a load that outlasts the deadline but ends while the command runs
+// is still used by the after phase.
+export type ScrubWait = { bounded: Promise<boolean>; late: boolean | null }
+export const scrubWaits = new Map<string, ScrubWait>()
+export type ScrubCall = { tool: string; command: string; agentId?: string; tool_use_id?: string }
+export const scrubKey = (e: ScrubCall) => (typeof e.tool_use_id === 'string' && e.tool_use_id ? `id\u0000${e.tool_use_id}` : dbtModsStartKey(e, e.command))
+
+/** The call's after-call work is over (or it was refused): its shared wait is let go, so the same command later waits afresh. */
+export function dbtModsScrubDone(e: ScrubCall): void {
+  scrubWaits.delete(scrubKey(e))
+}
+
 /** A Bash call that never reaches its after phase (a gate refused it): the start it noted is let go. */
-export function dbtModsBashDropped(e: { tool: string; command: string; agentId?: string }): void {
+export function dbtModsBashDropped(e: ScrubCall): void {
   takeStart(dbtModsStartKey(e, e.command))
+  dbtModsScrubDone(e)
 }
 
 /** The notes that missed their own tool result, for this agent, as context lines. */

@@ -108,6 +108,30 @@ export const SHELL_SYNTAX = /['"`\\$(){}<>|#&~*?[\]!]/
 
 export const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'for', 'case', 'esac', 'time'])
 
+/** What `moved` has worked out after some statements: the folder, whether a `cd` that may be skipped is waiting on its `&&` chain, and the last statement's kind. */
+export type Walk = { dir: string; pending: boolean; previous: 'start' | 'cd' | 'other'; carried: string }
+
+/** The walk after one more statement, which follows `before` (the separator in front of it); null when the folder can no longer be told. */
+export function advance(walk: Walk, statement: string, before: string): Walk | null {
+  const text = statement.trim()
+  // A line may continue after `&&`: the separator before the next statement is then still `&&`.
+  const separator = walk.carried || before
+  if (text === '') return separator === '&&' ? { ...walk, carried: '&&' } : walk
+  if (separator !== '&&' && walk.pending) return null
+  const first = /^\S*/.exec(text)![0]
+  if (first === 'cd' || first === 'pushd' || first === 'popd') {
+    const words = text.split(/\s+/)
+    const target = words[1]
+    if (first !== 'cd' || words.length !== 2 || SHELL_SYNTAX.test(text) || target!.startsWith('-')) return null
+    return { dir: runsNormalize(target!.startsWith('/') ? target! : `${walk.dir}/${target}`), pending: walk.pending || (separator === '&&' && walk.previous === 'other'), previous: 'cd', carried: '' }
+  }
+  if (SHELL_SYNTAX.test(text) || KEYWORDS.has(first) || text.split(/\s+/).some(word => MOVERS.has(word))) return null
+  return { ...walk, previous: 'other', carried: '' }
+}
+
+/** The folder of a finished walk. The invocation follows the last separator: after a `;` it is outside the `&&` chain a conditional `cd` is in. */
+export const settled = (walk: Walk, lastSeparator: string): string | null => (walk.pending && lastSeparator !== '' && lastSeparator !== '&&' ? null : walk.dir)
+
 /**
  * Where the command runs after the `cd`s in `text` (what came before the dbt invocation), from `from`.
  * Only the plain form is read: statements split by `&&`, `;` or a new line, each either `cd <plain word>`
@@ -118,49 +142,63 @@ export const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done
  */
 export function moved(text: string, from: string): string | null {
   if (!mayMove(text)) return from
-  let dir = from
-  let pending = false
-  let previous: 'start' | 'cd' | 'other' = 'start'
   const parts = text.split(/(&&|;|\n)/)
-  // A line may continue after `&&`: the separator before the next statement is then still `&&`.
-  let carried = ''
-  for (let at = 0; at < parts.length; at += 2) {
-    const statement = parts[at]!.trim()
-    const separator = carried || (at === 0 ? '' : parts[at - 1]!)
-    if (statement === '') {
-      if (separator === '&&') carried = '&&'
-      continue
-    }
-    carried = ''
-    if (separator !== '&&' && pending) return null
-    const words = statement.split(/\s+/)
-    const first = words[0]!
-    if (first === 'cd' || first === 'pushd' || first === 'popd') {
-      const target = words[1]
-      if (first !== 'cd' || words.length !== 2 || SHELL_SYNTAX.test(statement) || target!.startsWith('-')) return null
-      dir = runsNormalize(target!.startsWith('/') ? target! : `${dir}/${target}`)
-      if (separator === '&&' && previous === 'other') pending = true
-      previous = 'cd'
-    } else {
-      if (SHELL_SYNTAX.test(statement) || KEYWORDS.has(first) || words.some(word => MOVERS.has(word))) return null
-      previous = 'other'
-    }
-  }
-  // The invocation follows the last separator: after a `;` it is outside the `&&` chain a conditional `cd` is in.
-  if (pending && parts.length > 1 && parts[parts.length - 2] !== '&&') return null
-  return dir
+  let walk: Walk | null = { dir: from, pending: false, previous: 'start', carried: '' }
+  for (let at = 0; walk && at < parts.length; at += 2) walk = advance(walk, parts[at]!, at === 0 ? '' : parts[at - 1]!)
+  return walk && settled(walk, parts.length > 1 ? parts[parts.length - 2]! : '')
 }
 
 /**
  * `moved(command.slice(0, end), from)` for many `end`s of one command, without reading the text before each from its start.
- * Text that holds no mover cannot have moved the folder (the first thing `moved` checks), and that is told once for the whole
- * command: a prefix differs only where it stops inside a word that would be a mover when whole, so a stop right after one is read the long way.
+ * The statements before the one an `end` falls in are walked once, kept for the next `end`, and a prefix has a mover when an
+ * earlier statement or its own statement has one; only the statement the `end` stops in is read again.
  */
 export function movedBefore(command: string): (end: number, from: string) => string | null {
-  const free = !MOVES.test(command) && !MOVES.test(command.replace(/[\\'"]/g, ''))
+  const parts = command.split(/(&&|;|\n)/)
+  // Where each statement (the even parts) begins.
+  const starts: number[] = []
+  for (let at = 0, offset = 0; at < parts.length; at++) {
+    if (at % 2 === 0) starts.push(offset)
+    offset += parts[at]!.length
+  }
+  const statementOf = (end: number) => {
+    let low = 0
+    let high = starts.length - 1
+    while (low < high) {
+      const mid = (low + high + 1) >> 1
+      if (starts[mid]! <= end) low = mid
+      else high = mid - 1
+    }
+    return low
+  }
+  // The text of a statement with the separator character before it: the context a mover is read in.
+  const windowOf = (statement: number, end: number) => command.slice(Math.max(0, starts[statement]! - 1), end)
+  // Whether the statements before each one hold a mover.
+  const earlier: boolean[] = [false]
+  const movesBefore = (statement: number) => {
+    while (earlier.length <= statement) earlier.push(earlier[earlier.length - 1]! || mayMove(windowOf(earlier.length - 1, starts[earlier.length]!)))
+    return earlier[statement]!
+  }
+  // The walk before each statement, by the folder it starts from; null from the statement that made it unknown on.
+  const walks = new Map<string, (Walk | null)[]>()
+  const walkBefore = (from: string, statement: number) => {
+    const known = walks.get(from) ?? [{ dir: from, pending: false, previous: 'start' as const, carried: '' }]
+    walks.set(from, known)
+    while (known.length <= statement) {
+      const last = known[known.length - 1]
+      known.push(last ? advance(last, parts[(known.length - 1) * 2]!, known.length === 1 ? '' : parts[(known.length - 1) * 2 - 1]!) : null)
+    }
+    return known[statement]!
+  }
+  // A command with no mover at all cannot have moved the folder at any `end`, except one that stops right after a word that is a mover when whole.
+  const free = !mayMove(command)
   return (end, from) => {
     if (free && !/(?:cd|pushd|popd|builtin|command|eval|source)$/.test(command.slice(Math.max(0, end - 32), end).replace(/[\\'"]/g, ''))) return from
-    return moved(command.slice(0, end), from)
+    const statement = statementOf(end)
+    if (!movesBefore(statement) && !mayMove(windowOf(statement, end))) return from
+    const walk = walkBefore(from, statement)
+    const next = walk && advance(walk, command.slice(starts[statement], end), statement === 0 ? '' : parts[statement * 2 - 1]!)
+    return next && settled(next, statement > 0 ? parts[statement * 2 - 1]! : '')
   }
 }
 
@@ -483,23 +521,20 @@ export function runsNodeLabel(row: RunRow, models: readonly string[], max: numbe
   return middleCut(parts?.test && parts.model ? `${parts.test} · ${parts.model}` : name, max)
 }
 
-/** A command with the value of each environment assignment before dbt masked: a stored line may hold a secret under a name no one can tell. */
-export function maskedEnvironment(line: string): string {
-  let rest = line.trim()
-  let out = ''
-  for (;;) {
-    const lead = rest.match(/^(?:cd\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\;&])+\s*(?:&&|;)\s*|env\s+|export\s+|time\s+(?:-p\s+)?)/)
-    const set = lead ? null : rest.match(/^([A-Za-z_][A-Za-z0-9_]*)=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\;&])*(\s*(?:&&|;)\s*|\s+|$)/)
-    const hit = lead ?? set
-    if (!hit) return out + rest
-    out += set ? `${set[1]}=***${set[2]}` : hit[0]
-    rest = rest.slice(hit[0].length)
-  }
+/**
+ * The dbt invocations of a command line, each from its dbt executable's word (quotes included) to its end (`dbt run -s a --target prod`), joined with ` && `: what
+ * precedes the dbt word (a `cd`, assignments, a launcher or a wrapping shell) is left out, so no value written there is sent. Empty when the line holds none.
+ */
+export function dbtInvocations(line: string): string {
+  return parseDbtCommand(line)
+    .map(one => line.slice(one.binaryStart, one.end))
+    .join(' && ')
 }
 
-/** What Explain sends: the failed nodes of a run with their messages, cleaned of profile values first. */
+/** What Explain sends: the dbt invocations alone of the run's command (none when the line holds no dbt command the plugin can read), and the failed nodes of the run with their messages, cleaned of profile values first. */
 export function runsExplainPrompt(commandLine: string, failedRows: readonly RunRow[]): string {
-  return `The dbt command \`${redactValues(maskedEnvironment(commandLine))}\` had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(scrubDbt(withoutValueFragment(row.message ?? '')), 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.`
+  const command = dbtInvocations(commandLine)
+  return `The dbt command${command ? ` \`${redactValues(command)}\`` : ''} had ${failedRows.length} failure${failedRows.length === 1 ? '' : 's'}:\n${failedRows.slice(0, 5).map(row => `- ${safeName(row.name)}: ${causeLine(scrubDbt(withoutValueFragment(row.message ?? '')), 200)}`).join('\n')}\n\nExplain why each failed and what would fix it. Do not change any file.`
 }
 
 /** The prompt a Re-run fills: the command in a fence. */

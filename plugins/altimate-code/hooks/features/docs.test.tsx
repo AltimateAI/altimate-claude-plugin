@@ -5,8 +5,9 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { PHASE_TIMEOUT_MS } from '../integrations'
-import { ROUND_MS, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, docsModelPaths as modelPaths, plainText, scanColumns, sentGroups } from './docs-pure'
+import { ROUND_MS, type ParseCache, scanWork, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, docsModelPaths as modelPaths, plainText, scanColumns, sentGroups } from './docs-pure'
 import { nothingToReport } from '../inert-features'
+import { scalesLinearly } from '../scaling.testkit'
 import { playsClear } from '../clear-state.testkit'
 import { statusRowShows } from '../status-row.testkit'
 
@@ -670,6 +671,24 @@ test('a description Apply asked for is not offered again when Claude writes it',
   expect(calls.filter(call => call.includes('impact_analysis')).length).toBe(before)
 })
 
+test('a description Apply asked for in one conversation is offered when it is written after a /clear', async ($, on) => {
+  const clear = playsClear($, on)
+  const { clock, calls, submitted } = await start($, on)
+  await $.tool.call(EDIT)
+  await clock.settle()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'docs-apply' })
+  await clock.settle()
+  await pane.unmount()
+  expect(submitted).toHaveLength(1)
+  await clear()
+  await clock.settle()
+  const before = calls.filter(call => call.includes('impact_analysis')).length
+  await $.tool.call({ tool: 'Edit' as const, file_path: DOWNSTREAM, old_string: 'x', new_string: 'y' })
+  await clock.settle()
+  expect(calls.filter(call => call.includes('impact_analysis')).length).toBeGreaterThan(before)
+})
+
 test('a model that is not in the manifest yet is not reported as an old altimate-code', async ($, on) => {
   const { clock } = await start($, on, { coverageError: 'Model "stg_new" not found in the manifest at /repo/target/manifest.json.' })
   const edit = { tool: 'Edit' as const, file_path: `${ROOT}/models/staging/stg_new.sql`, old_string: 'a', new_string: 'b' }
@@ -946,15 +965,31 @@ test("a version's own description of an excluded column still applies", () => {
   expect(columnDescriptions(INHERITED + '        columns:\n          - include: all\n            exclude: [b]\n          - name: b\n            description: Own.\n').get('orders.b')).toBe('Own.')
 })
 
-test('a schema file is parsed once for every column and version asked of it in one operation', () => {
+test('a schema file is parsed and indexed once for every column and version asked of it in one operation', () => {
   const files = ['a', 'b', 'c'].map(m => `models:\n  - name: ${m}\n    versions:\n      - v: 1\n        columns:\n          - name: x\n            description: One.\n      - v: 2\n        columns:\n          - name: x\n            description: Two.\n`)
-  const cache: Map<string, any> = new Map()
-  let parses = 0
-  const counted = { get: (k: string) => cache.get(k), set: (k: string, v: any) => (parses++, cache.set(k, v)) } as unknown as Map<string, any>
-  for (let column = 0; column < 5; column++) for (const [i, text] of files.entries()) for (const version of [1, 2]) scanColumns(text, { model: 'abc'[i]!, version }, counted)
-  expect(parses).toBe(3)
-  expect(scanColumns(files[0]!, { model: 'a', version: 1 }, counted).described[0]!.description).toBe('One.')
-  expect(scanColumns(files[0]!, { model: 'a', version: 2 }, counted).described[0]!.description).toBe('Two.')
+  const cache: ParseCache = new Map()
+  const scanAll = () => {
+    for (let column = 0; column < 5; column++) for (const [i, text] of files.entries()) for (const version of [1, 2]) scanColumns(text, { model: 'abc'[i]!, version }, cache)
+  }
+  const before = { ...scanWork }
+  scanAll()
+  scanAll()
+  // Thirty picks the first time and thirty again: three parses and three indexes in all, one for each file text.
+  expect({ parses: scanWork.parses - before.parses, indexes: scanWork.indexes - before.indexes }).toEqual({ parses: 3, indexes: 3 })
+  expect([...cache.keys()]).toEqual(files)
+  expect(scanColumns(files[0]!, { model: 'a', version: 1 }, cache).described[0]!.description).toBe('One.')
+  expect(scanColumns(files[0]!, { model: 'a', version: 2 }, cache).described[0]!.description).toBe('Two.')
+  // Without a cache every call reads the text again.
+  scanColumns(files[0]!, { model: 'a', version: 1 })
+  expect(scanWork.parses - before.parses).toBe(4)
+})
+
+test('reading a wide versioned model takes time in proportion to its columns', async () => {
+  const wide = (columns: number) => {
+    const rows = Array.from({ length: columns }, (_, i) => `          - name: c${i}\n            description: Column ${i}.\n`).join('')
+    return `models:\n  - name: wide\n    latest_version: 2\n    versions:\n      - v: 1\n        columns:\n${rows}      - v: 2\n        columns:\n${rows}`
+  }
+  await scalesLinearly(columns => scanColumns(wide(columns), { model: 'wide', version: 2 }), 2000)
 })
 
 for (const [label, between, expected] of [
@@ -1491,6 +1526,34 @@ test('an edit of a versioned model is traced as the version whose description wa
   await $.tool.call(EDIT)
   await both.clock.settle()
   expect(both.toolArgs.map(text => JSON.parse(text)).filter(args => args.change_type === 'modify').map(args => args.model)).toEqual(['model.shop.stg_orders.v2'])
+})
+
+test('/propagate takes a quoted or backticked model.column, and model.vN.column as that version of a versioned model', async ($, on) => {
+  const at = (version: number, description: string) => node('orders', { status: description }, { unique_id: `model.shop.orders.v${version}`, version, latest_version: 2, original_file_path: 'models/orders.sql', raw_code: 'select 1 as status' })
+  await start($, on, { reach: NO_REACH, manifest: { 'model.shop.orders.v1': at(1, ''), 'model.shop.orders.v2': at(2, 'Current.') } })
+  const plain = (await propagate($, 'orders.status')).text
+  for (const spelling of ['"orders.status"', "'orders.status'", '`orders.status`']) expect((await propagate($, spelling)).text).toBe(plain)
+  expect((await propagate($, 'orders.v1.status')).text).toBe('orders.status has no description to copy.')
+  expect((await propagate($, 'orders.v2.status')).text).toBe(plain)
+  expect(plain).not.toBe('orders.status has no description to copy.')
+  expect((await propagate($, '"orders.v2.status"')).text).toBe(plain)
+  expect((await propagate($, 'orders.v3.status')).text).toBe('orders has no version 3: it has v1, v2.')
+})
+
+test('/propagate reads dbt\'s string version labels and nested or repeated quotes', async ($, on) => {
+  const at = (label: string, description: string) => node('orders', { status: description }, { unique_id: `model.shop.orders.v${label}`, version: label, latest_version: 'final', original_file_path: 'models/orders.sql', raw_code: 'select 1 as status' })
+  await start($, on, { reach: NO_REACH, manifest: { 'model.shop.orders.v1.5': at('1.5', ''), 'model.shop.orders.vfinal': at('final', 'Current.') } })
+  const current = (await propagate($, 'orders.vfinal.status')).text
+  expect(current).not.toBe('orders.status has no description to copy.')
+  expect((await propagate($, 'orders.v1.5.status')).text).toBe('orders.status has no description to copy.')
+  for (const spelling of ['"orders"."vfinal"."status"', '`orders`.`status`', `"'orders.vfinal.status'"`]) expect((await propagate($, spelling)).text).toBe(current)
+  expect((await propagate($, '"orders.v1.5.status"')).text).toBe('orders.status has no description to copy.')
+  expect((await propagate($, 'orders.v2.5.status')).text).toBe('orders has no version 2.5: it has v1.5, vfinal.')
+})
+
+test('/propagate reads model.v2.5.status as a column of that name only when the unversioned model has it', async ($, on) => {
+  await start($, on, { reach: NO_REACH, manifest: { 'model.shop.orders': node('orders', { 'v2.5.status': 'Paid.' }, { original_file_path: 'models/orders.sql', raw_code: 'select 1 as "v2.5.status"' }) } })
+  expect((await propagate($, 'orders.v2.5.status')).text).not.toContain('has no version')
 })
 
 test('an edit of a version the manifest does not have offers nothing and says to compile', async ($, on) => {
@@ -2300,6 +2363,44 @@ test('the schema files are listed and read once for every downstream column of o
   expect(out.text).toContain(`wide.${columns[0]}`)
   expect(out.text).toContain(`wide.${columns[19]}`)
   expect(out.text).toContain('already have a different description')
+})
+
+test('one /propagate request lists the schema folders and reads each schema file once, for its own column and for its upstream parent', async ($, on) => {
+  const own = `${ROOT}/models/orders.yml`
+  const parent = `${ROOT}/models/staging/new.yml`
+  const files: Record<string, string> = {
+    [own]: 'models:\n  - name: orders\n    columns:\n      - name: status\n',
+    [parent]: 'models:\n  - name: stg_orders\n    columns:\n      - name: status\n        description: Where the order stands.\n',
+  }
+  // Neither model's recorded schema file exists any more, so each is searched for in the folders.
+  for (const gone of ['orders', 'staging/stg_orders']) Object.defineProperty(files, `${ROOT}/models/${gone}_old.yml`, { enumerable: true, get: () => { throw new Error('ENOENT') } })
+  const listing = { [`${ROOT}/models`]: [{ name: 'orders.yml', kind: 'file' }, { name: 'staging', kind: 'dir' }], [`${ROOT}/models/staging`]: [{ name: 'new.yml', kind: 'file' }] }
+  const manifest: Record<string, Record<string, unknown>> = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '' })
+  manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], patch_path: 'shop://models/staging/stg_orders_old.yml', columns: { status: { name: 'status', description: '' } } }
+  manifest['model.shop.orders'] = { ...manifest['model.shop.orders'], patch_path: 'shop://models/orders_old.yml' }
+  const { reads, lists } = await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE(), manifest, compiledSql: 'select status from "db"."main"."stg_orders"', files, listing })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('stg_orders.status, which says "Where the order stands."')
+  expect(lists.filter(path => path === `${ROOT}/models`)).toHaveLength(1)
+  expect(lists.filter(path => path === `${ROOT}/models/staging`)).toHaveLength(1)
+  expect(reads.filter(path => path === own)).toHaveLength(1)
+  expect(reads.filter(path => path === parent)).toHaveLength(1)
+})
+
+test('one /propagate request reads a schema file once when the model and its upstream parent share it and the manifest records it', async ($, on) => {
+  const shared = `${ROOT}/models/schema.yml`
+  const files: Record<string, string> = {
+    [shared]: 'models:\n  - name: orders\n    columns:\n      - name: status\n  - name: stg_orders\n    columns:\n      - name: status\n        description: Where the order stands.\n',
+  }
+  const listing = { [`${ROOT}/models`]: [{ name: 'schema.yml', kind: 'file' }] }
+  const manifest: Record<string, Record<string, unknown>> = JAFFLE_PARENTS("select status from {{ ref('stg_orders') }}", { status: '' })
+  manifest['model.shop.stg_orders'] = { ...manifest['model.shop.stg_orders'], patch_path: 'shop://models/schema.yml', columns: { status: { name: 'status', description: '' } } }
+  manifest['model.shop.orders'] = { ...manifest['model.shop.orders'], patch_path: 'shop://models/schema.yml' }
+  const { reads, lists } = await start($, on, { schemaText: JAFFLE_YAML, docs: JAFFLE_DOCS, reach: NO_REACH, lineage: LINEAGE(), manifest, compiledSql: 'select status from "db"."main"."stg_orders"', files, listing })
+  const out: any = await propagate($, 'orders.status')
+  expect(out.text).toContain('stg_orders.status, which says "Where the order stands."')
+  expect(lists.filter(path => path === `${ROOT}/models`)).toHaveLength(1)
+  expect(reads.filter(path => path === shared)).toHaveLength(1)
 })
 
 for (const gone of ['deleted', 'moved']) {

@@ -1,9 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 
 import { isDbtSubcommand, parseDbtCommand } from './dbt-command'
+import { scalesLinearly } from './scaling.testkit'
 
 /** The fields a caller decides on, without the offsets. */
-const shape = (line: string) => parseDbtCommand(line).map(({ start, end, subcommandEnd, argv, env, cds, commented, ...rest }) => rest)
+const shape = (line: string) => parseDbtCommand(line).map(({ start, binaryStart, end, subcommandEnd, argv, env, cds, commented, ...rest }) => rest)
 
 const base = { select: [], target: null, targetPath: null, hasDefer: false, hasState: false, dynamic: false }
 
@@ -31,7 +32,7 @@ test('uv run dbt, poetry run dbt and a path to dbt are dbt launchers', () => {
 test('VAR=x in front of dbt is kept in the invocation; DBT_DEFER and DBT_STATE count as defer and state', () => {
   const line = 'DBT_PROFILES_DIR=. dbt run -s a'
   const [one] = parseDbtCommand(line)
-  expect(one).toEqual({ ...base, binary: 'dbt', subcommand: 'run', select: ['a'], start: 0, end: line.length, subcommandEnd: line.indexOf(' -s'), argv: ['dbt', 'run', '-s', 'a'], env: ['DBT_PROFILES_DIR=.'], cds: [], commented: false })
+  expect(one).toEqual({ ...base, binary: 'dbt', subcommand: 'run', select: ['a'], start: 0, binaryStart: line.indexOf('dbt run'), end: line.length, subcommandEnd: line.indexOf(' -s'), argv: ['dbt', 'run', '-s', 'a'], env: ['DBT_PROFILES_DIR=.'], cds: [], commented: false })
   expect(shape('DBT_DEFER=1 DBT_STATE=prod dbt run')).toEqual([{ ...base, binary: 'dbt', subcommand: 'run', hasDefer: true, hasState: true }])
 })
 
@@ -407,4 +408,36 @@ test('isDbtSubcommand tells dbt\'s own subcommands from the first other word', (
   expect(isDbtSubcommand('run-operation')).toBe(true)
   expect(isDbtSubcommand('hello')).toBe(false)
   expect(isDbtSubcommand(null)).toBe(false)
+})
+
+test('a long line with a cd before each invocation keeps each its own cds and is read in linear time', async () => {
+  const line = (calls: number) => Array.from({ length: calls }, (_, i) => `cd /d${i} && dbt build -s m${i}`).join(' && ')
+  const read = parseDbtCommand(line(40))
+  expect(read).toHaveLength(40)
+  expect(read[0]!.cds).toEqual(['/d0'])
+  expect(read[39]!.cds).toEqual(Array.from({ length: 40 }, (_, i) => `/d${i}`))
+  // Read twice, it is the same list.
+  expect(read[39]!.cds).toBe(read[39]!.cds)
+  await scalesLinearly(calls => parseDbtCommand(line(calls)), 1000)
+})
+
+test('a comment after the last invocation, and one before it, are told apart for every invocation', () => {
+  const commented = (text: string) => parseDbtCommand(text).map(one => one.commented)
+  expect(commented('dbt run # a\ndbt test\ndbt build # b')).toEqual([true, true, true])
+  expect(commented('# a\ndbt run\ndbt test')).toEqual([false, false])
+  expect(commented('dbt run\n# a\ndbt test # b')).toEqual([true, true])
+})
+
+test('binaryStart is the offset of the dbt executable word, quotes included, after any launcher', () => {
+  for (const [line, from] of [
+    ['dbt run', 'dbt run'],
+    ['"dbt" run', '"dbt" run'],
+    ['uv run "dbt" run', '"dbt" run'],
+    ['uv run --project dbt --env-file private.env "dbt" run', '"dbt" run'],
+    ['poetry run dbt test', 'dbt test'],
+    ['cd x && A=1 dbt run', 'dbt run'],
+  ] as const) {
+    const [one] = parseDbtCommand(line)
+    expect(line.slice(one!.binaryStart)).toBe(from)
+  }
 })

@@ -4,7 +4,8 @@
 import type { PlanImpactView, Reach, TaskSummaryView } from '../types'
 import { GRAPH_CSS, GRAPH_VIEW_JS, graphLayout, graphView, pressIsClick } from './report-graph'
 import { selectItems, touchedColumns } from './lineage-graph'
-import { BRACKET_NAME, jinjaEnd, jinjaSpans } from './sql-graph-view'
+import { BRACKET_NAME, blankTokens, jinjaSpans, withoutJinja } from './sql-graph-view'
+
 import { MIN_ALTIMATE_CODE } from './altimate-cli'
 
 export type { PlanImpactView, Reach, TaskSummaryView }
@@ -107,17 +108,6 @@ const NOT_COLUMNS = new Set(
     'set endset if endif for endfor macro endmacro ref source config var this dbt type_string type_numeric ' +
     'type_int type_float type_timestamp type_boolean quote_column int integer numeric decimal varchar text float double boolean').split(' '),
 )
-
-/** The SQL with each Jinja block and comment replaced by a space: a hook's or a macro's text is not the model's. */
-export function withoutJinja(sql: string): string {
-  let out = ''
-  let at = 0
-  for (const [start, end] of jinjaSpans(sql)) {
-    out += `${sql.slice(at, start)} `
-    at = end
-  }
-  return out + sql.slice(at)
-}
 
 /**
  * When no output column changed: the words on the lines the change added (comments, strings and Jinja left out) that
@@ -338,8 +328,8 @@ const PARTLY_READ = new Set(['unresolved', 'read_in_part', 'read_columns_unknown
 /** The band's words for a column the SQL from before the task did not name and its manifest lacks: new in the task, so what reads it was not checked. */
 const ADDED_NOTE = 'new column · its reach was not checked'
 
-// What no keyword or star is read from: comments, strings and quoted names.
-const unread = (brackets: boolean) => new RegExp(String.raw`--[^\n]*|\/\*[\s\S]*?\*\/|\{#[\s\S]*?#\}|'[^']*'|"[^"]*"|\`[^\`]*\`${brackets ? `|${BRACKET_NAME}` : ''}`, 'g')
+// What no keyword or star is read from: the tokens every scanner hides (strings with their escapes, quoted names, comments, dollar-quoted bodies) and Jinja comments.
+const unread = (brackets: boolean) => new RegExp(String.raw`${blankTokens(brackets).source}|\{#[\s\S]*?#\}`, 'g')
 const UNREAD = { names: unread(true), plain: unread(false) }
 
 /** The output columns of a model's SQL, when they can be counted from its one select; null with a CTE or subquery, whose inner selects would be counted too. */
@@ -360,6 +350,8 @@ function selectListLength(sql: string, brackets: boolean): number | null {
   let items = 1
   let filled = false
   const bracketName = new RegExp(BRACKET_NAME, 'y')
+  // The Jinja blocks, by where each starts.
+  const jinja = new Map(jinjaSpans(sql, true))
   for (let i = 0; i < n; ) {
     const ch = sql[i]!
     const two = sql.slice(i, i + 2)
@@ -374,9 +366,11 @@ function selectListLength(sql: string, brackets: boolean): number | null {
       i = end < 0 ? n : end + 2
       continue
     }
-    if (two === '{{' || two === '{%') {
+    const block = jinja.get(i)
+    // An opener that never closes is Jinja here too: a list that holds one cannot be counted.
+    if (block !== undefined || two === '{{' || two === '{%') {
       if (inList) return null
-      i = jinjaEnd(sql, i)
+      i = block ?? i + 2
       continue
     }
     bracketName.lastIndex = i
@@ -386,9 +380,32 @@ function selectListLength(sql: string, brackets: boolean): number | null {
       i += bracket[0].length
       continue
     }
+    // A dollar-quoted body (`$tag$ ... $tag$`) is one quoted item, as every other scanner reads it.
+    const dollar = ch === '$' ? /\$\w*\$/y : null
+    if (dollar) {
+      dollar.lastIndex = i
+      const open = dollar.exec(sql)
+      const close = open ? sql.indexOf(open[0], i + open[0].length) : -1
+      if (open && close >= 0) {
+        if (inList) filled = true
+        i = close + open[0].length
+        continue
+      }
+    }
     if (ch === "'" || ch === '"' || ch === '`') {
       let j = i + 1
       for (; j < n; j++) {
+        // Jinja inside the string is one block, read before the string's own quotes: `'{{ '(' }}'` is one string.
+        const inside = jinja.get(j)
+        if (inside !== undefined) {
+          j = inside - 1
+          continue
+        }
+        // A backslash escapes the next character of a single-quoted string, as every other scanner reads it.
+        if (ch === "'" && sql[j] === '\\') {
+          j++
+          continue
+        }
         if (sql[j] !== ch) continue
         if (sql[j + 1] !== ch) break
         j++

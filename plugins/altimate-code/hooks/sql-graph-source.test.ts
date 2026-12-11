@@ -7,11 +7,13 @@ type Entry = { content: string; mtimeMs: number; size?: number }
 const model = (name: string, extra: Record<string, unknown> = {}) => ({ unique_id: `model.shop.${name}`, name, resource_type: 'model', package_name: 'shop', original_file_path: `models/${name}.sql`, relation_name: `"db"."main"."${name}"`, ...extra })
 
 /**
- * An engine over a project at /p whose files are `files`. `listed` is every folder read, and `compiles` counts the times
- * the graph reached past the files for dbt: that needs the engine's state and process, which this engine refuses.
+ * An engine over a project at /p whose files are `files`. `listed` is every folder read, `read` every file read, and `compiles`
+ * counts the dbt compiles the graph started: a compile begins by taking the engine's state, which this engine refuses.
+ * Any other part of the engine is refused too, but is no compile.
  */
 function project(files: Record<string, Entry>, sessionRoot = '/p') {
   const listed: string[] = []
+  const read: string[] = []
   const compiles = { count: 0 }
   const dirs = new Set(Object.keys(files).flatMap(path => path.split('/').slice(1, -1).map((_, i, all) => `/${all.slice(0, i + 1).join('/')}`)))
   const fs = {
@@ -22,6 +24,7 @@ function project(files: Record<string, Entry>, sessionRoot = '/p') {
       return { kind: 'file', size: entry.size ?? entry.content.length, mtimeMs: entry.mtimeMs }
     },
     read: async (path: string) => {
+      read.push(path)
       const entry = files[path]
       if (!entry) throw new Error('ENOENT')
       if ((entry.size ?? 0) > 4 * 1024 * 1024) throw new Error('file is larger than 4 MiB')
@@ -37,11 +40,11 @@ function project(files: Record<string, Entry>, sessionRoot = '/p') {
   const $ = new Proxy({ fs, session }, {
     get(target, name) {
       if (name in target) return (target as any)[name]
-      compiles.count++
+      if (name === 'state') compiles.count++
       throw new Error('no engine here')
     },
   }) as any
-  return { $, listed, compiles }
+  return { $, listed, read, compiles }
 }
 
 const YML = { content: "name: 'shop'\n", mtimeMs: 100 }
@@ -114,6 +117,94 @@ test('with compile off a stale model is said so and dbt is never run; by default
   const on = project(files(3000))
   await localGraph(on.$, 'child', null)
   expect(on.compiles.count).toBeGreaterThan(0)
+})
+
+test('a model that needs a compile says why it has none: not run, or dbt did not finish', async () => {
+  const off = project(files(3000))
+  expect(await localGraph(off.$, 'child', null, { compile: false })).toEqual({ message: expect.stringMatching(/dbt compile was not run here: run dbt compile, then \/sql-graph child\.$/) })
+  expect(off.compiles.count).toBe(0)
+  // The engine of this test refuses the compile it is asked for.
+  const on = project(files(3000))
+  const result = await localGraph(on.$, 'child', null)
+  expect(result).toEqual({ message: expect.stringContaining('dbt compile did not finish (it failed, or another dbt command was running)') })
+  expect(on.compiles.count).toBe(1)
+})
+
+test('a compile is counted only when one is started: any other use of the engine is no compile', async () => {
+  const { $, compiles } = project(files(1000))
+  expect(() => ($ as any).ui).toThrow('no engine here')
+  expect(compiles.count).toBe(0)
+  expect('graph' in (await localGraph($, 'child', null))).toBe(true)
+  expect(compiles.count).toBe(0)
+})
+
+test('the project file and the manifest index are read once for a graph, however many tables the model reads', async () => {
+  const build = async (count: number) => {
+    const tables = Array.from({ length: count }, (_, i) => `t${i}`)
+    const nodes = { 'model.shop.m': model('m'), ...Object.fromEntries(tables.map(name => [`model.shop.${name}`, model(name)])) }
+    const entries: Record<string, Entry> = {
+      '/p/dbt_project.yml': YML,
+      '/p/target/manifest.json': manifest(nodes),
+      '/p/target/compiled/shop/models/m.sql': { content: `with ${tables.map(name => `${name}_c as (select * from "db"."main"."${name}")`).join(', ')} select * from ${tables[0]}_c`, mtimeMs: 2000 },
+      '/p/models/m.sql': { content: 'select 1', mtimeMs: 1000 },
+    }
+    for (const name of tables) {
+      entries[`/p/target/compiled/shop/models/${name}.sql`] = { content: 'select id from "db"."main"."seed"', mtimeMs: 2000 }
+      entries[`/p/models/${name}.sql`] = { content: 'select 1', mtimeMs: 1000 }
+    }
+    const { $, read } = project(entries)
+    expect('graph' in (await localGraph($, 'm', null))).toBe(true)
+    return read.filter(path => path === '/p/dbt_project.yml').length
+  }
+  expect(await build(8)).toBe(await build(2))
+})
+
+test('the manifest is the one in the folder target-path names, read as the rest of the plugin reads it', async () => {
+  const entries = (yml: string, folder: string): Record<string, Entry> => ({
+    '/p/dbt_project.yml': { content: yml, mtimeMs: 100 },
+    [`/p/${folder}/manifest.json`]: manifest({ 'model.shop.child': model('child', { depends_on: { nodes: [] } }) }),
+    [`/p/${folder}/compiled/shop/models/child.sql`]: { content: 'with a as (select 1 as id) select * from a', mtimeMs: 2000 },
+    '/p/models/child.sql': { content: 'select 1', mtimeMs: 1000 },
+  })
+  const found = async (yml: string, folder: string) => 'graph' in (await localGraph(project(entries(yml, folder)).$, 'child', null, { compile: false }))
+  expect(await found("name: 'shop'\ntarget-path: \"build\" # where dbt writes\n", 'build')).toBe(true)
+  expect(await found("name: 'shop'\ntarget-path: build\r\n", 'build')).toBe(true)
+  // A Jinja value is dbt's to render: the usual folder stands in.
+  expect(await found("name: 'shop'\ntarget-path: \"{{ env_var('T', 'build') }}\"\n", 'target')).toBe(true)
+  expect(await found("name: 'shop'\ntarget-path: \"{{ env_var('T', 'build') }}\"\n", 'build')).toBe(false)
+})
+
+test('a name matches a table the warehouse reads quoted or short: Snowflake, Oracle, Redshift and the names a model writes in short', async () => {
+  const bound = async (read: string, adapter: string, relation: string) => {
+    const nodes = { 'model.shop.orders': model('orders', { relation_name: relation }), 'model.shop.child': model('child', { depends_on: { nodes: [] } }) }
+    const { $ } = project({
+      '/p/dbt_project.yml': YML,
+      '/p/target/manifest.json': { content: JSON.stringify({ metadata: { adapter_type: adapter }, nodes, sources: {} }), mtimeMs: ++written },
+      '/p/target/compiled/shop/models/child.sql': { content: `select * from ${read}`, mtimeMs: 2000 },
+      '/p/models/child.sql': { content: 'select 1', mtimeMs: 1000 },
+      '/p/models/orders.sql': { content: 'select 1', mtimeMs: 1000 },
+    })
+    const result = await localGraph($, 'child', '/p/models/child.sql')
+    return ('graph' in result ? result.graph.nodes : []).some(node => node.nodeId === 'model.shop.orders')
+  }
+  // Snowflake, a table the manifest quotes in lower case: only the same quoted name reads it.
+  const quoted = '"analytics"."public"."orders"'
+  expect(await bound(quoted, 'snowflake', quoted)).toBe(true)
+  expect(await bound('analytics.public.orders', 'snowflake', quoted)).toBe(false)
+  expect(await bound('"ANALYTICS"."PUBLIC"."ORDERS"', 'snowflake', quoted)).toBe(false)
+  // Oracle raises an unquoted name to upper case and keeps a quoted one exact, as Snowflake does.
+  expect(await bound('"ANALYTICS"."PUBLIC"."ORDERS"', 'oracle', 'analytics.public.orders')).toBe(true)
+  expect(await bound('analytics.public.Orders', 'oracle', 'analytics.public.orders')).toBe(true)
+  expect(await bound('"analytics"."public"."orders"', 'oracle', 'analytics.public.orders')).toBe(false)
+  // Redshift folds every name to lower case, a quoted one too: any case is the same table.
+  expect(await bound('"ANALYTICS"."PUBLIC"."ORDERS"', 'redshift', 'analytics.public.orders')).toBe(true)
+  expect(await bound('"analytics"."public"."orders"', 'redshift', '"ANALYTICS"."PUBLIC"."ORDERS"')).toBe(true)
+  // The short forms a model writes (schema.table, table), under a fold.
+  expect(await bound('"public"."orders"', 'snowflake', quoted)).toBe(true)
+  expect(await bound('orders', 'postgres', '"db"."main"."orders"')).toBe(true)
+  expect(await bound('main.Orders', 'postgres', '"db"."main"."orders"')).toBe(true)
+  expect(await bound('"main"."Orders"', 'postgres', '"db"."main"."orders"')).toBe(false)
+  expect(await bound('"Orders"', 'postgres', '"db"."main"."orders"')).toBe(false)
 })
 
 test('an installed package\'s ephemeral model edited after the compile makes the compiled SQL stale, by the file in dbt_packages', async () => {

@@ -8,3 +8,8 @@ import type { PluginOptions } from 'claude-code'
 export function workspaceModsShown(options: PluginOptions | Record<string, unknown> | undefined): boolean {
   return options?.workspaceMods === true || options?.workspaceMods === 'true'
 }
+
+/** Whether the offers of found integrations are on: the workspace Mods are shown and `integrationsBand` is not false (a boolean or the string 'false'). */
+export function integrationsBandOn(options: PluginOptions | Record<string, unknown> | undefined): boolean {
+  return workspaceModsShown(options) && options?.integrationsBand !== false && options?.integrationsBand !== 'false'
+}

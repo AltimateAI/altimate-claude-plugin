@@ -32,7 +32,7 @@ const PANE = {
   plugin: 'altimate-code',
   component: 'Pane',
   requestId: 'altimate-comments',
-  props: { title: 'Team comments', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
+  props: { title: 'Comments', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
 /** A dbt project at /repo whose CLI answers docs_share_comments from `threads`; each tool call is recorded. */
@@ -894,7 +894,33 @@ test('a read of another project right after /clear, before the new conversation\
   newId()
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /Team comments · other_shop/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Comments · other_shop/ })).toBeDefined()
   await ui.unmount()
   expect(cli.filter(c => c.args.action === 'list').at(-1)?.args.project).toBe('other_shop')
+})
+
+test('a list call that never answers ends in the pane with a message, not Loading, once the watchdog runs out', async ($, on) => {
+  const { clock } = await start($, on, { holdList: new Promise<void>(() => {}), settle: false })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // The watchdog is the list timeout (45 s) plus 5 s: just short of it the pane is still loading.
+  await clock.advance(49_999)
+  expect(await ui.find({ type: 'Text', text: 'Loading…' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /no answer in time/ })).toBeUndefined()
+  await clock.advance(1)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /Could not load comments: no answer in time/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Loading…' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('/comments opens the pane without a line of text on the desktop app; the terminal says it opened', async ($, on) => {
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  await start($, on)
+  expect(await $.command.run({ command: 'comments', args: '' } as any)).toEqual({})
+})
+
+test('/comments says in the terminal that the pane opened', async ($, on) => {
+  on('session.surfaces', () => ({ value: ['terminal'] }))
+  await start($, on)
+  expect(await $.command.run({ command: 'comments', args: '' } as any)).toEqual({ text: 'Comments opened in the side pane.' })
 })

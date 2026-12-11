@@ -25,6 +25,7 @@ import {
   walkTargets,
   warehouseEdges,
 } from './lineage-graph'
+import { cells } from './query-wide'
 
 const model = (name: string, deps: string[], extra: Record<string, unknown> = {}) => ({
   resource_type: 'model',
@@ -109,6 +110,90 @@ test('downstream shows three children with what reads them, the rest folded unti
   const exposure = downstreamArt(graph, 'model.shop.fct_orders')[0]!.find(one => one.text === '◆ Exec Revenue')
   expect(exposure?.color).toBe('suggestion')
   expect(text(downstreamArt(graph, 'model.shop.rpt_a'))).toEqual(['■ rpt_a nothing reads this model'])
+})
+
+test('a narrow pane cuts a long downstream name as it cuts an upstream one, and leaves a wide pane alone', () => {
+  const nodes = { 'model.shop.base': model('base', []), 'model.shop.a_very_long_downstream_model_name': model('a_very_long_downstream_model_name', ['base']) }
+  const graph = buildGraph({ nodes, sources: {}, exposures: {} })
+  expect(text(downstreamArt(graph, 'model.shop.base'))).toEqual(['■ base ─▶ a_very_long_downstream_model_name'])
+  expect(text(downstreamArt(graph, 'model.shop.base', false, 100))).toEqual(['■ base ─▶ a_very_long_downstream_model_name'])
+  const narrow = text(downstreamArt(graph, 'model.shop.base', false, 24))
+  expect(narrow).toEqual(['■ base ─▶ a_very_long_d…'])
+  expect(cells(narrow[0]!)).toBeLessThanOrEqual(24)
+})
+
+test('every downstream row fits a narrow pane, grandchildren, several dashboards and the folded row included', () => {
+  const nodes: Record<string, unknown> = { 'model.shop.base': model('base', []) }
+  const exposures: Record<string, unknown> = {}
+  for (const kid of ['child_number_one', 'child_number_two', 'child_three', 'child_four', 'child_five']) nodes[`model.shop.${kid}`] = model(kid, ['base'])
+  for (const grand of ['grandchild_alpha', 'grandchild_beta']) nodes[`model.shop.${grand}`] = model(grand, ['child_number_one'])
+  nodes['model.shop.only_grand'] = model('only_grand_child_model_name', ['child_number_two'])
+  for (const one of ['alpha', 'beta', 'gamma'])
+    exposures[`exposure.shop.${one}`] = { resource_type: 'exposure', name: one, label: `Dashboard ${one} with a long label`, depends_on: { nodes: ['model.shop.child_number_one', 'model.shop.child_three'] } }
+  const graph = buildGraph({ nodes, sources: {}, exposures })
+  for (const expanded of [false, true]) {
+    for (const width of [24, 30, 36, 44, 60, 80]) {
+      for (const row of text(downstreamArt(graph, 'model.shop.base', expanded, width))) expect(cells(row)).toBeLessThanOrEqual(width)
+    }
+  }
+  // Roomy enough, nothing is cut.
+  expect(text(downstreamArt(graph, 'model.shop.base', false, 200))[0]).toContain('◆ Dashboard alpha with a long label')
+})
+
+test('a downstream row fits any width from 1 up, the focus name and then the arrow dropped before the child is cut', () => {
+  const graph = buildGraph({ nodes: { 'model.shop.base': model('base', []), 'model.shop.a': model('a', ['base']), 'model.shop.b': model('b', ['base']) }, sources: {}, exposures: {} })
+  const alone = buildGraph({ nodes: { 'model.shop.base': model('base', []) }, sources: {}, exposures: {} })
+  const one = buildGraph({ nodes: { 'model.shop.base': model('base', []), 'model.shop.a': model('a', ['base']) }, sources: {}, exposures: {} })
+  for (let width = 1; width <= 12; width++) {
+    for (const g of [one, graph, alone]) for (const row of text(downstreamArt(g, 'model.shop.base', false, width))) expect(cells(row)).toBeLessThanOrEqual(width)
+  }
+  expect(text(downstreamArt(one, 'model.shop.base', false, 7))).toEqual(['■ ─▶ a'])
+  expect(text(downstreamArt(one, 'model.shop.base', false, 4))).toEqual(['■ a'])
+  expect(text(downstreamArt(one, 'model.shop.base', false, 1))).toEqual(['a'])
+})
+
+test('a downstream row is budgeted in terminal cells, the focus name, a wide dashboard label and a long ASCII focus included', () => {
+  // Four CJK characters are eight cells but length 4: a length budget draws this row at 25 cells in a 24 cell pane.
+  const wide = buildGraph({
+    nodes: { 'model.shop.base': model('base', []), 'model.shop.a': model('a', ['base']) },
+    sources: {},
+    exposures: { 'exposure.shop.x': { resource_type: 'exposure', name: 'x', label: '漢漢漢漢', depends_on: { nodes: ['model.shop.a'] } } },
+  })
+  const row = text(downstreamArt(wide, 'model.shop.base', false, 24))
+  expect(row).toHaveLength(1)
+  expect(cells(row[0]!)).toBeLessThanOrEqual(24)
+  expect(row[0]).toContain('…')
+  // A focus name that alone would fill the pane is cut too, and every row of it keeps to the same budget.
+  const long = 'a_focus_model_with_a_very_long_name_indeed'
+  const nodes: Record<string, unknown> = { [`model.shop.${long}`]: model(long, []) }
+  for (const kid of ['kid_one', 'kid_two', 'kid_three']) nodes[`model.shop.${kid}`] = model(kid, [long])
+  nodes['model.shop.grand'] = model('grand', ['kid_one'])
+  const graph = buildGraph({ nodes, sources: {}, exposures: {} })
+  for (const width of [12, 16, 24, 30, 44]) {
+    for (const expanded of [false, true]) {
+      const rows = text(downstreamArt(graph, `model.shop.${long}`, expanded, width))
+      expect(rows.length).toBeGreaterThan(1)
+      for (const one of rows) expect(cells(one)).toBeLessThanOrEqual(width)
+    }
+  }
+  expect(text(downstreamArt(graph, `model.shop.${long}`, false, 24))[0]!.startsWith('■ a_focus_m… ─▶ ')).toBe(true)
+  // Nothing reading the model: the one row is cut as well.
+  const alone = buildGraph({ nodes: { [`model.shop.${long}`]: model(long, []) }, sources: {}, exposures: {} })
+  for (const width of [10, 24, 80]) expect(cells(text(downstreamArt(alone, `model.shop.${long}`, false, width))[0]!)).toBeLessThanOrEqual(width)
+  // A pane that holds the whole name leaves it alone.
+  expect(text(downstreamArt(graph, `model.shop.${long}`, false, 200))[0]!.startsWith(`■ ${long} ─▶ kid_one`)).toBe(true)
+})
+
+test('a cut name never splits an emoji, whichever side it is on', () => {
+  const name = 'orders_😀😀😀😀😀😀😀😀😀😀😀😀'
+  const nodes = { 'model.shop.base': model('base', []), [`model.shop.${name}`]: model(name, ['base']), 'model.shop.top': model('top', [`model.shop.${name}`]) }
+  const graph = buildGraph({ nodes, sources: {}, exposures: {} })
+  for (const rows of [downstreamArt(graph, 'model.shop.base', false, 24), upstreamArt(graph, 'model.shop.top', false, 24)]) {
+    const cutName = rows.flat().find(one => one.node === `model.shop.${name}`)!.text
+    expect(cutName.endsWith('…')).toBe(true)
+    expect(cutName).not.toMatch(/[\ud800-\udbff]…$|^[^\ud800-\udbff]*[\udc00-\udfff]/)
+    expect([...cutName.slice(0, -1)].every(ch => ch === '😀' || /[\w]/.test(ch))).toBe(true)
+  }
 })
 
 test('impact counts over models and snapshots, with impact_analysis\' severity thresholds', () => {
@@ -310,6 +395,11 @@ test('the desktop SVG names every drawn node and escapes markup', () => {
 test('a Jinja opener inside a string or a comment of a select list is text', () => {
   expect([...selectItems("select '{{' as marker, a from t").keys()]).toEqual(['marker', 'a'])
   expect([...selectItems('select a, -- {{ note\n b from t').keys()]).toEqual(['a', 'b'])
+})
+
+test('a Jinja expression inside a string of a select list is one block with its own quotes', () => {
+  expect([...selectItems("select '{{ '(' }}' as v, b from t").keys()]).toEqual(['v', 'b'])
+  expect([...selectItems("select '{{ ', ' }}' as v, b from t").keys()]).toEqual(['v', 'b'])
 })
 
 test('select items map each output name to its expression', () => {

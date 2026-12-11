@@ -1,5 +1,6 @@
 import type { ColumnReachView, GraphNode, LineageGraph } from '../types'
 import { isTest, nodeOf as manifestNode, type Segment } from './lineage-graph'
+import { clusters } from './query-wide'
 
 export type ViewKind = 'graph' | 'ends' | 'folders'
 export type LayoutBox = {
@@ -105,15 +106,25 @@ function orderLayers(layers: LayoutBox[][], edges: [string, string][], focusInde
     ...Array.from({ length: focusIndex }, (_, i) => focusIndex - 1 - i),
     ...Array.from({ length: layers.length - focusIndex - 1 }, (_, i) => focusIndex + 1 + i),
   ]
+  // Each box's neighbours on the side facing the focus, read once from the edges: a scan of every edge per box is quadratic in a layer's width.
+  const toward = new Map<string, string[]>()
+  const away = new Map<string, string[]>()
+  const add = (map: Map<string, string[]>, key: string, other: string) => {
+    const list = map.get(key)
+    if (list) list.push(other)
+    else map.set(key, [other])
+  }
+  for (const [from, to] of edges) {
+    add(toward, from, to)
+    add(away, to, from)
+  }
   for (let sweep = 0; sweep < 2; sweep++) {
     for (const index of order) {
       const near = layers[index < focusIndex ? index + 1 : index - 1]!
       const position = new Map(near.map((box, at) => [box.key, at]))
       const bary = new Map<string, number>()
       layers[index]!.forEach((box, at) => {
-        const linked = edges
-          .map(([from, to]) => (index < focusIndex ? (from === box.key ? to : null) : to === box.key ? from : null))
-          .filter((key): key is string => key !== null && position.has(key))
+        const linked = ((index < focusIndex ? toward : away).get(box.key) ?? []).filter(key => position.has(key))
         bary.set(box.key, linked.length > 0 ? linked.reduce((sum, key) => sum + position.get(key)!, 0) / linked.length : at)
       })
       const at = new Map(layers[index]!.map((box, i) => [box.key, i]))
@@ -368,6 +379,26 @@ function gapsOf(layers: LayoutBox[][], edges: [string, string][]): Gap[] {
   return gaps
 }
 
+/** The longest start of `text` that is at most `room` UTF-16 units and ends on a whole character (an emoji is never split). */
+function head(text: string, room: number): string {
+  let out = ''
+  for (const one of clusters(text)) {
+    if (out.length + one.length > room) break
+    out += one
+  }
+  return out
+}
+
+/** The longest end of `text` that is at most `room` UTF-16 units and starts on a whole character. */
+function tail(text: string, room: number): string {
+  let out = ''
+  for (const one of clusters(text).reverse()) {
+    if (out.length + one.length > room) break
+    out = one + out
+  }
+  return out
+}
+
 /** Cuts a label to `room` columns in the middle, keeping a short head and the longer tail; a `◆ `/`⋯ ` prefix and a ` · via N` suffix stay whole. */
 function fit(label: string, room: number): string {
   if (label.length <= room) return label
@@ -375,9 +406,9 @@ function fit(label: string, room: number): string {
   const suffix = / · via \d+$/.exec(label)?.[0] ?? ''
   const name = label.slice(prefix.length, label.length - suffix.length)
   const left = room - prefix.length - suffix.length
-  if (left < 5) return `${label.slice(0, Math.max(0, room - 1))}…`
-  const head = Math.max(2, Math.floor((left - 1) / 3))
-  return `${prefix}${name.slice(0, head)}…${name.slice(name.length - (left - 1 - head))}${suffix}`
+  if (left < 5) return `${head(label, Math.max(0, room - 1))}…`
+  const front = Math.max(2, Math.floor((left - 1) / 3))
+  return `${prefix}${head(name, front)}…${tail(name, left - 1 - front)}${suffix}`
 }
 
 /**
@@ -385,12 +416,36 @@ function fit(label: string, room: number): string {
  * (greedy; a first part longer than the line is split hard). A `◆ ` prefix stays on the first line and a
  * ` · via N` suffix on the last. Only when two lines cannot hold it is the second cut in the middle.
  */
-function wrap(label: string, room: number): string[] {
+/** Whitespace trimmed only where it is a whole character: a space a combining mark sits on is kept with its mark. */
+const trimStartClusters = (text: string) => {
+  const parts = clusters(text)
+  let at = 0
+  while (at < parts.length && /^\s$/.test(parts[at]!)) at++
+  return parts.slice(at).join('')
+}
+const trimEndClusters = (text: string) => {
+  const parts = clusters(text)
+  let end = parts.length
+  while (end > 0 && /^\s$/.test(parts[end - 1]!)) end--
+  return parts.slice(0, end).join('')
+}
+
+export function wrap(label: string, room: number): string[] {
   if (label.length <= room) return [label]
   const suffix = / · via \d+$/.exec(label)?.[0] ?? ''
   const name = label.slice(0, label.length - suffix.length)
-  const parts = name.split(/(?<=[_ ])/)
-  const split = (at: number) => [parts.slice(0, at).join('').trimEnd(), `${parts.slice(at).join('').trimStart()}${suffix}`] as const
+  // Break after a `_` or a space that is a whole character on its own: never between a character and a mark that joins it.
+  const parts: string[] = []
+  let current = ''
+  for (const cluster of clusters(name)) {
+    current += cluster
+    if (cluster === '_' || cluster === ' ') {
+      parts.push(current)
+      current = ''
+    }
+  }
+  if (current) parts.push(current)
+  const split = (at: number) => [trimEndClusters(parts.slice(0, at).join('')), `${trimStartClusters(parts.slice(at).join(''))}${suffix}`] as const
   // The split after `_` that leaves the two lines closest in length; none that fits both: fill the first.
   let best: readonly [string, string] | null = null
   for (let at = 1; at < parts.length; at++) {
@@ -404,11 +459,15 @@ function wrap(label: string, room: number): string[] {
     if (first.length + part.length > room && first.length > 0) break
     first += part
   }
-  if (first.length > room) first = first.slice(0, room)
-  const rest = name.slice(first.length).trimStart()
+  if (first.length > room) first = head(first, room)
+  const rest = trimStartClusters(name.slice(first.length))
   // No break fits both lines: a name that two lines can hold is split hard across them before any middle cut.
-  if (rest.length + suffix.length > room && name.length > room && name.length - room + suffix.length <= room) return [name.slice(0, room), `${name.slice(room)}${suffix}`]
-  return [first.trimEnd(), rest ? fit(`${rest}${suffix}`, room) : suffix.trimStart()]
+  if (rest.length + suffix.length > room && name.length > room && name.length - room + suffix.length <= room) {
+    const one = head(name, room)
+    // The cut keeps whole characters, so it can take less than the room: the rest is fitted too, never drawn past it.
+    return [one, fit(`${name.slice(one.length)}${suffix}`, room)]
+  }
+  return [trimEndClusters(first), rest ? fit(`${rest}${suffix}`, room) : fit(trimStartClusters(suffix), room)]
 }
 
 function place(layers: LayoutBox[][], cap: number, gaps: Gap[]) {

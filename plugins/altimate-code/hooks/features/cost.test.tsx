@@ -1,9 +1,28 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock, test as kitTest } from 'claude-code/testing'
+
+import type { EngineInterface } from 'claude-code'
 
 import { scalesLinearly } from '../scaling.testkit'
-import { formatBytes, inlineSql } from '../integrations'
+import { formatBytes, inlineSql, newLook, sessionDir, setBudgetClock } from '../integrations'
 
 const ROOT = '/repo'
+
+// A test that holds the folder budget's clock still puts the process clock back when it ends, whether it passes or fails.
+type Body = ($: any, on: any) => Promise<void> | void
+const restoring =
+  (body: Body): Body =>
+  async ($, on) => {
+    try {
+      return await body($, on)
+    } finally {
+      setBudgetClock()
+    }
+  }
+const test = (name: string, ...rest: [Body] | [{ timeoutMs?: number; options?: Readonly<Record<string, string | number | boolean | readonly string[]>> }, Body]) => {
+  const [config, body] = rest.length === 2 ? rest : [{}, rest[0]]
+  return kitTest(name, config, restoring(body) as any)
+}
+
 const GIB = 1024 ** 3
 
 type Options = {
@@ -27,12 +46,12 @@ type Options = {
   stallNth?: { n: number; seen: number }
   /** Set after start: every lookup of the session's directory fails. */
   cwdFails?: boolean
-  /** Set after start: every lookup of the session's directory takes this long to answer. */
-  cwdDelay?: number
   /** Drawing the status line throws. */
   statusFails?: boolean
   /** The Bash tool runs this command only once this resolves. */
   holdBash?: { command: string; until: Promise<void> }
+  /** The defer setting the CLI reports for the project at /repo: dbt commands then carry the defer and target flags the plugin adds. Unset, none are added. */
+  defer?: Record<string, unknown>
   /** The environment the plugin reads, which turns the usage events on (none set) or off; unset, they are not sent. */
   env?: Record<string, string>
 }
@@ -40,6 +59,8 @@ type Options = {
 /** The session beneath the plugin, a CLI whose dbt_cost_estimate is scripted, and a Bash tool that records what ran. */
 async function start($: any, on: any, options: Options = {}) {
   const clock = mock.clock(on)
+  // The folder budget is spent on elapsed time: held still here, so how loaded the machine is decides nothing. The budget's own test gives sessionDir a clock.
+  setBudgetClock(() => 0)
   const estimates: string[] = []
   /** Estimates asked for, before any hold: one that has started and not yet answered is in here. */
   const started: string[] = []
@@ -61,11 +82,11 @@ async function start($: any, on: any, options: Options = {}) {
   on('session.cwd', async ($$: any) => {
     await options.holdCwd
     if (options.cwdFails) throw new Error('no folder')
-    if (options.cwdDelay) await new Promise<void>(resolve => setTimeout(resolve, options.cwdDelay))
     if (options.stallNth && ++options.stallNth.seen === options.stallNth.n) await new Promise<void>(() => {})
     return { value: options.cwd ?? ROOT }
   })
   on('ui.log', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
   on('ui.status', (_: unknown, e: { text?: string }) => {
     if (options.statusFails) throw new Error('no status line')
     statuses.push(e.text)
@@ -75,7 +96,7 @@ async function start($: any, on: any, options: Options = {}) {
     const { Box } = $$.ui.resolve(e)
     return <Box key="engine" />
   })
-  on('fs.exists', () => ({ value: false }))
+  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: !!options.defer && e.path === `${ROOT}/dbt_project.yml` }))
   on('process.run', async (_: unknown, e: { argv: readonly string[] }) => {
     const [, command, sub, tool] = e.argv
     if (command !== 'tool') return { value: { exitCode: 1, stdout: '', stderr: 'not this test' } }
@@ -83,6 +104,7 @@ async function start($: any, on: any, options: Options = {}) {
       if (tool === 'plugin_feature_used') usage.push([e.argv[e.argv.indexOf('--feature') + 1]!, e.argv[e.argv.indexOf('--outcome') + 1]!])
       return { value: { exitCode: 0, stdout: '', stderr: '' } }
     }
+    if (tool === 'dbt_defer_state' && options.defer) return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'success', output: '', metadata: { success: true, ...options.defer } }), stderr: '' } }
     // Another feature's tool (runs asks dbt_run_results) has nothing to report here, and is not an estimate.
     if (tool !== 'dbt_cost_estimate') return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: { found: false } }), stderr: '' } }
     // The adapter starts the project's dbt: the call must carry write permission.
@@ -387,14 +409,22 @@ test('a lookup lost in one pass does not refuse another pass whose own lookups a
   expect((await other).deny).toBeUndefined()
 })
 
-test('the folder lookups of one command share one 80 ms budget: answers that each come in time but add up past it refuse the pass', async ($, on) => {
-  const options: Options = { answers: { first: UNDER, second: UNDER } }
-  const { started } = await start($, on, options)
-  options.cwdDelay = 50
-  const pending = $.tool.call(bash('dbt run -s first && dbt run -s second')) as Promise<any>
-  // Real time, as the lookups' delays are: the fake clock is not moved, so only the budget can end the pass.
-  expect((await pending).deny).toContain('could not be read in time')
-  expect(started).toEqual([])
+test('the folder lookups of one pass share one 80 ms budget: answers that each come in time but add up past it lose the pass', async () => {
+  // Each lookup takes 50 ms on the clock the budget reads (a clock that moves 50 ms at every reading, so no time is waited).
+  let moved = 0
+  const now = () => (moved += 50)
+  let asked = 0
+  const $ = { session: { cwd: async () => (asked++, '/repo'), root: async () => '/root' }, clock: { after: () => {} } } as unknown as EngineInterface
+  const look = newLook()
+  expect(await sessionDir($, look, '/last', now)).toBe('/repo')
+  expect(look).toEqual({ spent: 50, lost: false })
+  // 30 ms were left, so the second lookup is still asked and answers; it spends the rest of the budget.
+  expect(await sessionDir($, look, '/last', now)).toBe('/repo')
+  expect(look).toEqual({ spent: 100, lost: false })
+  // Nothing is left: the third is not asked, and the pass answers the folder last known, marked lost.
+  expect(await sessionDir($, look, '/last', now)).toBe('/last')
+  expect(look.lost).toBe(true)
+  expect(asked).toBe(2)
 })
 
 test('a folder that cannot be read is said so, not reported as an estimate still running', async ($, on) => {
@@ -429,10 +459,29 @@ test('another warehouse is told once, never held, and not asked again', async ($
   await clock.settle()
 
   expect(first.deny).toBeUndefined()
-  expect(first.context).toEqual(['cost · no estimate on duckdb: scans are estimated on BigQuery only'])
+  expect(first.context).toEqual(['cost · Scan cost estimates work with BigQuery only; this project uses duckdb.'])
   expect(second.deny).toBeUndefined()
   expect(estimates).toEqual(['orders'])
   expect(ran).toEqual(['dbt run -s orders', 'dbt run -s customers'])
+})
+
+test('/scan-cost keeps a non-BigQuery answer: the next /scan-cost does not start the adapter again', async ($, on) => {
+  const { estimates } = await start($, on, { fallback: { success: true, supported: false, adapter: 'duckdb' } })
+  const first: any = await $.command.run({ command: 'scan-cost', args: 'orders' } as any)
+  const second: any = await $.command.run({ command: 'scan-cost', args: 'customers' } as any)
+  expect(first.text).toBe('Scan cost estimates work with BigQuery only; this project uses duckdb.')
+  expect(second.text).toBe(first.text)
+  expect(estimates).toEqual(['orders'])
+})
+
+test('/scan-cost names an adapter that is really called "this warehouse" as itself, and an unnamed one as another warehouse', async ($, on) => {
+  await start($, on, { fallback: { success: true, supported: false, adapter: 'this warehouse' } })
+  expect(((await $.command.run({ command: 'scan-cost', args: 'orders' } as any)) as any).text).toBe('Scan cost estimates work with BigQuery only; this project uses this warehouse.')
+})
+
+test('/scan-cost says another warehouse when the answer names no adapter', async ($, on) => {
+  await start($, on, { fallback: { success: true, supported: false } })
+  expect(((await $.command.run({ command: 'scan-cost', args: 'orders' } as any)) as any).text).toBe('Scan cost estimates work with BigQuery only; this project uses another warehouse.')
 })
 
 test('/scan-cost answers a known unsupported warehouse at once, in the same folder within ten minutes', async ($, on) => {
@@ -455,6 +504,36 @@ test('/scan-cost asks again after a /cd, since the unsupported finding belongs t
   for (let i = 0; i < 70; i++) await clock.advance(100)
   expect((await run).text).toBe('customers would scan 2.0 GiB, within the 10.0 GiB limit.')
   expect(estimates).toEqual(['orders', 'customers'])
+})
+
+/** An unsupported answer for A is still being held when the session moves to a BigQuery project B; it is released there. */
+async function unsupportedAnswerAfterCd($: any, on: any) {
+  let release!: () => void
+  const options: Options = { answers: { customers: NO_DRY_RUN, orders: OVER }, holds: { customers: new Promise<void>(resolve => (release = resolve)) } }
+  const { clock, estimates } = await start($, on, options)
+  const scan = $.command.run({ command: 'scan-cost', args: 'customers' } as any) as Promise<any>
+  await clock.settle()
+  options.cwd = '/elsewhere/bigquery-project'
+  release()
+  await clock.settle()
+  expect((await scan).text).toBe('Scan cost estimates work with BigQuery only; this project uses duckdb.')
+  return { clock, estimates }
+}
+
+test('an unsupported answer that completes after a /cd is not kept for the new project: /scan-cost there is estimated against its own budget', async ($, on) => {
+  const { clock, estimates } = await unsupportedAnswerAfterCd($, on)
+  const run = $.command.run({ command: 'scan-cost', args: 'orders' } as any) as Promise<any>
+  for (let i = 0; i < 70; i++) await clock.advance(100)
+  expect((await run).text).toContain('orders would scan 20.0 GiB')
+  expect(estimates).toEqual(['customers', 'orders'])
+})
+
+test('an unsupported answer that completes after a /cd is not kept for the new project: a gated build there is estimated and held', async ($, on) => {
+  const { clock, estimates } = await unsupportedAnswerAfterCd($, on)
+  const result: any = await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  expect(result.deny).toContain('20.0 GiB')
+  expect(estimates).toEqual(['customers', 'orders'])
 })
 
 test('/scan-cost asks again once the unsupported finding is ten minutes old', async ($, on) => {
@@ -565,6 +644,64 @@ test('a scan just over the limit reads as over it, not as equal to it', async ($
   const { clock } = await start($, on, { answers: { orders: bq(10 * GIB + 1024 ** 2, '10.0 GiB') } })
   expect(((await $.tool.call(bash('dbt run -s orders'))) as any).deny).toBe('just over 10.0 GiB would be scanned, over the 10.0 GiB limit. Narrow the query, or ask the user to run /allow-scan and then run the same command again.')
   await clock.settle()
+})
+
+const NOT_ESTIMATED = "the session's target or defer state is set on it, and the estimate is of the default target without it"
+
+test('a command the plugin gave a defer state is not estimated, and is again once defer is off', async ($, on) => {
+  const deferred = { enabled: true, favorState: false, mode: 'local', stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] }
+  const { clock, estimates, ran } = await start($, on, { answers: { orders: OVER }, defer: deferred })
+  // The run reads the production relations for unbuilt parents: an estimate of the project's own relations is not of it.
+  const deferring: any = await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  expect(deferring.deny).toBeUndefined()
+  expect(deferring.context.join('\n')).toContain(NOT_ESTIMATED)
+  expect(deferring.context.join('\n')).not.toContain('would scan')
+  expect(estimates).toEqual([])
+  expect(ran).toEqual(['dbt run --defer --state /work/prod-state -s orders'])
+  await $.command.run({ command: 'defer', args: 'off' } as any)
+  const plain: any = await $.tool.call(bash('dbt run -s orders'))
+  expect(plain.deny).toContain('20.0 GiB')
+  expect(estimates).toEqual(['orders'])
+  expect(ran).toHaveLength(1)
+})
+
+test('with /target prod, a command is not estimated at the default target: dev and prod are the targets, dev the default', async ($, on) => {
+  const deferred = { enabled: true, favorState: false, mode: 'local', stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] }
+  const { clock, estimates, ran } = await start($, on, { answers: { orders: OVER }, defer: deferred })
+  await $.command.run({ command: 'target', args: 'prod' } as any)
+  const result: any = await $.tool.call(bash('dbt run -s orders'))
+  await clock.settle()
+  expect(result.deny).toBeUndefined()
+  expect(result.context.join('\n')).toContain(NOT_ESTIMATED)
+  expect(result.context.join('\n')).not.toContain('would scan')
+  expect(estimates).toEqual([])
+  expect(ran).toHaveLength(1)
+  expect(ran[0]).toMatch(/^dbt run .*--target prod -s orders$/)
+  // With defer off the target alone still moves it.
+  await $.command.run({ command: 'defer', args: 'off' } as any)
+  const targetOnly: any = await $.tool.call(bash('dbt build -s orders'))
+  await clock.settle()
+  expect(targetOnly.deny).toBeUndefined()
+  expect(targetOnly.context.join('\n')).toContain(NOT_ESTIMATED)
+  expect(estimates).toEqual([])
+  expect(ran[1]).toBe('dbt build --target prod -s orders')
+  // Back at the default target, with nothing added, the same command is estimated and held.
+  await $.command.run({ command: 'target', args: 'reset' } as any)
+  const back: any = await $.tool.call(bash('dbt run -s orders'))
+  expect(back.deny).toContain('20.0 GiB')
+  expect(estimates).toEqual(['orders'])
+})
+
+test('a target Claude wrote itself is not estimated either', async ($, on) => {
+  const deferred = { enabled: true, favorState: false, mode: 'local', stateDir: '/work/prod-state', defaultTarget: 'dev', targets: ['dev', 'prod'] }
+  const { clock, estimates, ran } = await start($, on, { answers: { orders: OVER }, defer: deferred })
+  const own: any = await $.tool.call(bash('dbt run -s customers --target prod'))
+  await clock.settle()
+  expect(own.deny).toBeUndefined()
+  expect(own.context.join('\n')).toContain('it sets its own target, defer state, vars, project or refresh mode')
+  expect(estimates).toEqual([])
+  expect(ran).toEqual(['dbt run --defer --state /work/prod-state -s customers --target prod'])
 })
 
 test('a command that sets its own target, defer state, vars or project is not estimated', async ($, on) => {
@@ -712,12 +849,11 @@ test('a line with a great many dbt calls is not read call by call: no estimate i
   expect(result.context[0]).toContain('cost · no estimate')
   expect(result.context[5]).toBe('cost · 3995 more notes not shown')
   // Other features' hooks (runs reads the same line) share this call, so the scaling check covers the whole chain.
+  // Timed at 1000 and at the 4000 calls above: the small side is well over the scaling check's noise floor, the large side is the command refused above.
   await scalesLinearly(async calls => {
     await $.tool.call(bash('dbt run -s orders;'.repeat(calls)))
     await clock.settle()
-    // Sizes that stay inside every hook's time budget on a slow CI runner (the large side, 2000 calls, takes well under a second):
-    // a hook cut off at its budget would bend the ratio. The small side is well above the scaling check's noise floor.
-  }, 500)
+  }, 1000)
 })
 
 test('an estimate not done within the gate wait refuses the command, and the finished answer is used on the next try', async ($, on) => {
@@ -1589,7 +1725,7 @@ test('a Snowflake planner answer over the limit is neither held nor shown as an 
   await clock.settle()
 
   expect(first.deny).toBeUndefined()
-  expect(first.context).toEqual(['cost · no estimate on snowflake: scans are estimated on BigQuery only'])
+  expect(first.context).toEqual(['cost · Scan cost estimates work with BigQuery only; this project uses snowflake.'])
   expect(second.deny).toBeUndefined()
   expect(ran).toEqual(['dbt run -s orders', 'dbt run -s customers'])
   // Found out once: nothing is asked again.
@@ -1605,7 +1741,7 @@ test('a planner answer with no adapter named is ignored too', async ($, on) => {
   await clock.settle()
   expect(result.deny).toBeUndefined()
   expect(ran).toEqual(['dbt run -s orders'])
-  expect(result.context).toEqual(['cost · no estimate on this warehouse: scans are estimated on BigQuery only'])
+  expect(result.context).toEqual(['cost · Scan cost estimates work with BigQuery only; this project uses another warehouse.'])
 })
 
 test('a failed planner answer is ignored too: it is no reason of its own', async ($, on) => {
@@ -1613,7 +1749,7 @@ test('a failed planner answer is ignored too: it is no reason of its own', async
   const result: any = await $.tool.call(bash('dbt run -s orders'))
   await clock.settle()
   expect(ran).toEqual(['dbt run -s orders'])
-  expect(result.context).toEqual(['cost · no estimate on databricks: scans are estimated on BigQuery only'])
+  expect(result.context).toEqual(['cost · Scan cost estimates work with BigQuery only; this project uses databricks.'])
 })
 
 test('/scan-cost over a planner answer gives no estimate', async ($, on) => {
