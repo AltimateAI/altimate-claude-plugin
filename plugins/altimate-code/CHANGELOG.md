@@ -2,9 +2,26 @@
 
 All notable changes to this plugin will be documented in this file.
 
-## [Unreleased]
+## [1.9.0] — unreleased
 
 ### Added
+- `/savings [connection]`: a Databricks savings check beside the chat, over altimate-code's `finops_databricks_savings` tool (four checks: Migrate Classic/Pro to Serverless, Over-Sized Warehouse, Idle Cluster Detection, Job Running on All-Purpose Compute). It runs with your own Databricks connection, in altimate-code's assessment mode (telemetry off and no other contact with Altimate or GitHub: the warehouse is the only host reached; needs an altimate-code release with `ALTIMATE_ASSESSMENT_MODE`) and outside the tool daemon, and shows each finding with its evidence and a monthly range at list price, each resource counted once. Needs an altimate-code release with that tool; with an older one the pane says to update.
+- `/savings` gives the savings tool the go-ahead it asks for (`confirm: true`) only when you ran it yourself; a plugin, the SDK or a schedule gets no run. The check stops after 9 minutes, cancelling any query still on the warehouse, and a check that could not run is named with its reason.
+- Draft the fix: a finding's change goes into the prompt box for Claude to draft against the repository; nothing is sent until you press Enter.
+- What if: each flagged warehouse's cost as serverless and at every smaller size, and whether its cores still fit its queries.
+- Spend since a change: a flagged warehouse's size, type and cost are kept on this machine from one run, and a later run that finds the size or type changed shows its observed spend a month before and after. The two amounts come from different weeks, so the pane labels them as observed spend and does not call the difference saved.
+- `/savings` sends no plugin usage event: neither the command nor its pane is counted, and its queries and results never go to Altimate.
+- A line above the prompt when the session edits Databricks bundle or Terraform files or runs a `databricks` compute command: the flagged resource's saving, or a once-a-session offer of `/savings`.
+- One connection checks every workspace the account's system tables show; the pane counts every workspace the CLI read (`workspaces_checked`), one with only clusters or jobs and no finding included, and names each finding's workspace. With a CLI that does not report the count, it counts the workspaces of the warehouses and findings.
+- `/savings` asks `altimate --version` first and does not start an altimate-code 0.12.14 or older, or a source build, for the check: before assessment mode, its `tool run` would send the one-time telemetry opt-out event.
+- A status-line entry: the platforms your altimate-code connections cover plus `/savings`, then the monthly range of the kept answer. The answer is kept on this machine for 7 days, and nothing runs the check but `/savings` or a button you press.
+- One line under a tool call that runs on a warehouse with a kept finding: altimate-code's SQL tools by connection, `dbt run` and `dbt build` by their target.
+- After a drafted fix: Draft the fix keeps the resource, its daily cost and the date; later runs say it is unchanged, `measuring (n of 7 days)`, or its observed spend a day before and after, from billing (different weeks, so never called saved).
+- The pane names the hosted product's checks that did not run, with counts from your own run and one button to Altimate; Share report writes a self-contained local HTML page.
+- Snowflake: with both kinds of connection, `/savings` runs `finops_snowflake_savings` too and the pane has a section for each.
+- The pane opens slim on every run: the total (each resource counted once, at its largest saving), the three resources with the largest saving across both platforms with one fact each, a line for the other findings (how many, and what the resources not shown add to the total, so the lines add up to the total) and the count of checks Altimate runs beyond these. Show all opens the full detail (every finding and its evidence, what-ifs, checks not run, Run again); Share report keeps the full detail.
+- A finished check raises no notice while Claude is working; it comes when the turn ends.
+- `runTool` takes an environment and `noDaemon` for one CLI run, and hands back a CLI's raw output when it is not an answer (an altimate-code too old for the tool gets "update").
 - `integrationsBand` setting (on by default) and `/integrations restore`: the integrations band can be turned off, and a dismissed offer brought back from the command or from the `/integrations` pane (**Show offers again** in a terminal; on the desktop app the pane has an on/off choice for offers at session start and **Show dismissed offers (n)**).
 - The lineage pane has a glance form for the desktop app's minimised pane (`placement: widget`): the model, its direct and transitive reach and the severity, with nothing to press.
 

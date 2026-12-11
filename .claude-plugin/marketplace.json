@@ -7,7 +7,7 @@
   },
   "metadata": {
     "description": "Altimate's Claude Code plugin: data mods for dbt and warehouse work, plus altimate-code's model-free data tools through its MCP server, or the CLI where MCP is disallowed, and delegation of long dbt jobs to the CLI agent.",
-    "version": "1.8.4"
+    "version": "1.9.0"
   },
   "plugins": [
     {

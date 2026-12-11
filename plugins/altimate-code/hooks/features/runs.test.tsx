@@ -861,24 +861,21 @@ test('the folder of a run is the one the artifact was read from: a build in a su
 test('a dbt call that starts while another call reads its artifact: the first is left out, the later one is recorded', async ($, on) => {
   let release: () => void = () => {}
   const gate = new Promise<void>(resolve => (release = resolve))
-  let reading: () => void = () => {}
-  const reads = new Promise<void>(resolve => (reading = resolve))
-  let readingSecond: () => void = () => {}
-  const secondReads = new Promise<void>(resolve => (readingSecond = resolve))
-  let started = 0
+  // Each call's artifact read waits on the gate; the test goes on once that read has begun, not after a fixed pause.
+  const reading: (() => void)[] = []
+  const reached = [0, 1].map(at => new Promise<void>(resolve => (reading[at] = resolve)))
+  let reads = 0
   const { stored } = await start($, on, () => view('inv-x', undefined, 'build', AFTER), {
     duringRead: () => {
-      // The first call's read, then the second's: both wait at the gate.
-      if (++started === 1) reading()
-      else readingSecond()
+      reading[reads++]?.()
       return gate
     },
     noProject: true,
   })
   const first = $.tool.call({ tool: 'Bash', command: 'dbt build -s a', tool_use_id: 'one' })
-  await reads
+  await reached[0]
   const second = $.tool.call({ tool: 'Bash', command: 'dbt build -s b', tool_use_id: 'two' })
-  await secondReads
+  await reached[1]
   release()
   const [one, two]: any[] = await Promise.all([first, second])
   expect(own(one.context)).toEqual([NOT_RECORDED])

@@ -61,7 +61,7 @@ type Setup = {
   ctes?: string[]
   hold?: { cte: string; until: Promise<void> }
   holdList?: Promise<void>
-  /** Environment reads wait for this: the wording of a credits refusal is still coming. */
+  /** Environment reads made while /profile-ctes runs, until the session ends, wait for this: the wording of a credits refusal is still coming. */
   holdEnv?: Promise<void>
   times?: Record<string, number>
   /** Per CTE, the positions of the CTEs it reads, as a newer altimate-code lists them. */
@@ -105,7 +105,9 @@ async function start($: any, on: any, setup: Setup = {}) {
     return { text: e.text } as any
   })
   const ctes = setup.ctes ?? ['orders', 'payments', 'final']
-  if (setup.holdEnv) on('env.get', async () => (await setup.holdEnv, { value: undefined }))
+  // Only the run's own reads are the wording held here: other features read the environment at session start and end too.
+  let holding = false
+  if (setup.holdEnv) on('env.get', async () => (holding && (await setup.holdEnv), { value: undefined }))
   if (setup.surfaces) on('session.surfaces', () => ({ value: setup.surfaces! }))
   on('command.register', () => ({ value: { command: 'profile-ctes' } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
@@ -168,8 +170,9 @@ async function start($: any, on: any, setup: Setup = {}) {
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
-  const run = (args: string) => $.command.run({ command: 'profile-ctes', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
-  return { clock, calls, models, toasts, prompts, run, copied }
+  const run = (args: string) => ((holding = true), $.command.run({ command: 'profile-ctes', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } }))
+  const endSession = (reason: string) => ((holding = false), $.session.end({ reason } as any))
+  return { clock, calls, models, toasts, prompts, run, copied, endSession }
 }
 
 test('/profile-ctes lists the CTEs read-only, then times each with write permission, slowest first', async ($, on) => {
@@ -285,10 +288,10 @@ test('a failed CTE is shown as failed; the CTE after it keeps its total but clai
 test('a credits refusal still being worded when the session restarts is not shown on the replacement run', async ($, on) => {
   let release!: () => void
   const wording = new Promise<void>(resolve => (release = resolve))
-  const { clock, run } = await start($, on, { fail: 'orders', failText: 'status 402 subscription limit', holdEnv: wording })
+  const { clock, run, endSession } = await start($, on, { fail: 'orders', failText: 'status 402 subscription limit', holdEnv: wording })
   await run('customers')
   await clock.settle()
-  await $.session.end({ reason: 'clear' } as any)
+  await endSession('clear')
   await clock.settle()
   release()
   await clock.settle()
