@@ -8123,6 +8123,8 @@ const docsAtom = atom({ plugin: 'altimate-code', key: 'docs' } as const, null as
 // Said once a session: the installed altimate-code lacks what this feature reads.
 let saidOldReach = false
 let saidOldCoverage = false
+// Set when a coverage read, an edit's own or its check's, found an altimate-code without the tool: the next edit that can says so.
+let coverageToolMissing = false
 // How many downstream columns this session's Apply presses asked Claude to copy a description to.
 let copiedThisSession = 0
 // The conversation an Apply was pressed in: a /clear starts another, whose count starts at 0.
@@ -8312,8 +8314,7 @@ async function modelLookup($: EngineInterface, project: Project, model: string, 
 }
 
 function hasCompiledSql(node: ManifestModel | undefined): boolean {
-  const code = (node as { compiled_code?: unknown; compiled_sql?: unknown } | undefined)
-  return [code?.compiled_code, code?.compiled_sql].some(one => typeof one === 'string' && one.trim() !== '')
+  return [node?.compiled_code, node?.compiled_sql].some(one => typeof one === 'string' && one.trim() !== '')
 }
 
 /** The dbt project the file is a model file of: its closest dbt_project.yml above it, and the file under one of that project's model folders. */
@@ -8536,10 +8537,11 @@ const failedCoverage = new Set<string>()
 const MAX_FAILED_COVERAGE = 200
 
 /**
- * The model's documentation coverage as `manifest` has it; a line for Claude when the tool is missing; null when it could not be read.
+ * The model's documentation coverage as `manifest` has it, and why only the manifest's columns are counted when that is so; null when it could not be read.
  * The tool is not asked for a model the manifest does not list, for one without compiled SQL when `needCompiled`, or for a read it already failed on this manifest.
  */
-async function coverageOf($: EngineInterface, project: Project, model: string, manifest: string, until: number, needCompiled = false): Promise<{ view: DocsCoverageView; star: boolean } | { line: string } | null> {
+async function coverageOf($: EngineInterface, project: Project, model: string, manifest: string, until: number, needCompiled = false): Promise<{ view: DocsCoverageView; listedOnly: string } | null> {
+  const heldIn = docsConversation
   const lookup = await modelLookup($, project, model, true, manifest, null)
   if (lookup.readable && (!lookup.listed || (needCompiled && !lookup.compiled))) return null
   const statPending = $.fs.stat(manifest)
@@ -8551,16 +8553,15 @@ async function coverageOf($: EngineInterface, project: Project, model: string, m
   const meta = result.metadata
   if (!result.ok || !meta || meta.success !== true) {
     // A crash, an answer that could not be read and a manifest dbt is still writing can all go better next time.
-    if (failedKey && meta?.success === false && meta.reason !== 'manifest_busy') {
+    // So can one a /clear came in the middle of: that conversation's failures are forgotten.
+    if (failedKey && heldIn === docsConversation && meta?.success === false && meta.reason !== 'manifest_busy') {
       if (failedCoverage.size >= MAX_FAILED_COVERAGE) failedCoverage.delete(failedCoverage.values().next().value!)
       failedCoverage.add(failedKey)
     }
-    if (MISSING_TOOL.test(result.text) && !saidOldCoverage) {
-      saidOldCoverage = true
-      return { line: '◆ docs · this altimate-code has no dbt_docs_coverage: npm i -g @altimateai/altimate-code@0.12.14' }
-    }
+    if (MISSING_TOOL.test(result.text)) coverageToolMissing = true
     return null
   }
+  coverageToolMissing = false
   const view: DocsCoverageView = {
     model: typeof meta.model === 'string' && meta.model ? meta.model : model,
     percent: Number.isFinite(Number(meta.percent)) ? Number(meta.percent) : 0,
@@ -8572,7 +8573,9 @@ async function coverageOf($: EngineInterface, project: Project, model: string, m
     hasDescription: meta.has_description === true,
     stale: false,
   }
-  return { view, star: meta.source === 'manifest_columns' }
+  // A select list that is not plain column names (a `*`, an unaliased expression, a UNION) is counted by the manifest's columns only.
+  const why = lookup.readable && !lookup.compiled ? 'the manifest has no compiled SQL for the model' : "the model's select list is not plain column names (a `*`, an unaliased expression or a UNION)"
+  return { view, listedOnly: meta.source === 'manifest_columns' ? ` · ${why}, so only the columns the manifest lists are counted` : '' }
 }
 
 // The coverage shown came from a manifest older than the model's last edit: the check of that edit parses the
@@ -8603,9 +8606,13 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
     later($, () => coverageAfterCheck($, asked, landed, cancel))
   }
   const nowMs = await $.clock.now()
-  const readResult = await coverageOf($, project, model, project.manifest, nowMs + ROUND_MS, true)
+  // Without compiled SQL the answer is left to the edit's check; where no check will run, this read is the only one.
+  const readResult = await coverageOf($, project, model, project.manifest, nowMs + ROUND_MS, !!asked && dbtModsEnabled)
+  if (coverageToolMissing && !saidOldCoverage) {
+    saidOldCoverage = true
+    return ['◆ docs · this altimate-code has no dbt_docs_coverage: npm i -g @altimateai/altimate-code@0.12.14']
+  }
   if (!readResult) return []
-  if ('line' in readResult) return [readResult.line]
   const view = { ...readResult.view, stale }
   // A later edit (or its check's coverage) has set the coverage shown since this read began: it is not replaced.
   if (mine === coverageSeq && waiting === asked) {
@@ -8613,14 +8620,13 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
     await docsShowStatus($)
   }
   const gaps = [...(view.hasDescription ? [] : ['the model itself']), ...view.missing]
-  // A select list that is not plain column names (a `*`, an unaliased expression, a UNION) is counted by the manifest's columns only.
-  const star = readResult.star ? " · the model's select list is not plain column names (a `*`, an unaliased expression or a UNION), so only the columns the manifest lists are counted" : ''
-  if (!gaps.length && !star && !stale) return []
+  const { listedOnly } = readResult
+  if (!gaps.length && !listedOnly && !stale) return []
   // Names come from the project and this line goes to Claude, so each is a quoted string.
   const shown = gaps.slice(0, MAX_NAMES).map(one => JSON.stringify(one)).join(', ') + (gaps.length > MAX_NAMES ? `, +${gaps.length - MAX_NAMES} more` : '')
   // The manifest's compiled SQL is from the last dbt compile: from before this edit when dbt has not run since.
   const asOf = stale ? ' · as of the last dbt compile, before this edit: columns this edit added, renamed or dropped are not counted yet' : ' · as of the last dbt compile'
-  return [`◆ docs · ${JSON.stringify(view.model)}: ${view.documented} of ${view.total} columns documented (${view.percent}%)${gaps.length ? ` · no description for: ${shown}` : ''}${star}${asOf}`]
+  return [`◆ docs · ${JSON.stringify(view.model)}: ${view.documented} of ${view.total} columns documented (${view.percent}%)${gaps.length ? ` · no description for: ${shown}` : ''}${listedOnly}${asOf}`]
 }
 
 /** Once the edit's check ran its model, the coverage shown from before that edit is read again from the check's manifest. */
@@ -8636,7 +8642,7 @@ async function coverageAfterCheck($: EngineInterface, asked: { file: string; mod
   const now = await fsStatPending24.catch(() => null)
   if (now?.mtimeMs !== landed.mtimeMs) return
   // A newer edit asks for its own coverage: this one is no longer shown.
-  if (waiting !== asked || !readResult || 'line' in readResult) return
+  if (waiting !== asked || !readResult) return
   waiting = null
   await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: readResult.view }))
 }
@@ -9263,6 +9269,7 @@ export async function docsSessionStart($: EngineInterface, e: Args<'session.star
   waiting = null
   saidOldReach = false
   saidOldCoverage = false
+  coverageToolMissing = false
   failedCoverage.clear()
   applied.clear()
   note = null

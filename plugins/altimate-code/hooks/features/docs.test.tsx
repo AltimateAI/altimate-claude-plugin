@@ -250,6 +250,8 @@ type Options = {
   coverageError?: string
   /** The failed coverage answer's metadata; null for a CLI that failed without an answer. */
   coverageErrorMeta?: Record<string, unknown> | null
+  /** Holds the failed coverage answer until `release` resolves; `asked` is called when the read reaches the CLI. */
+  holdCoverageError?: { asked: () => void; release: Promise<void> }
   noManifest?: boolean
   stale?: boolean
   newFile?: boolean
@@ -444,7 +446,11 @@ async function start($: any, on: any, options: Options = {}) {
     }
     toolArgs.push(String(e.argv[5]))
     if (tool === 'dbt_docs_coverage') {
-      if (options.coverageError) return { value: { exitCode: 1, stdout: options.coverageErrorMeta === null ? options.coverageError : JSON.stringify({ status: 'error', output: options.coverageError, metadata: options.coverageErrorMeta ?? { success: false } }), stderr: '' } }
+      if (options.coverageError) {
+        const answer = { value: { exitCode: 1, stdout: options.coverageErrorMeta === null ? options.coverageError : JSON.stringify({ status: 'error', output: options.coverageError, metadata: options.coverageErrorMeta ?? { success: false } }), stderr: '' } }
+        options.holdCoverageError?.asked()
+        return options.holdCoverageError ? options.holdCoverageError.release.then(() => answer) : answer
+      }
       const fromCheck = options.check && String(e.argv[5]).includes('.altimate-plugin')
       if (!fromCheck && options.check?.holdFirstEdit && ++firstReads === 1) {
         const answer = { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: 'coverage', metadata: options.coverage }), stderr: '' } }
@@ -2569,3 +2575,64 @@ for (const [what, coverageErrorMeta] of [['a CLI that crashed', null], ['a manif
     expect(coverageReads(toolArgs)).toHaveLength(2)
   })
 }
+
+kitTest('an altimate-code without dbt_docs_coverage, found by the check of an edit to a parse-only project, is said at the next edit, once', { options: { dbt_mods: true } }, async ($, on) => {
+  const { clock } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: null, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverage: ORDERS_COVERAGE } })
+  const said: number[] = []
+  for (let edit = 0; edit < 3; edit++) {
+    const result: any = await $.tool.call(ORDERS_EDIT)
+    await clock.settle()
+    said.push((result.context ?? []).filter((line: string) => line.includes('no dbt_docs_coverage')).length)
+  }
+  expect(said).toEqual([0, 1, 0])
+})
+
+kitTest('with the dbt helpers off no check will answer, so a model without compiled SQL is asked for and counted by its listed columns', { options: { dbt_mods: false } }, async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode({ compiled_code: ' ' }), coverage: { ...ORDERS_COVERAGE, source: 'manifest_columns' } })
+  const result: any = await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(1)
+  expect(result.context.join('\n')).toContain('the manifest has no compiled SQL for the model, so only the columns the manifest lists are counted')
+})
+
+kitTest('after the check, a model its manifest does not list is not asked for, and one listed without compiled SQL is', { options: { dbt_mods: true } }, async ($, on) => {
+  const other = { 'model.shop.stg_customers': NODE('shop', 'stg_customers') }
+  let checked: Record<string, unknown> = other
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: ORDERS_COVERAGE, check: { rows: [{ order_id: 1 }], node: 'orders', get manifest() { return checked }, coverage: ORDERS_COVERAGE } as any })
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toEqual([])
+  checked = ordersNode()
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(1)
+})
+
+test('a model with only compiled_sql, as older dbt writes it, counts as compiled', async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode({ compiled_sql: 'select 1 as order_id' }), coverage: ORDERS_COVERAGE })
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(1)
+})
+
+test('a /clear drops the failed coverage reads, one still running included', async ($, on) => {
+  const clear = playsClear($, on)
+  let release!: () => void
+  let asked!: () => void
+  const reached = new Promise<void>(resolve => (asked = resolve))
+  const holdCoverageError = { asked: () => asked(), release: new Promise<void>(resolve => (release = resolve)) }
+  const { clock, toolArgs } = await start($, on, { manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverageError: 'could not read the columns', holdCoverageError })
+  const running = $.tool.call(ORDERS_EDIT)
+  await reached
+  await clear()
+  release()
+  await running
+  await clock.settle()
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(2)
+  await clear()
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(3)
+})
