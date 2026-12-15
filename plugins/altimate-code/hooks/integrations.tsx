@@ -8290,7 +8290,7 @@ async function modelLookup($: EngineInterface, project: Project, model: string, 
   try {
     const text = await $.fs.read(manifest)
     const nodes = (JSON.parse(text ?? '') as { nodes?: Record<string, ManifestModel> }).nodes ?? {}
-    const found = (id: string, listed = true) => ({ ref: id, listed, compiled: listed && hasCompiledSql(nodes[id]), readable: true })
+    const found = (id: string) => ({ ref: id, listed: true, compiled: hasCompiledSql(nodes[id]), readable: true })
     const missing = { ...built, readable: true }
     const own = Object.entries(nodes).filter(([, node]) => node?.resource_type === 'model' && node.package_name === project.package)
     const stem = (node: ManifestModel) => (node.original_file_path ?? '').replace(/\.sql$/i, '').split('/').pop()
@@ -8542,15 +8542,16 @@ const MAX_FAILED_COVERAGE = 200
 async function coverageOf($: EngineInterface, project: Project, model: string, manifest: string, until: number, needCompiled = false): Promise<{ view: DocsCoverageView; star: boolean } | { line: string } | null> {
   const lookup = await modelLookup($, project, model, true, manifest, null)
   if (lookup.readable && (!lookup.listed || (needCompiled && !lookup.compiled))) return null
-  const fsStatPending25 = $.fs.stat(manifest)
-  const mtimeMs = (await fsStatPending25.catch(() => null))?.mtimeMs
+  const statPending = $.fs.stat(manifest)
+  const mtimeMs = (await statPending.catch(() => null))?.mtimeMs
   const failedKey = mtimeMs === undefined ? null : `${manifest}\n${mtimeMs}\n${lookup.ref}`
   if (failedKey && failedCoverage.has(failedKey)) return null
   const result = await runTool($, 'dbt_docs_coverage', { model: lookup.ref, manifest_path: manifest }, { until, cliOnly: true }).catch(() => null)
   if (!result) return null
   const meta = result.metadata
   if (!result.ok || !meta || meta.success !== true) {
-    if (failedKey) {
+    // A crash, an answer that could not be read and a manifest dbt is still writing can all go better next time.
+    if (failedKey && meta?.success === false && meta.reason !== 'manifest_busy') {
       if (failedCoverage.size >= MAX_FAILED_COVERAGE) failedCoverage.delete(failedCoverage.values().next().value!)
       failedCoverage.add(failedKey)
     }

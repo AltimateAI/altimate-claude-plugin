@@ -248,6 +248,8 @@ type Options = {
   reach?: Record<string, unknown>
   coverage?: Record<string, unknown> | null
   coverageError?: string
+  /** The failed coverage answer's metadata; null for a CLI that failed without an answer. */
+  coverageErrorMeta?: Record<string, unknown> | null
   noManifest?: boolean
   stale?: boolean
   newFile?: boolean
@@ -442,7 +444,7 @@ async function start($: any, on: any, options: Options = {}) {
     }
     toolArgs.push(String(e.argv[5]))
     if (tool === 'dbt_docs_coverage') {
-      if (options.coverageError) return { value: { exitCode: 1, stdout: JSON.stringify({ status: 'error', output: options.coverageError, metadata: { success: false } }), stderr: '' } }
+      if (options.coverageError) return { value: { exitCode: 1, stdout: options.coverageErrorMeta === null ? options.coverageError : JSON.stringify({ status: 'error', output: options.coverageError, metadata: options.coverageErrorMeta ?? { success: false } }), stderr: '' } }
       const fromCheck = options.check && String(e.argv[5]).includes('.altimate-plugin')
       if (!fromCheck && options.check?.holdFirstEdit && ++firstReads === 1) {
         const answer = { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: 'coverage', metadata: options.coverage }), stderr: '' } }
@@ -2556,3 +2558,14 @@ test('a coverage read that failed is not repeated for the same manifest, and is 
   await clock.settle()
   expect(coverageReads(toolArgs)).toHaveLength(2)
 })
+
+for (const [what, coverageErrorMeta] of [['a CLI that crashed', null], ['a manifest dbt is still writing', { success: false, reason: 'manifest_busy' }]] as const) {
+  test(`${what} is not remembered as a failed coverage read: the next edit asks again`, async ($, on) => {
+    const { clock, toolArgs } = await start($, on, { manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverageError: 'it broke', coverageErrorMeta })
+    await $.tool.call(ORDERS_EDIT)
+    await clock.settle()
+    await $.tool.call(ORDERS_EDIT)
+    await clock.settle()
+    expect(coverageReads(toolArgs)).toHaveLength(2)
+  })
+}
