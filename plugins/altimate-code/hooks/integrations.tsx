@@ -8600,7 +8600,7 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
   const edited = await fsStatPending23.catch(() => null)
   const stale = !!edited && manifest.mtimeMs < edited.mtimeMs
   if (mine !== coverageSeq) return []
-  const asked: AskedCoverage | null = stale ? { file: normal(file.path), model, project } : null
+  const asked: AskedCoverage | null = stale ? { file: normalize(file.path), model, project } : null
   waiting = asked
   // Asked for before the check starts (the dbt helpers run after this feature in the edit phase), so it is not missed.
   if (asked) {
@@ -8617,13 +8617,13 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
   if (!readResult) {
     // The read is left to the edit's check: until it lands, the coverage shown of this model is from before this edit.
     if (asked && mine === coverageSeq && waiting === asked) {
-      await update($, docsAtom, prev => (prev?.coverage && prev.coverage.file === normal(file.path) && prev.coverage.root === project.root ? { ...prev, coverage: { ...prev.coverage, stale: true } } : prev ?? empty()))
+      await update($, docsAtom, prev => (prev?.coverage && prev.coverage.file === normalize(file.path) && prev.coverage.root === project.root ? { ...prev, coverage: { ...prev.coverage, stale: true } } : prev ?? empty()))
       await docsShowStatus($)
     }
     return []
   }
   if (asked) asked.answered = true
-  const view = { ...readResult.view, stale, file: normal(file.path) }
+  const view = { ...readResult.view, stale, file: normalize(file.path) }
   // A later edit (or its check's coverage) has set the coverage shown since this read began: it is not replaced.
   if (mine === coverageSeq && waiting === asked) {
     await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: view }))

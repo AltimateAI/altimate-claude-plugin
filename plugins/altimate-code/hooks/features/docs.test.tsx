@@ -2635,7 +2635,7 @@ kitTest('a second edit of a versioned model whose file is not named as its node 
   expect(await first.find({ type: 'Text', text: /orders: 1 of 1 columns documented/ })).toBeDefined()
   expect(await first.find({ type: 'Text', text: /from the manifest of before the last edit/ })).toBeUndefined()
   await first.unmount()
-  const second = $.tool.call(edit)
+  const second = $.tool.call({ ...edit, file_path: `${ROOT}/models/./marts//../marts/orders_v2.sql` })
   await clock.advance(10)
   const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented.*from the manifest of before the last edit/ })).toBeDefined()
