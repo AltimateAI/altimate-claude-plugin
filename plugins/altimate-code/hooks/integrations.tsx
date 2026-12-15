@@ -8280,30 +8280,40 @@ async function modelRef($: EngineInterface, project: Project, model: string, byF
   return (await modelLookup($, project, model, byFile, manifest, version)).ref
 }
 
-/** What modelRef answers, and whether it is a node the manifest lists (rather than the id dbt would give a model it does not). */
-async function modelLookup($: EngineInterface, project: Project, model: string, byFile: boolean, manifest: string, version: string | null): Promise<{ ref: string; listed: boolean }> {
-  if (!project.package) return { ref: model, listed: false }
-  const built = { ref: `model.${project.package}.${model}`, listed: false }
+/**
+ * What modelRef answers, whether it is a node the manifest lists (rather than the id dbt would give a model it does not),
+ * and whether that node carries compiled SQL. `readable` is false when the manifest could not be parsed, so nothing is known of its nodes.
+ */
+async function modelLookup($: EngineInterface, project: Project, model: string, byFile: boolean, manifest: string, version: string | null): Promise<{ ref: string; listed: boolean; compiled: boolean; readable: boolean }> {
+  if (!project.package) return { ref: model, listed: false, compiled: false, readable: false }
+  const built = { ref: `model.${project.package}.${model}`, listed: false, compiled: false, readable: false }
   try {
     const text = await $.fs.read(manifest)
     const nodes = (JSON.parse(text ?? '') as { nodes?: Record<string, ManifestModel> }).nodes ?? {}
+    const found = (id: string, listed = true) => ({ ref: id, listed, compiled: listed && hasCompiledSql(nodes[id]), readable: true })
+    const missing = { ...built, readable: true }
     const own = Object.entries(nodes).filter(([, node]) => node?.resource_type === 'model' && node.package_name === project.package)
     const stem = (node: ManifestModel) => (node.original_file_path ?? '').replace(/\.sql$/i, '').split('/').pop()
     if (byFile) {
       const files = own.filter(([, node]) => stem(node) === model)
-      if (files.length === 1) return { ref: files[0]![0], listed: true }
+      if (files.length === 1) return found(files[0]![0])
     }
     const named = own.filter(([, node]) => node.name === model)
     // A description read from one version is traced from that version's node; a manifest without it gives '' (no model).
     if (version !== null) {
       const id = named.find(([, node]) => node.version != null && String(node.version) === version)?.[0]
-      return { ref: id ?? '', listed: !!id }
+      return id ? found(id) : { ref: '', listed: false, compiled: false, readable: true }
     }
-    if (named.length <= 1) return named[0] ? { ref: named[0][0], listed: true } : built
-    return { ref: newestOf(named.map(([id, node]) => ({ ...node, unique_id: id })))!.unique_id!, listed: true }
+    if (named.length <= 1) return named[0] ? found(named[0][0]) : missing
+    return found(newestOf(named.map(([id, node]) => ({ ...node, unique_id: id })))!.unique_id!)
   } catch {
     return built
   }
+}
+
+function hasCompiledSql(node: ManifestModel | undefined): boolean {
+  const code = (node as { compiled_code?: unknown; compiled_sql?: unknown } | undefined)
+  return [code?.compiled_code, code?.compiled_sql].some(one => typeof one === 'string' && one.trim() !== '')
 }
 
 /** The dbt project the file is a model file of: its closest dbt_project.yml above it, and the file under one of that project's model folders. */
@@ -8520,12 +8530,30 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   return lines
 }
 
-/** The model's documentation coverage as `manifest` has it; a line for Claude when the tool is missing; null when it could not be read. */
-async function coverageOf($: EngineInterface, project: Project, model: string, manifest: string, until: number): Promise<{ view: DocsCoverageView; star: boolean } | { line: string } | null> {
-  const result = await runTool($, 'dbt_docs_coverage', { model: await modelRef($, project, model, true, manifest), manifest_path: manifest }, { until, cliOnly: true }).catch(() => null)
+// Coverage reads the tool answered with a failure, by manifest path, the manifest's mtime and the model: the same manifest
+// gives the same answer, and a rewritten manifest (a new mtime) is asked again. Oldest entries go first past the cap.
+const failedCoverage = new Set<string>()
+const MAX_FAILED_COVERAGE = 200
+
+/**
+ * The model's documentation coverage as `manifest` has it; a line for Claude when the tool is missing; null when it could not be read.
+ * The tool is not asked for a model the manifest does not list, for one without compiled SQL when `needCompiled`, or for a read it already failed on this manifest.
+ */
+async function coverageOf($: EngineInterface, project: Project, model: string, manifest: string, until: number, needCompiled = false): Promise<{ view: DocsCoverageView; star: boolean } | { line: string } | null> {
+  const lookup = await modelLookup($, project, model, true, manifest, null)
+  if (lookup.readable && (!lookup.listed || (needCompiled && !lookup.compiled))) return null
+  const fsStatPending25 = $.fs.stat(manifest)
+  const mtimeMs = (await fsStatPending25.catch(() => null))?.mtimeMs
+  const failedKey = mtimeMs === undefined ? null : `${manifest}\n${mtimeMs}\n${lookup.ref}`
+  if (failedKey && failedCoverage.has(failedKey)) return null
+  const result = await runTool($, 'dbt_docs_coverage', { model: lookup.ref, manifest_path: manifest }, { until, cliOnly: true }).catch(() => null)
   if (!result) return null
   const meta = result.metadata
   if (!result.ok || !meta || meta.success !== true) {
+    if (failedKey) {
+      if (failedCoverage.size >= MAX_FAILED_COVERAGE) failedCoverage.delete(failedCoverage.values().next().value!)
+      failedCoverage.add(failedKey)
+    }
     if (MISSING_TOOL.test(result.text) && !saidOldCoverage) {
       saidOldCoverage = true
       return { line: '◆ docs · this altimate-code has no dbt_docs_coverage: npm i -g @altimateai/altimate-code@0.12.14' }
@@ -8574,7 +8602,7 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
     later($, () => coverageAfterCheck($, asked, landed, cancel))
   }
   const nowMs = await $.clock.now()
-  const readResult = await coverageOf($, project, model, project.manifest, nowMs + ROUND_MS)
+  const readResult = await coverageOf($, project, model, project.manifest, nowMs + ROUND_MS, true)
   if (!readResult) return []
   if ('line' in readResult) return [readResult.line]
   const view = { ...readResult.view, stale }
@@ -9234,6 +9262,7 @@ export async function docsSessionStart($: EngineInterface, e: Args<'session.star
   waiting = null
   saidOldReach = false
   saidOldCoverage = false
+  failedCoverage.clear()
   applied.clear()
   note = null
   shownText.clear()
@@ -9265,6 +9294,7 @@ export async function docsSessionEnd($: EngineInterface, e: Args<'session.end'>)
   // A coverage read still running belongs to the conversation that ended (a /clear has no session start).
   waiting = null
   coverageSeq++
+  failedCoverage.clear()
 }
 
 /** This feature's line in the band, under the lineage line; null when there is nothing to say. */
