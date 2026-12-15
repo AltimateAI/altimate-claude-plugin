@@ -8580,7 +8580,8 @@ async function coverageOf($: EngineInterface, project: Project, model: string, m
 
 // The coverage shown came from a manifest older than the model's last edit: the check of that edit parses the
 // project again, and the coverage is read once more from the manifest it wrote. Null when nothing waits on one.
-let waiting: { file: string; model: string; project: Project } | null = null
+type AskedCoverage = { file: string; model: string; project: Project; answered?: boolean }
+let waiting: AskedCoverage | null = null
 // Counts the SQL edits whose coverage is read, and the sessions: only the newest edit's first read may set the coverage shown.
 let coverageSeq = 0
 
@@ -8598,7 +8599,7 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
   const edited = await fsStatPending23.catch(() => null)
   const stale = !!edited && manifest.mtimeMs < edited.mtimeMs
   if (mine !== coverageSeq) return []
-  const asked = stale ? { file: normal(file.path), model, project } : null
+  const asked: AskedCoverage | null = stale ? { file: normal(file.path), model, project } : null
   waiting = asked
   // Asked for before the check starts (the dbt helpers run after this feature in the edit phase), so it is not missed.
   if (asked) {
@@ -8613,6 +8614,7 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
     return ['◆ docs · this altimate-code has no dbt_docs_coverage: npm i -g @altimateai/altimate-code@0.12.14']
   }
   if (!readResult) return []
+  if (asked) asked.answered = true
   const view = { ...readResult.view, stale }
   // A later edit (or its check's coverage) has set the coverage shown since this read began: it is not replaced.
   if (mine === coverageSeq && waiting === asked) {
@@ -8630,12 +8632,19 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
 }
 
 /** Once the edit's check ran its model, the coverage shown from before that edit is read again from the check's manifest. */
-async function coverageAfterCheck($: EngineInterface, asked: { file: string; model: string; project: Project }, check: Promise<CheckLanded | null>, cancel: () => void) {
+async function coverageAfterCheck($: EngineInterface, asked: AskedCoverage, check: Promise<CheckLanded | null>, cancel: () => void) {
   const landed = await within($, CHECK_WAIT_MS, check)
   // A wait that ran out leaves nothing behind.
-  if (!landed) return cancel()
+  if (!landed) cancel()
   if (waiting !== asked) return
   const nowMs = await $.clock.now()
+  if (!landed) {
+    // The edit's model did not compile or was not checked, and its first read was left to that check: the columns the project's manifest lists are the only answer left.
+    if (asked.answered || !dbtModsEnabled) return
+    const listed = await coverageOf($, asked.project, asked.model, asked.project.manifest, nowMs + RECHECK_MS)
+    if (waiting === asked && listed) await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: { ...listed.view, stale: true } }))
+    return
+  }
   const readResult = await coverageOf($, asked.project, asked.model, landed.manifest, nowMs + RECHECK_MS)
   // The plugin's next dbt run rewrites that manifest: an answer read from another run's is not this edit's.
   const fsStatPending24 = $.fs.stat(landed.manifest)
@@ -9215,7 +9224,7 @@ export function docsRegister(on: On, context: FeatureContext) {
           <Text dimColor>
             {coverage.model}: {coverage.documented} of {coverage.total} columns documented ({coverage.percent}%)
             {coverage.missing.length ? ` · no description: ${coverage.missing.slice(0, MAX_NAMES).join(', ')}` : ''}
-            {coverage.stale ? ' · from the manifest of before the last edit (the edit\'s check reads it again)' : ''}
+            {coverage.stale ? ' · from the manifest of before the last edit (the next check reads it again)' : ''}
           </Text>
         ) : null}
         {groups.length === 0 ? <Text dimColor>{note ?? 'No description to copy: when Claude writes a column description, the downstream columns that carry the same value are listed here; /propagate model.column does it for any column.'}</Text> : null}

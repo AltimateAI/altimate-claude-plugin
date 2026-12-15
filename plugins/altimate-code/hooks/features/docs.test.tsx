@@ -2608,9 +2608,22 @@ kitTest('after the check, a model its manifest does not list is not asked for, a
   expect(coverageReads(toolArgs)).toHaveLength(1)
 })
 
-test('a model with only compiled_sql, as older dbt writes it, counts as compiled', async ($, on) => {
+kitTest('an edit whose check fails falls back to the columns the project manifest lists, marked as from before the edit', { options: { dbt_mods: true } }, async ($, on) => {
+  // No `check`: dbt show fails for the model.
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: { ...ORDERS_COVERAGE, source: 'manifest_columns' } })
+  await $.tool.call(ORDERS_EDIT)
+  expect(coverageReads(toolArgs)).toEqual([])
+  await clock.settle()
+  expect(coverageReads(toolArgs).map(args => args.manifest_path)).toEqual([MANIFEST_PATH])
+  const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented \(100%\).*from the manifest of before the last edit/ })).toBeDefined()
+  await ui.unmount()
+})
+
+kitTest('a model with only compiled_sql, as older dbt writes it, counts as compiled: it is asked for before the check, and a failed check does not ask again', { options: { dbt_mods: true } }, async ($, on) => {
   const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode({ compiled_sql: 'select 1 as order_id' }), coverage: ORDERS_COVERAGE })
   await $.tool.call(ORDERS_EDIT)
+  expect(coverageReads(toolArgs)).toHaveLength(1)
   await clock.settle()
   expect(coverageReads(toolArgs)).toHaveLength(1)
 })
