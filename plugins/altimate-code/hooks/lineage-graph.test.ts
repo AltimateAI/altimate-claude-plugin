@@ -18,11 +18,14 @@ import {
   type Segment,
   severityOf,
   subgraph,
+  svgColumns,
   toSvg,
   touchedColumns,
   upstreamArt,
+  walkTargets,
   warehouseEdges,
 } from './lineage-graph'
+import { cells } from './query-wide'
 
 const model = (name: string, deps: string[], extra: Record<string, unknown> = {}) => ({
   resource_type: 'model',
@@ -63,6 +66,22 @@ export const MANIFEST = {
 
 const text = (rows: Segment[][]) => rows.map(row => row.map(one => one.text).join('').trimEnd())
 
+test('a narrow pane keeps names of twelve characters or fewer whole', () => {
+  const graph = buildGraph(MANIFEST)
+  const rows = text(upstreamArt(graph, 'model.shop.fct_orders', false, 20))
+  expect(rows.join('\n')).toContain('stg_payments')
+})
+
+test('a folded upstream list says which key unfolds it, bracket included', () => {
+  const nodes: Record<string, unknown> = { 'model.p.big': { resource_type: 'model', name: 'big', depends_on: { nodes: [] as string[] } } }
+  for (let i = 0; i < 6; i++) {
+    nodes[`model.p.parent_${i}`] = { resource_type: 'model', name: `parent_${i}`, depends_on: { nodes: [] } }
+    ;(nodes['model.p.big'] as any).depends_on.nodes.push(`model.p.parent_${i}`)
+  }
+  const rows = text(upstreamArt(buildGraph({ nodes } as any), 'model.p.big'))
+  expect(rows).toContain('+2 more upstream · press [ to show all')
+})
+
 test('upstream brackets each parent’s parents into it, and the parents into the model', () => {
   const graph = buildGraph(MANIFEST)
   expect(text(upstreamArt(graph, 'model.shop.fct_orders'))).toEqual([
@@ -91,6 +110,90 @@ test('downstream shows three children with what reads them, the rest folded unti
   const exposure = downstreamArt(graph, 'model.shop.fct_orders')[0]!.find(one => one.text === '◆ Exec Revenue')
   expect(exposure?.color).toBe('suggestion')
   expect(text(downstreamArt(graph, 'model.shop.rpt_a'))).toEqual(['■ rpt_a nothing reads this model'])
+})
+
+test('a narrow pane cuts a long downstream name as it cuts an upstream one, and leaves a wide pane alone', () => {
+  const nodes = { 'model.shop.base': model('base', []), 'model.shop.a_very_long_downstream_model_name': model('a_very_long_downstream_model_name', ['base']) }
+  const graph = buildGraph({ nodes, sources: {}, exposures: {} })
+  expect(text(downstreamArt(graph, 'model.shop.base'))).toEqual(['■ base ─▶ a_very_long_downstream_model_name'])
+  expect(text(downstreamArt(graph, 'model.shop.base', false, 100))).toEqual(['■ base ─▶ a_very_long_downstream_model_name'])
+  const narrow = text(downstreamArt(graph, 'model.shop.base', false, 24))
+  expect(narrow).toEqual(['■ base ─▶ a_very_long_d…'])
+  expect(cells(narrow[0]!)).toBeLessThanOrEqual(24)
+})
+
+test('every downstream row fits a narrow pane, grandchildren, several dashboards and the folded row included', () => {
+  const nodes: Record<string, unknown> = { 'model.shop.base': model('base', []) }
+  const exposures: Record<string, unknown> = {}
+  for (const kid of ['child_number_one', 'child_number_two', 'child_three', 'child_four', 'child_five']) nodes[`model.shop.${kid}`] = model(kid, ['base'])
+  for (const grand of ['grandchild_alpha', 'grandchild_beta']) nodes[`model.shop.${grand}`] = model(grand, ['child_number_one'])
+  nodes['model.shop.only_grand'] = model('only_grand_child_model_name', ['child_number_two'])
+  for (const one of ['alpha', 'beta', 'gamma'])
+    exposures[`exposure.shop.${one}`] = { resource_type: 'exposure', name: one, label: `Dashboard ${one} with a long label`, depends_on: { nodes: ['model.shop.child_number_one', 'model.shop.child_three'] } }
+  const graph = buildGraph({ nodes, sources: {}, exposures })
+  for (const expanded of [false, true]) {
+    for (const width of [24, 30, 36, 44, 60, 80]) {
+      for (const row of text(downstreamArt(graph, 'model.shop.base', expanded, width))) expect(cells(row)).toBeLessThanOrEqual(width)
+    }
+  }
+  // Roomy enough, nothing is cut.
+  expect(text(downstreamArt(graph, 'model.shop.base', false, 200))[0]).toContain('◆ Dashboard alpha with a long label')
+})
+
+test('a downstream row fits any width from 1 up, the focus name and then the arrow dropped before the child is cut', () => {
+  const graph = buildGraph({ nodes: { 'model.shop.base': model('base', []), 'model.shop.a': model('a', ['base']), 'model.shop.b': model('b', ['base']) }, sources: {}, exposures: {} })
+  const alone = buildGraph({ nodes: { 'model.shop.base': model('base', []) }, sources: {}, exposures: {} })
+  const one = buildGraph({ nodes: { 'model.shop.base': model('base', []), 'model.shop.a': model('a', ['base']) }, sources: {}, exposures: {} })
+  for (let width = 1; width <= 12; width++) {
+    for (const g of [one, graph, alone]) for (const row of text(downstreamArt(g, 'model.shop.base', false, width))) expect(cells(row)).toBeLessThanOrEqual(width)
+  }
+  expect(text(downstreamArt(one, 'model.shop.base', false, 7))).toEqual(['■ ─▶ a'])
+  expect(text(downstreamArt(one, 'model.shop.base', false, 4))).toEqual(['■ a'])
+  expect(text(downstreamArt(one, 'model.shop.base', false, 1))).toEqual(['a'])
+})
+
+test('a downstream row is budgeted in terminal cells, the focus name, a wide dashboard label and a long ASCII focus included', () => {
+  // Four CJK characters are eight cells but length 4: a length budget draws this row at 25 cells in a 24 cell pane.
+  const wide = buildGraph({
+    nodes: { 'model.shop.base': model('base', []), 'model.shop.a': model('a', ['base']) },
+    sources: {},
+    exposures: { 'exposure.shop.x': { resource_type: 'exposure', name: 'x', label: '漢漢漢漢', depends_on: { nodes: ['model.shop.a'] } } },
+  })
+  const row = text(downstreamArt(wide, 'model.shop.base', false, 24))
+  expect(row).toHaveLength(1)
+  expect(cells(row[0]!)).toBeLessThanOrEqual(24)
+  expect(row[0]).toContain('…')
+  // A focus name that alone would fill the pane is cut too, and every row of it keeps to the same budget.
+  const long = 'a_focus_model_with_a_very_long_name_indeed'
+  const nodes: Record<string, unknown> = { [`model.shop.${long}`]: model(long, []) }
+  for (const kid of ['kid_one', 'kid_two', 'kid_three']) nodes[`model.shop.${kid}`] = model(kid, [long])
+  nodes['model.shop.grand'] = model('grand', ['kid_one'])
+  const graph = buildGraph({ nodes, sources: {}, exposures: {} })
+  for (const width of [12, 16, 24, 30, 44]) {
+    for (const expanded of [false, true]) {
+      const rows = text(downstreamArt(graph, `model.shop.${long}`, expanded, width))
+      expect(rows.length).toBeGreaterThan(1)
+      for (const one of rows) expect(cells(one)).toBeLessThanOrEqual(width)
+    }
+  }
+  expect(text(downstreamArt(graph, `model.shop.${long}`, false, 24))[0]!.startsWith('■ a_focus_m… ─▶ ')).toBe(true)
+  // Nothing reading the model: the one row is cut as well.
+  const alone = buildGraph({ nodes: { [`model.shop.${long}`]: model(long, []) }, sources: {}, exposures: {} })
+  for (const width of [10, 24, 80]) expect(cells(text(downstreamArt(alone, `model.shop.${long}`, false, width))[0]!)).toBeLessThanOrEqual(width)
+  // A pane that holds the whole name leaves it alone.
+  expect(text(downstreamArt(graph, `model.shop.${long}`, false, 200))[0]!.startsWith(`■ ${long} ─▶ kid_one`)).toBe(true)
+})
+
+test('a cut name never splits an emoji, whichever side it is on', () => {
+  const name = 'orders_😀😀😀😀😀😀😀😀😀😀😀😀'
+  const nodes = { 'model.shop.base': model('base', []), [`model.shop.${name}`]: model(name, ['base']), 'model.shop.top': model('top', [`model.shop.${name}`]) }
+  const graph = buildGraph({ nodes, sources: {}, exposures: {} })
+  for (const rows of [downstreamArt(graph, 'model.shop.base', false, 24), upstreamArt(graph, 'model.shop.top', false, 24)]) {
+    const cutName = rows.flat().find(one => one.node === `model.shop.${name}`)!.text
+    expect(cutName.endsWith('…')).toBe(true)
+    expect(cutName).not.toMatch(/[\ud800-\udbff]…$|^[^\ud800-\udbff]*[\udc00-\udfff]/)
+    expect([...cutName.slice(0, -1)].every(ch => ch === '😀' || /[\w]/.test(ch))).toBe(true)
+  }
 })
 
 test('impact counts over models and snapshots, with impact_analysis\' severity thresholds', () => {
@@ -289,6 +392,16 @@ test('the desktop SVG names every drawn node and escapes markup', () => {
   expect(toSvg(tricky, 'model.s.a<b')).toContain('a&lt;b')
 })
 
+test('a Jinja opener inside a string or a comment of a select list is text', () => {
+  expect([...selectItems("select '{{' as marker, a from t").keys()]).toEqual(['marker', 'a'])
+  expect([...selectItems('select a, -- {{ note\n b from t').keys()]).toEqual(['a', 'b'])
+})
+
+test('a Jinja expression inside a string of a select list is one block with its own quotes', () => {
+  expect([...selectItems("select '{{ '(' }}' as v, b from t").keys()]).toEqual(['v', 'b'])
+  expect([...selectItems("select '{{ ', ' }}' as v, b from t").keys()]).toEqual(['v', 'b'])
+})
+
 test('select items map each output name to its expression', () => {
   expect([...selectItems("select i.order_id, cast(x as date) d, sum(a) as total, coalesce(b, 0) b from t as o where k = ','").entries()]).toEqual([
     ['order_id', 'i.order_id'],
@@ -459,4 +572,98 @@ test('a column typed in another case counts the tests on that column', () => {
   expect(testsOnColumn(graph, m, 'REVENUE')).toBe(1)
   const quoted = buildGraph({ nodes: { [m]: { resource_type: 'model', name: 'orders' }, 'test.shop.nn': { resource_type: 'test', name: 'nn', column_name: '"Revenue"', attached_node: m, depends_on: { nodes: [m] } } } })
   expect(testsOnColumn(quoted, m, 'revenue')).toBe(1)
+})
+
+test('a model with raw_code and no compiled_code (a `dbt parse` manifest) is marked uncompiled; a compiled one, a source and a test are not', () => {
+  const graph = buildGraph({
+    nodes: {
+      'model.shop.parsed': { resource_type: 'model', name: 'parsed', raw_code: 'select 1' },
+      'model.shop.compiled': { resource_type: 'model', name: 'compiled', raw_code: 'select 1', compiled_code: 'select 1' },
+      'model.shop.old': { resource_type: 'model', name: 'old', raw_code: 'select 1', compiled_sql: 'select 1' },
+      'test.shop.nn': { resource_type: 'test', name: 'nn', raw_code: 'select 1' },
+    },
+    sources: { 'source.shop.raw.orders': { resource_type: 'source', name: 'orders' } },
+  })
+  expect(graph.nodes['model.shop.parsed']!.uncompiled).toBe(true)
+  for (const id of ['model.shop.compiled', 'model.shop.old', 'test.shop.nn', 'source.shop.raw.orders']) expect(graph.nodes[id]!.uncompiled).toBeUndefined()
+})
+
+test('the Svg leaves out a level with nothing on it: a model with no downstream is narrower than the full five levels', () => {
+  const a = 'model.shop.a'
+  const b = 'model.shop.b'
+  const graph = buildGraph({
+    nodes: {
+      [a]: { resource_type: 'model', name: 'a' },
+      [b]: { resource_type: 'model', name: 'b', depends_on: { nodes: [a] } },
+    },
+  })
+  const width = (id: string) => Number(/width="(\d+)"/.exec(toSvg(graph, id))![1])
+  // b has one parent and nothing downstream: the two empty levels beside it are not drawn.
+  const leaf = svgColumns(graph, b)
+  expect(leaf.every(column => column.length > 0)).toBe(true)
+  expect(leaf.length).toBeLessThan(5)
+  expect(width(b)).toBe(170 * leaf.length + 20)
+  expect(width(a)).toBe(170 * svgColumns(graph, a).length + 20)
+})
+
+test('the downstream walk visits siblings in the order the graph draws them, not by name or reach', () => {
+  const graph = {
+    nodes: Object.fromEntries(['m', 'zebra', 'alpha', 'leaf'].map(id => [id, { id, name: id, type: 'model' }])),
+    parents: { zebra: ['m'], alpha: ['m'], leaf: ['alpha'] },
+    children: { m: ['zebra', 'alpha'], alpha: ['leaf'] },
+  } as any
+  expect(walkTargets(graph, 'm', 'down').map(node => node.name)).toEqual(['zebra', 'alpha'])
+})
+
+test('a collation or time zone operand is no implicit alias of a select item', () => {
+  expect([...selectItems('select name collate nocase, ts at time zone tz, nick n from t').keys()]).toEqual(['n'])
+})
+
+test('an operand keyword is an alias only where no operator precedes it', () => {
+  const names = (sql: string) => [...selectItems(sql).keys()]
+  expect(names('select zone tz from t')).toEqual(['tz'])
+  expect(names('select collate c from t')).toEqual(['c'])
+  expect(names('select escape e from t')).toEqual(['e'])
+  expect(names('select t . zone tz from t')).toEqual(['tz'])
+  expect(names('select x at time zone tz, x collate nocase, a like b escape e from t')).toEqual([])
+})
+
+test('nested array literals stay one select item each', () => {
+  const names = (sql: string) => [...selectItems(sql).keys()]
+  expect(names('select [NULL, [2,3]] as a, 7 as b')).toEqual(['a', 'b'])
+  expect(names('select [ [1,2], [3,4] ] as matrix, 5 as keep')).toEqual(['matrix', 'keep'])
+  expect(names('select [/*c*/[1,2],[3,4]] as matrix, 5 as keep')).toEqual(['matrix', 'keep'])
+})
+
+test('a qualified column named like an operand keyword keeps its alias', () => {
+  for (const word of ['zone', 'collate', 'to', 'escape']) {
+    expect([...selectItems(`select t.${word} x from t`).keys()]).toEqual(['x'])
+  }
+})
+
+test('on a bracket-quoting adapter every [ opens a name whose contents stay hidden', () => {
+  for (const kw of ['select', 'SELECT', 'Select']) {
+    expect([...selectItems(`${kw} [from phantom] x, [a, b(] y FROM t`, true).keys()]).toEqual(['x', 'y'])
+  }
+  expect([...selectItems('select a from t where [name] like [pattern(] and [x] between [from phantom] and [upper]', true).keys()]).toEqual(['a'])
+  expect([...selectItems('select [a[b] as c, d as e from t', true).keys()]).toEqual(['c', 'e'])
+})
+
+test('on any other adapter a [ is an array or a subscript, so its commas and subqueries stay inside one item', () => {
+  expect([...selectItems('select ARRAY[ [1], [(select max(i) from indices)] ] as v from t').keys()]).toEqual(['v'])
+  expect([...selectItems('select arr[1] as p, x.y [2] as q, arr [(select max(i) from idx)] as r from t').keys()]).toEqual(['p', 'q', 'r'])
+})
+
+test('a manifest from a bracket-quoting adapter marks its graph, and a touched column is found through [ ] names there only', () => {
+  expect(buildGraph({ metadata: { adapter_type: 'sqlserver' }, nodes: {} }).brackets).toBe(true)
+  expect(buildGraph({ metadata: { adapter_type: 'duckdb' }, nodes: {} }).brackets).toBeUndefined()
+  expect(buildGraph({ nodes: {} }).brackets).toBeUndefined()
+  const before = ['select [a[b] as c,\n d as e from t']
+  const after = ['select [a[b] as c,\n d + 1 as e from t']
+  expect(touchedColumns(before, after, ['c', 'e'], true)).toEqual(['e'])
+})
+
+test('a config hook holding its own {{ }} gives no select items', () => {
+  const sql = '{{ config(post_hook="insert into {{ this }} select audit_col, other_col from x") }}\nselect order_id, amount from t'
+  expect([...selectItems(sql).keys()]).toEqual(['order_id', 'amount'])
 })

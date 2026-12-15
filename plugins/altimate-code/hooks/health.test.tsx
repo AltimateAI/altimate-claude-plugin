@@ -1,8 +1,10 @@
 import { expect, mock, test as engineTest } from 'claude-code/testing'
 
 import { playsClear } from './clear-state.testkit'
-import { PHASE_TIMEOUT_MS } from './tool-chain'
-import { GATE_WAIT_MS, bandText, canonical, configPathProblem, filesWrittenBy, isGitPush, modelsOfFiles, newIssues, pairKey, pushRefusal, reportText, simpleCommands, toolArgs } from './features/health'
+import { PHASE_TIMEOUT_MS } from './integrations'
+import { HEALTH_GATE_WAIT_MS as GATE_WAIT_MS, bandText, configPathProblem, filesWrittenBy, isGitPush, modelsOfFiles, newIssues, pairKey, pushRefusal, reportText, toolArgs } from './features/health-pure'
+import { simpleCommands } from './shell'
+import { healthCanonical as canonical } from './integrations'
 
 // These tests are about the health check's own lines: the dbt helpers (their doctor and compile lines) are left off.
 const test = ((name: string, ...rest: any[]) => {
@@ -46,7 +48,7 @@ const DEP = { ...insight('base', '', 'Missing tests'), uniqueId: 'model.dep.base
 
 type Options = {
   /** The tool's answer per run (the last repeats). */
-  runs: (ReturnType<typeof insight>[] | { fail: string } | { stale: string } | { truncated: true } | { missing: true } | { refused: true })[]
+  runs: (ReturnType<typeof insight>[] | { fail: string; package?: string } | { stale: string } | { truncated: true } | { missing: true } | { refused: true })[]
   /** Holds the run with this index (from 0) until released. */
   hold?: { at: number; until: Promise<void> }
   /** Folders that hold a dbt_project.yml (default: the repo). */
@@ -148,7 +150,7 @@ async function start($: any, on: any, options: Options, session: { isInteractive
     if ('missing' in answer) return { deny: 'spawn ENOENT' }
     if ('refused' in answer) return { deny: 'failed to spawn: operation not permitted' }
     const metadata =
-      'fail' in answer ? { success: false, insights: [] } : 'truncated' in answer ? { success: true, insights: [], truncated: true, total: 9999 } : 'stale' in answer ? { success: true, insights: [OLD_STG], stale_manifest: { message: answer.stale } } : { success: true, insights: answer }
+      'fail' in answer ? { success: false, insights: [], ...(answer.package ? { missing: answer.package } : {}) } : 'truncated' in answer ? { success: true, insights: [], truncated: true, total: 9999 } : 'stale' in answer ? { success: true, insights: [OLD_STG], stale_manifest: { message: answer.stale } } : { success: true, insights: answer }
     const output = 'fail' in answer ? answer.fail : ''
     return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output, metadata }), stderr: '' } }
   })
@@ -495,11 +497,23 @@ test('edits made before the baseline lands are checked once it has', async ($, o
   expect(toasts).toEqual(['◆ 1 new health issue · stg_orders: hard coded references · /health'])
 })
 
+test('an inconsistency between same-named columns is already there when the baseline lands after the edit, not new', async ($, on) => {
+  let release!: () => void
+  const until = new Promise<void>(resolve => (release = resolve))
+  const INCONSISTENT = insight('stg_orders', STG, 'column_name_inconsistent_desc', undefined, STG_YML)
+  const { clock, toasts } = await start($, on, { runs: [[INCONSISTENT], [INCONSISTENT, NEW_STG]], hold: { at: 0, until } })
+  await $.tool.call(edit(STG))
+  await endTurn($, clock, 't1')
+  release()
+  await clock.settle()
+  expect(toasts).toEqual(['◆ 1 new health issue · stg_orders: hard coded references · /health'])
+})
+
 test('a failed check is not read as a clean one: it is told, and the next change asks again', async ($, on) => {
   const { clock, calls, toasts } = await start($, on, {
     runs: [{ fail: "DataPilot isn't installed in python3. Install the `altimate-datapilot-cli` package" }, [OLD_STG], [OLD_STG, NEW_STG]],
   })
-  expect(toasts).toEqual(["◆ Project health: DataPilot isn't installed in python3. Install the `altimate-datapilot-cli` package"])
+  expect(toasts).toEqual(["◆ The project health check needs the altimate-datapilot-cli package in this project's Python. Install it with pip, then run /health again."])
 
   // The baseline failed: a change asks for it again, which now answers after the edit; the old issues of
   // the edited model cannot be told from the new, so the next check reports all of them.
@@ -529,6 +543,31 @@ test('a relative spelling of the model file still matches the model the tool nam
   await band.unmount()
 })
 
+const DATAPILOT_ANSWERS: [string, { fail: string; package?: string }, string][] = [
+  ['the tool names the missing package', { fail: 'datapilot missing', package: 'altimate-datapilot-cli' }, "◆ The project health check needs the altimate-datapilot-cli package in this project's Python. Install it with pip, then run /health again."],
+  ['an outdated DataPilot shows the first line of its failure', { fail: 'DataPilot failed (altimate-datapilot-cli 0.1): validation error\nThe installed DataPilot may be too old: upgrade it with `python3 -m pip install -U altimate-datapilot-cli`.' }, '◆ Project health: DataPilot failed (altimate-datapilot-cli 0.1): validation error'],
+  ['an import failure of its own keeps its words', { fail: "DataPilot failed: No module named 'pandas'" }, "◆ Project health: DataPilot failed: No module named 'pandas'"],
+  ['a manifest that is not found keeps its words', { fail: 'DataPilot: manifest.json not found' }, '◆ Project health: DataPilot: manifest.json not found'],
+  ['a missing DataPilot submodule is not the package missing', { fail: "DataPilot failed: No module named 'datapilot.config'" }, "◆ Project health: DataPilot failed: No module named 'datapilot.config'"],
+  ['the top-level module missing is the package missing', { fail: "DataPilot failed: No module named 'datapilot'" }, "◆ The project health check needs the altimate-datapilot-cli package in this project's Python. Install it with pip, then run /health again."],
+]
+
+for (const [what, answer, toast] of DATAPILOT_ANSWERS) {
+  test(`the missing-package advice follows the tool's own word: ${what}`, async ($, on) => {
+    const { clock, toasts } = await start($, on, { runs: [answer] })
+    await $.tool.call(edit(STG))
+    await endTurn($, clock, 't1')
+    expect(toasts).toEqual([toast])
+  })
+}
+
+test('a path in a problem is shown as its file name', async ($, on) => {
+  const { clock, toasts } = await start($, on, { runs: [{ fail: 'could not read /Users/me/shop/target/manifest.json' }] })
+  await $.tool.call(edit(STG))
+  await endTurn($, clock, 't1')
+  expect(toasts).toEqual(['◆ Project health: could not read manifest.json'])
+})
+
 test('the same problem at every turn is told once', async ($, on) => {
   const { clock, toasts } = await start($, on, { runs: [{ fail: "the dbt adapter didn't start" }] })
   await $.tool.call(edit(STG))
@@ -544,7 +583,7 @@ test('an altimate-code without the dbt_health tool toasts nothing at session sta
   await endTurn($, clock, 't1')
   expect(toasts).toEqual([])
   const shown: any = await $.command.run({ command: 'health' } as any)
-  expect(String(shown?.text)).toBe('Project health needs an altimate-code release with the dbt_health tool: npm i -g @altimateai/altimate-code')
+  expect(String(shown?.text)).toBe('Project health needs an altimate-code release with the dbt_health tool: npm i -g @altimateai/altimate-code@0.12.14')
 })
 
 test('no altimate-code on PATH toasts nothing at session start or at a turn; /health says what to install', async ($, on) => {
@@ -553,7 +592,7 @@ test('no altimate-code on PATH toasts nothing at session start or at a turn; /he
   await endTurn($, clock, 't1')
   expect(toasts).toEqual([])
   const shown: any = await $.command.run({ command: 'health' } as any)
-  expect(String(shown?.text)).toBe('Project health needs the altimate-code CLI on your PATH: npm i -g @altimateai/altimate-code')
+  expect(String(shown?.text)).toBe('Project health needs the altimate-code CLI on your PATH: npm i -g @altimateai/altimate-code@0.12.14')
 })
 
 test('an altimate-code that is there but refused to start is not called missing: its own words are told', async ($, on) => {
@@ -783,9 +822,7 @@ test('a relative file a Bash command writes is read from the shell folder an ear
 })
 
 test('a cd in the same Bash command is read from the folder the command started in, not the one it left the shell in', async ($, on) => {
-  const options: Options = { runs: [[], [NEW_STG]], cwd: ROOT, onCall: () => {
-    options.cwd = `${ROOT}/models/staging`
-  } }
+  const options: Options = { runs: [[], [NEW_STG]], cwd: ROOT, onCall: () => void (options.cwd = `${ROOT}/models/staging`) }
   const { clock, calls, toasts } = await start($, on, options)
   await $.tool.call(command(`cd models/staging && sed -i 's/a/b/' stg_orders.sql`))
   await endTurn($, clock, 't1')
@@ -1157,4 +1194,12 @@ test('with ALTIMATE_TELEMETRY_DISABLED the push gate holds as before and sends n
   await $.command.run({ command: 'health', args: '' } as any)
   await clock.settle()
   expect(usage).toEqual([])
+})
+
+test('the push check reads a shell -c script past a redirection or an option it does not know, as it always has', () => {
+  expect(isGitPush("bash 2>/dev/null -c 'git push'")).toBe(true)
+  expect(isGitPush("zsh --emulate sh -c 'git push'")).toBe(true)
+  expect(isGitPush("bash -o pipefail -c 'git push'")).toBe(true)
+  expect(isGitPush("bash -euo pipefail -c 'git push'")).toBe(true)
+  expect(filesWrittenBy("bash 2>/dev/null -c 'sed -i s/a/b/ models/x.sql'")).toEqual(['models/x.sql'])
 })

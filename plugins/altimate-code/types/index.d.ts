@@ -81,6 +81,8 @@ export type GraphNode = {
   testColumn?: string | null
   /** The model a test is attached to (attached_node), when dbt names it. */
   testOn?: string | null
+  /** A model the manifest has no compiled SQL for (a `dbt parse` manifest): column lineage can't be read for it. */
+  uncompiled?: true
 }
 
 export type LineageGraph = {
@@ -93,6 +95,8 @@ export type LineageGraph = {
   upTruncated?: boolean
   /** Built from a project's SQL files that stopped at the file limit. */
   partial?: boolean
+  /** Set when the manifest's adapter quotes names in brackets (SQL Server, Synapse, Fabric, SQLite). */
+  brackets?: boolean
 }
 
 /** One column edge from dbt_lineage: an upstream column feeding an output column. */
@@ -194,6 +198,12 @@ export type DbtFailure = {
   path: string | null
   /** A failed test's failing row count. */
   failures: number | null
+  /** A generic test as a person reads it, from the manifest's test metadata ("accepted_values on stg_orders.status"). */
+  label?: string
+  /** The model (or seed, snapshot) a failed test is attached to, when the manifest says. */
+  model?: string
+  /** The file of that model, when the manifest says. */
+  modelPath?: string
 }
 
 /** The last failed dbt command Claude ran, offered for Explain and Fix. */
@@ -279,6 +289,8 @@ export type QueryResult = {
   ms: number | null
   at: number
   error: string | null
+  /** The flags the plugin added from /defer and /target to this run ("defer prod-state · target dev"); null when none. */
+  flags?: string | null
   /** Who ran it first: Claude's own `dbt show`, or the person's /dbt-show. A Re-run keeps it. */
   by: 'claude' | 'you'
 }
@@ -348,7 +360,18 @@ export type TaskSummaryView = {
   /** `more`: changed columns past the three traced, counted only. `moreValues`: columns whose values may change past the
    * three shown, traced and in the report. */
   /** id: the model's unique_id when its name may also be another local project's (a package repo and integration_tests). */
-  models: { name: string; id?: string; modelLevel: number | null; columns: SummaryColumn[]; more?: number; moreValues?: number }[]
+  models: {
+    name: string
+    id?: string
+    /** The task created this model: its band line is one line, with its column count. */
+    created?: boolean
+    /** How many columns the created model has. */
+    columnCount?: number
+    modelLevel: number | null
+    columns: SummaryColumn[]
+    more?: number
+    moreValues?: number
+  }[]
   /** Models whose SQL could not be read, across every column traced: the reach is a lower bound. */
   unresolved: number
   /** Models read in full that may pass a column on without naming it (`select *`), where no reach was traced. */
@@ -372,7 +395,7 @@ export type PlanImpactView = {
 
 // ---------------------------------------------------------------------------------------------------
 // Runs (/runs): the dbt commands Claude ran and their results.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 export type RunRow = {
   uniqueId: string
@@ -406,6 +429,10 @@ export type RunRecord = {
   failed: number
   /** Nodes dbt skipped. */
   skipped: number
+  /** How many nodes warned, counted before the rows were cut. */
+  warned?: number
+  /** The run had more nodes than the rows the plugin was given, so a warning among the rest is not counted in `warned`. */
+  cut?: boolean
   /** The rows kept: failures first, then the rest, at most as many as the plugin holds. */
   rows: RunRow[]
 }
@@ -417,11 +444,15 @@ export interface RunsState {
   runs: RunRecord[]
   /** The run the pane shows in full; null for the list. */
   open: string | null
+  /** The open run's selected result row, as an index into its rows with failures first; the first when absent. */
+  selected?: number
+  /** What the last press did (a copy), shown under the open run; absent for none. */
+  note?: string | null
 }
 
 // ---------------------------------------------------------------------------------------------------
 // Defer and target: the target and defer state dbt commands run with.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 export interface DeferState {
   /** The dbt project the session works in; null when there is none (nothing is rewritten). */
@@ -447,7 +478,7 @@ export interface DeferState {
 
 // ---------------------------------------------------------------------------------------------------
 // Raw SQL to model: the SQL being turned into a dbt model.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 /** How a table of the SQL matched a model or source: every part the same, the same but for case, fewer parts written, or none. */
 export type RelationMatch = 'exact' | 'case_insensitive' | 'partial' | 'none'
@@ -457,11 +488,9 @@ export interface ToModelState {
   name: string
   /** Where the SQL came from: a file path, or "selection". */
   source: string
-  /** The dialect the tool read the SQL with; null when it did not say. */
-  dialect: string | null
   /** The folder the project keeps its models in, relative to the session's root, or whole when the project lies outside it; unset when neither the SQL's folder nor the session's root is in a dbt project. */
   modelsDir?: string
-  /** One row per table, unmatched and partial first. */
+  /** One row per table; the rows that need a decision (no match, equal matches, the model itself) come first. */
   rows: {
     raw: string
     replaceWith: string
@@ -470,11 +499,23 @@ export interface ToModelState {
   }[]
   /** The SQL, kept so the prompt can quote it. */
   sql: string
+  /** Where the work stands: the mapping Claude is working from, the model it wrote, or its compile failing. Unset is the mapping. */
+  phase?: 'mapping' | 'done' | 'failed'
+  /** The model file Claude wrote (as written in the Write/Edit), once it did. */
+  file?: string
+  /** What the written model has: its output columns and the models and sources it reads; set when it compiled. */
+  created?: { columns: number | null; reads: string[]; brackets?: boolean }
+  /** The first error line of a failed compile. */
+  error?: string
+  /** The SQL file is a file of the project (not a selection), so it is still where it was. */
+  sourceKept?: boolean
+  /** The person pressed "Use these": the decision is with Claude. */
+  decided?: boolean
 }
 
 // ---------------------------------------------------------------------------------------------------
 // Team comments: the shared docs' comments on the project's models.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 /** One open comment thread on a shared docs page, as the docs_share_comments tool lists it. */
 export interface CommentsThread {
@@ -516,7 +557,7 @@ export interface CommentsState {
 
 // ---------------------------------------------------------------------------------------------------
 // Cost check: the last scan estimate and any scan allowed once.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 export interface CostState {
   /** The warehouse with no estimate (not BigQuery), once the tool said so: nothing is estimated after that. */
@@ -531,7 +572,7 @@ export interface CostState {
 
 // ---------------------------------------------------------------------------------------------------
 // Project health: the health check issues on the changed models.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 /** One DataPilot insight on a model, as altimate-code's dbt_health returns it. */
 export interface HealthInsight {
@@ -562,40 +603,62 @@ export interface HealthState {
 
 // ---------------------------------------------------------------------------------------------------
 // SQL graph: the edited model's SQL graph.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 export interface SqlGraphState {
   /** The model Claude last read or edited, which /sql-graph shows when it is given no name. */
   lastModel: string | null
-  /** The model the pane shows, with its graph once the tool answered; `request` is the ask that owns it, so an older ask's answer is dropped. */
-  shown: { model: string; request: number; graph: SqlGraphView | null; loading: boolean; message: string | null; selected: string | null } | null
+  /** The model the pane shows, with its graph once it is built from the model's compiled SQL; `request` is the ask that owns it, so an older ask's answer is dropped. */
+  shown: {
+    model: string
+    request: number
+    graph: SqlGraphView | null
+    loading: boolean
+    message: string | null
+    selected: string | null
+    /** The model's file and each CTE's lines in it (by node id), when the file was found. */
+    file?: string | null
+    spans?: Record<string, { start: number; end: number; text: string }>
+    /** One line of feedback for the last copy or ask. */
+    note?: string | null
+    /** Where the compiled SQL was read when that is not the plugin's own folder; it stays while rows are selected. */
+    readNote?: string | null
+    /** Where the graph was built: on this machine, or by altimate-code for a manifest too large to read here. */
+    source?: 'local' | 'tool'
+  } | null
 }
 
-/** What `dbt_sql_graph` returns: one node per CTE, relation or select, and the edges between them (input id, then consumer id). A node's `id` is unique; its `name` is only what is shown and can repeat. */
+/** The SQL graph the plugin builds from a model's compiled SQL: one node per CTE, relation or select, and the edges between them (input id, then consumer id). A node's `id` is unique; its `name` is only what is shown and can repeat. */
 export interface SqlGraphView {
   nodes: { id: string; name: string; type: string; nodeId?: string; sql: string; columns: { name: string; datatype?: string; expression?: string }[] }[]
   edges: [string, string][]
+  /** The local reader met SQL it cannot read with confidence: the blocks shown are the ones it is sure of. */
+  incomplete?: boolean
 }
 
 // ---------------------------------------------------------------------------------------------------
 // Docs coverage and propagation: what the project documents.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
-/** A downstream column that can take a description: the traced column reaches it unchanged (Original) or only renamed (Alias). */
+/** A downstream column that can take a description: the lineage confirms the traced column reaches it unchanged (Original) or only renamed (Alias), or does not confirm it (Not sure), and the person decides. */
 export interface DocsCandidate {
   model: string
   /** The model's unique_id: names repeat across packages and versions. */
   id?: string
   column: string
-  lens: 'Original' | 'Alias'
+  lens: 'Original' | 'Alias' | 'Not sure'
 }
 
-/** A description Claude wrote, and the downstream columns that can take it. */
+/** A description to copy, and the columns that can take it: one Claude wrote or /propagate was asked about, or a copy between a column and the one it comes from. */
 export interface DocsGroup {
   model: string
+  /** The model's unique_id, set only when the manifest lists the model: without a node there is no id to give. */
+  id?: string
   column: string
   description: string
   manifest: string
+  /** The dbt project folder the model belongs to. */
+  root?: string
   /** The YAML file the description was written in. */
   file: string
   candidates: DocsCandidate[]
@@ -609,6 +672,10 @@ export interface DocsCoverageView {
   total: number
   /** Output columns without a description. */
   missing: string[]
+  /** Every output column of the model. */
+  columns?: string[]
+  /** The project folder the model belongs to. */
+  root?: string
   hasDescription: boolean
   /** Read from a manifest dbt wrote before the model's last edit; the edit's check reads it again. */
   stale: boolean
@@ -624,7 +691,7 @@ export interface DocsState {
 
 // ---------------------------------------------------------------------------------------------------
 // Profile CTEs: each CTE's row count and timing.
-// Filled in by that feature alone (hooks/features/); the other features never read or write it.
+// Filled in by that feature alone (the feature's section of hooks/integrations.tsx); the other features never read or write it.
 // ---------------------------------------------------------------------------------------------------
 export type CteTier = 'hot' | 'warm' | 'cool'
 
@@ -652,7 +719,144 @@ export interface CteProfileState {
   status: 'listing' | 'running' | 'stopping' | 'done' | 'stopped' | 'failed'
   rows: CteRow[]
   message?: string
+  /** The model's SQL file, when the run found it. */
+  file?: string
+  /** Whether the project's adapter quotes names in brackets (SQL Server, Synapse, Fabric, SQLite), so the file's SQL is read that way. */
+  brackets?: boolean
+  /** The row the terminal pane has chosen (its clause, name and line), whether its SQL is open, and one line about the last copy or ask. */
+  selected?: string
+  showSql?: boolean
+  note?: string | null
 }
+
+/** A warehouse's settings as the CLI listed them: each its value, or null where the CLI did not read it. */
+export type WarehouseConfig = { size: string | null; type: string | null }
+
+/** The warehouse platforms /savings can check. */
+export type SavingsPlatform = 'databricks' | 'snowflake'
+
+/** An altimate-code connection as /savings knows it: never its credentials. */
+export type SavingsConnection = {
+  name: string
+  /** Null for a connection of any other type. */
+  platform: SavingsPlatform | null
+  /** The compute it runs on: a Databricks SQL warehouse id, or a Snowflake warehouse name; null when its config does not say. */
+  warehouse: string | null
+  /** The Snowflake account it reaches; null when its config does not say, and for anything else. */
+  account: string | null
+}
+
+/** The compute a tool call runs on. */
+export type SavingsWarehouseRef = {
+  platform: SavingsPlatform
+  warehouse: string
+  /** Which Snowflake account that name is in: a name means nothing across accounts. Null on Databricks, whose ids are unique. */
+  scope: string | null
+}
+
+/** One finding of a /savings run, as the pane draws it. */
+export type SavingsFinding = {
+  /** The check that raised it, by its id in Altimate's catalog. */
+  checkId: string
+  title: string
+  /** `sql_warehouse`, `warehouse`, `cluster` or `job`. */
+  resourceType: string
+  resourceId: string
+  /** Cleaned for showing. */
+  resourceName: string
+  /** As the workspace spells it, to recognise it in files, commands and connections. */
+  matchName: string
+  /** The workspace it is in; null when the check read only one. */
+  workspace: string | null
+  /** The workspace it is in, whether or not the check read several. */
+  workspaceId: string | null
+  /** Both 0 when the finding has no dollar estimate. */
+  monthlyMin: number
+  monthlyMax: number
+  evidence: string[]
+  /** The one fact a line under a tool call quotes. */
+  fact: string
+  /** What the resource cost a day over the window, from billing; null when the answer does not say. */
+  dailyCost: number | null
+  /** A warehouse's settings when it was measured, each as read or null; null for anything else. */
+  config: WarehouseConfig | null
+  /** The request "Draft the fix" puts in the prompt box: the change, for Claude to draft and the person to review. */
+  fixRequest: string
+}
+
+/** What became of a drafted fix, as of one run. */
+export type SavingsFixLine = {
+  /** The fixed resource's type, as its finding gave it (`sql_warehouse`, `warehouse`, `cluster`, `job`). */
+  resourceType: string
+  resourceId: string
+  /** The workspace the fixed resource is in; null when the answer does not say. */
+  workspaceId: string | null
+  resourceName: string
+  /** `lower`: the change was seen and billed spend fell; amounts from different weeks, so not a measured saving. */
+  state: 'measuring' | 'lower' | 'no_saving' | 'unchanged' | 'unmeasured'
+  text: string
+}
+
+/** One /savings run's answer, as the pane draws it. */
+export type SavingsView = {
+  platform: SavingsPlatform
+  /** The altimate-code connection that ran the check. */
+  connection: string | null
+  /** What the answer is about: the workspace host or Snowflake account, else the project it ran in. It is shown only there. */
+  identity: string
+  /** The Snowflake account the answer is about (its connection's name when the account is not known); null on Databricks. */
+  scope: string | null
+  /** How its dollars are priced: `list price`, or the account's own credit price. */
+  pricing: string
+  /** The SQL warehouse its queries ran on. */
+  ranOn: string | null
+  /** The window the check read (YYYY-MM-DD, UTC) and its length in days; `days` is derived from the ends when the CLI did not send `lookback_days`, and is absent only on reports saved before it was kept. */
+  window: { start: string; end: string; days?: number }
+  /**
+   * What was read; `workspaces` counts the Databricks workspaces the run read warehouses, clusters or jobs from.
+   * `submitted`: workloads of one-time submissions; absent in a view kept from before that check.
+   */
+  checked: { warehouses: number; clusters: number; jobs: number; submitted?: number; workspaces: number }
+  /**
+   * What did not run in full, each with the CLI's reason in brackets: a check whose system tables the connection
+   * could not read, that hit the run's time limit (its query may still be running) or whose facts core refused;
+   * on Snowflake also warehouses the role cannot list.
+   */
+  skipped: string[]
+  /** What a query read only the first 10,000 of, e.g. `jobs`. */
+  limited: string[]
+  /** Dollars a month, each resource with a dollar estimate counted once at its largest saving. */
+  total: { min: number; max: number; resources: number }
+  findings: SavingsFinding[]
+  /** What each flagged warehouse would cost at other sizes or as serverless. */
+  whatIf: {
+    resourceId: string
+    resourceName: string
+    /** The workspace it is in; null when the check read only one. */
+    workspace: string | null
+    /** The workspace it is in, whether or not the check read several; null when the answer does not say. */
+    workspaceId: string | null
+    currentMonthly: number
+    choices: { label: string; monthlyCost: number; monthlySaving: number; fits: boolean; cores: number; coresNeeded: number }[]
+  }[]
+  /** Warehouses whose size or type changed since a run first flagged them, with their observed spend a month before and
+   * after: billed in different weeks, so not a saving measured with the workload held constant. */
+  changes: { resourceId: string; workspaceId: string | null; name: string; from: string; to: string; since: string; monthlyBefore: number; monthlyNow: number }[]
+  /**
+   * Every warehouse the run read, with what it cost over the window. `workspaceId` is null when the answer did not
+   * say; an answer kept before it was stored has none.
+   */
+  inventory: { id: string; workspaceId?: string | null; name: string; type: string; size: string | null; windowCost: number | null }[]
+  /** Queries the findings' evidence counted; null when none did. */
+  queryCount: number | null
+  /** The warehouse type those queries ran on (`CLASSIC`), when they all ran on one. */
+  queriesOn: string | null
+  /** The fixes drafted from earlier results, and what this run says became of them. */
+  fixes: SavingsFixLine[]
+}
+
+/** A run's answer as it is kept between sessions, for seven days. */
+export type SavingsKept = { savedAt: number; view: SavingsView }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -661,6 +865,16 @@ declare module 'claude-code' {
       busy: Busy | null
       message: string | null
       isBandHidden: boolean
+      /** Offers the person dismissed, by provider: the state, source and account each was found in. */
+      dismissed: Record<string, string>
+      /** The person's choice of offering newly found integrations in the band; the plugin setting applies until they choose. */
+      bandOffer: boolean | null
+      /** The provider whose connection details are open in the Integrations pane. */
+      detailsOf: ProviderId | null
+      /** Whether the Integrations pane shows the full text of its error. */
+      errorDetails: boolean
+      /** Whether the scans for new integrations have started in this session. */
+      scansStarted: boolean
       expanded: Expanded | null
       form: Form | null
       /** Shown inside the open form: the provider's refusal or the fields still missing. */
@@ -704,40 +918,70 @@ declare module 'claude-code' {
       /** The environment doctor's answer for the session's dbt project. */
       dbtDoctor: DoctorView | null
       dbtFilesChanged: number
+      /** Which panes have their raw dbt output open (Show details), by pane id. */
+      dbtDetails: Record<string, boolean>
+      /** The dbt command a pane button is running now, so the button says so instead of starting a second one. */
+      dbtButtonRunning: string | null
       /** The query the results pane shows. */
       dbtResult: QueryResult | null
       /** Earlier queries and bookmarks, newest first, for the results pane. */
       dbtHistory: SavedQuery[]
       /** A /dbt-show or Re-run in flight: its label. */
       dbtResultBusy: string | null
-      /** The Min, Default or Max size chosen for a pane, by pane id; a pane without one opens at its default. */
-      paneSizes: Record<string, 'min' | 'default' | 'max'>
       /** The end-of-task column impact summary the band shows; null until a task changes a model. */
       lineageTaskSummary: Shaped<TaskSummaryView | null>
       lineagePlanImpact: Shaped<PlanImpactView | null>
       isLineageSummaryHidden: boolean
-      /** The status line's parts by owner, `integrations` and each feature's id (hooks/status-line.ts). */
+      /** The status line's parts by owner, `integrations` and each feature's id (the status line section of hooks/integrations.tsx). */
       statusParts: Record<string, string>
-      /** hooks/features/: RunsState. */
+      /** hooks/integrations.tsx, feature section: RunsState. */
       runs: Shaped<RunsState | null>
-      /** hooks/features/: DeferState. */
+      /** hooks/integrations.tsx, feature section: DeferState. */
       defer: DeferState | null
-      /** hooks/features/: the flags /defer and /target added to Claude's last dbt command, until the next prompt; null with none. */
+      /** hooks/integrations.tsx, feature section: the flags /defer and /target added to Claude's last dbt command, until the next prompt; null with none. */
       deferRan: string | null
-      /** hooks/features/: ToModelState. */
+      /** hooks/integrations.tsx, feature section: ToModelState. */
       toModel: ToModelState | null
-      /** hooks/features/: CommentsState. */
+      /** hooks/integrations.tsx, feature section: CommentsState. */
       comments: Shaped<CommentsState | null>
-      /** hooks/features/: CostState. */
+      /** hooks/integrations.tsx, feature section: CostState. */
       cost: CostState | null
-      /** hooks/features/: HealthState. */
+      /** hooks/integrations.tsx, feature section: HealthState. */
       health: HealthState | null
-      /** hooks/features/: SqlGraphState. */
+      /** hooks/integrations.tsx, feature section: SqlGraphState. */
       sqlGraph: Shaped<SqlGraphState | null>
-      /** hooks/features/: DocsState. */
+      /** The kept /savings answers, by connection; each lasts seven days or until that connection is checked again. */
+      savingsReports: Shaped<Record<string, SavingsKept>>
+      /** What /savings is doing now; null when it is idle. */
+      // `carryover`: left by a /clear for a check from before it that still reads the warehouse.
+      savingsBusy: { label: string; detail: string; carryover?: boolean } | null
+      /** Why a platform has no answer to show: the check's refusal and the step that fixes it. */
+      // A refusal about no one platform (a connection name that is neither) carries none.
+      savingsMessages: { platform: SavingsPlatform | null; text: string; recovery: string }[]
+      /** The line above the prompt when the session touches Databricks config; null when there is none. */
+      savingsBand: { text: string } | null
+      /** The alternative pressed in the pane's what-if row; null when none is. */
+      savingsWhatIf: { connection: string | null; workspaceId: string | null; resourceId: string; label: string } | null
+      /** altimate-code's connections, in its order; null until they are read. */
+      savingsConnections: SavingsConnection[] | null
+      /** The compute each dbt run or build in the transcript runs on, by tool call. */
+      savingsRows: Record<string, SavingsWarehouseRef>
+      /** What the pane's last Share report or Altimate press did. */
+      savingsShared: { text: string } | null
+      /** Whether the pane shows every finding and its detail (Show all) or only the largest few; each run starts slim. */
+      savingsExpanded: boolean
+      /** hooks/integrations.tsx, feature section: DocsState. */
       docs: DocsState | null
-      /** hooks/features/: CteProfileState. */
+      /** hooks/integrations.tsx, feature section: CteProfileState. */
       cteProfile: CteProfileState | null
+      /** Which column the wide results table starts at, the row picked, and whether that row is shown as a record. */
+      dbtResultView: { id: string; col: number; row: number; record: boolean }
+      /** Whether the lineage pane lists every column of the shown model. */
+      lineageAllColumns: boolean
+      /** The walk the pane's up and down keys are making: where it began, the model it cycles around and the neighbours in drawn order. */
+      lineageWalk: { origin: string; originName: string; dir: 'up' | 'down'; anchor: string; model: string; siblings: GraphNode[] } | null
+      /** The SQL graph pane's scroll position within the selected node's SQL. */
+      sqlGraphScroll: { request: number; node: string; from: number; open?: boolean } | null
     }
   }
 }

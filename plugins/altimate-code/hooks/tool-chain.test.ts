@@ -1,11 +1,11 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { FEATURE_IDS } from './features'
+import { FEATURE_IDS } from './integrations'
 import { register } from './integrations'
-import { STATUS_ORDER, statusLineOf } from './status-line'
-import { within } from './altimate-cli'
+import { COST_HELD, STATUS_ORDER, isStatusProblem, plainStatusLine, statusLineOf } from './integrations'
+import { within } from './integrations'
 import { nothingToReport } from './inert-features'
-import { afterCall, beforeCall, PHASES, type ChainSteps } from './tool-chain'
+import { afterCall, beforeCall, PHASES, type ChainSteps } from './integrations'
 
 /** Steps that record each phase they run, in order. */
 function recording(overrides: Partial<ChainSteps> = {}) {
@@ -39,6 +39,16 @@ test('a Bash call goes bashRewrite, bashGate, the call, bashAfter; the gate and 
   expect(PHASES).toEqual(['bashRewrite', 'bashGate', 'bashAfter', 'editAfter', 'readOrEditAfter'])
   expect(seen).toEqual(['bashRewrite:dbt run', 'bashGate:dbt run --target dev', 'call:dbt run --target dev', 'bashAfter:dbt run --target dev'])
   expect(result.context).toEqual(['own', 'ran'])
+})
+
+test('the gate is also given the command as Claude wrote it, before any rewrite', async () => {
+  let asked: { command: string; asWritten?: string } | null = null
+  const { steps } = recording({
+    bashRewrite: async e => `${e.command} --target dev`,
+    bashGate: async e => ((asked = { command: e.command, asWritten: e.asWritten }), null),
+  })
+  await beforeCall({ tool: 'Bash', command: 'dbt run' } as any, steps)
+  expect(asked).toEqual({ command: 'dbt run --target dev', asWritten: 'dbt run' })
 })
 
 test('a gate that denies stops the call: no after-phase runs', async () => {
@@ -78,7 +88,7 @@ test('without context lines the result is passed on as it came', async () => {
 })
 
 test('the features are listed in the stated order, and the status line joins its parts in it', () => {
-  expect(FEATURE_IDS).toEqual(['runs', 'defer', 'toModel', 'comments', 'cost', 'health', 'sqlGraph', 'docs', 'cteProfile'])
+  expect(FEATURE_IDS).toEqual(['runs', 'defer', 'toModel', 'comments', 'cost', 'health', 'sqlGraph', 'docs', 'cteProfile', 'savings'])
   expect(STATUS_ORDER).toEqual(['integrations', ...FEATURE_IDS, 'altimateCode'])
   // Parts join in that order whatever order they were set in; feature parts alone get the plugin's mark.
   expect(statusLineOf({ cost: '2 GB', integrations: '1 synced', runs: '3 runs' })).toBe('1 synced · 3 runs · 2 GB')
@@ -115,6 +125,8 @@ test('the plugin registers the chain: one tool.call hook for Bash and the file t
   const hooks: { event: string; matcher: any; handler: any }[] = []
   const on: any = (event: string, ...rest: any[]) => {
     hooks.push({ event, matcher: rest.length > 1 ? rest[0] : undefined, handler: rest[rest.length - 1] })
+    // A registration is chained with `.catch`, as the validator asks of a gating hook.
+    return { catch: () => undefined }
   }
   register(on, {} as any)
   const chains = hooks.filter(hook => hook.event === 'tool.call' && hook.matcher?.tool instanceof RegExp)
@@ -230,4 +242,14 @@ test('a call a gate refuses is reported as dropped, and so is one whose result i
   expect(dropped).toEqual(['dbt build -s a', 'dbt build -s b'])
   await afterCall(call, ok, null, open.steps)
   expect(dropped).toHaveLength(2)
+})
+
+test('plain facts go to the status row; only a problem is pinned, which the engine marks with a warning', () => {
+  const healthy = { integrations: '⚡ Altimate · 2 connected · 1 found', defer: 'target: dev', cost: 'scan ≈ 12 GB' }
+  expect(isStatusProblem(healthy)).toBe(false)
+  expect(plainStatusLine(healthy)).toBe('⚡ Altimate · 2 connected · 1 found · target: dev · scan ≈ 12 GB')
+  for (const sick of [{ integrations: '⚡ Altimate · 1 needs attention' }, { altimateCode: 'old' }, { health: '2 health issues' }, { cost: `${COST_HELD} ≈ 12 GB` }] as Record<string, string>[]) {
+    expect(isStatusProblem(sick)).toBe(true)
+    expect(plainStatusLine(sick)).toBeUndefined()
+  }
 })
