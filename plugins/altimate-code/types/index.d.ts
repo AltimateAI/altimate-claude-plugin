@@ -679,7 +679,7 @@ export interface DocsCoverageView {
   /** The project folder the model belongs to. */
   root?: string
   hasDescription: boolean
-  /** Read from a manifest dbt wrote before the model's last edit; the next check reads it again. */
+  /** Read from a manifest dbt wrote before the model's last edit; the next SQL edit's check reads it again. */
   stale: boolean
 }
 

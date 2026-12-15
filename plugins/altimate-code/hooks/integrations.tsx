@@ -1689,9 +1689,12 @@ async function compileAndValidateOnce($: EngineInterface, root: string, file: st
   const model = typeof known?.node?.name === 'string' ? known.node.name : basename(file).replace(/\.sql$/i, '')
   const blank = { model, root, file: rel, errors: [], missing: [], undocumented: [], columns: null, returned: [], documented: [], reason: null, ran: false, schema: schemaOf(known?.node), target: await dbtModsTargetOf($, root), ...(viaRunner && { ranFrom: dbtModsRelative(root, place) }) }
   // Not run at all: a reason the check could not start, said as "not checked".
-  const notChecked = async (reason: string) => {
+  // A check that ends without running dbt resolves its waiters with nothing (they fall back at once); a replaced one
+  // leaves them to the newer check.
+  const notChecked = async (reason: string, ends = true) => {
     const view: CheckView = { ...blank, status: 'partial', reason, ms: 0, at: started }
     await setCheck($, view, newest)
+    if (ends && current()) checkEnded(`${root}/${rel}`, mine, null)
     return { view, note: checkNote(view), current, newest }
   }
   // dbt splits a selection on spaces (a union of the pieces): a path with whitespace would select, and run, other models.
@@ -1719,7 +1722,7 @@ async function compileAndValidateOnce($: EngineInterface, root: string, file: st
   // The manifest the show wrote is read while the plugin's dbt queue is still held, so no other run of it replaces it first.
   const show = (select: string) => run1(['show', '--select', select, '--indirect-selection', 'empty', '--limit', '1', '--output', 'json', '--log-format', 'json'], () => readManifest($, place, rel, scratch, pkg))
   // A newer edit replaced this check before its turn: nothing ran, nothing to report.
-  const replaced = () => notChecked('a newer check replaced this one').then(one => ({ ...one, note: '' }))
+  const replaced = () => notChecked('a newer check replaced this one', false).then(one => ({ ...one, note: '' }))
   const knownName = typeof known?.node?.name === 'string' ? known.node.name : null
   let name = knownName
   if (!name && !viaRunner) {
@@ -8572,7 +8575,7 @@ async function coverageOf($: EngineInterface, project: Project, model: string, m
     stale: false,
   }
   // A select list that is not plain column names (a `*`, an unaliased expression, a UNION) is counted by the manifest's columns only.
-  const why = lookup.readable && !lookup.compiled ? 'the manifest has no compiled SQL for the model' : "the model's select list is not plain column names (a `*`, an unaliased expression or a UNION)"
+  const why = lookup.readable && !lookup.compiled ? 'the manifest has no compiled SQL for the model' : "the model's select list is not plain column names (a `*`, an unaliased expression or a UNION) or its SQL could not be parsed"
   return { view, listedOnly: meta.source === 'manifest_columns' ? ` · ${why}, so only the columns the manifest lists are counted` : '' }
 }
 
@@ -8611,7 +8614,14 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
     saidOldCoverage = true
     return ['◆ docs · this altimate-code has no dbt_docs_coverage: npm i -g @altimateai/altimate-code@0.12.14']
   }
-  if (!readResult) return []
+  if (!readResult) {
+    // The read is left to the edit's check: until it lands, the coverage shown of this model is from before this edit.
+    if (asked && mine === coverageSeq && waiting === asked) {
+      await update($, docsAtom, prev => (prev?.coverage && prev.coverage.model === model && prev.coverage.root === project.root ? { ...prev, coverage: { ...prev.coverage, stale: true } } : prev ?? empty()))
+      await docsShowStatus($)
+    }
+    return []
+  }
   if (asked) asked.answered = true
   const view = { ...readResult.view, stale }
   // A later edit (or its check's coverage) has set the coverage shown since this read began: it is not replaced.
@@ -8636,20 +8646,23 @@ async function coverageAfterCheck($: EngineInterface, asked: AskedCoverage, chec
   if (!landed) cancel()
   if (waiting !== asked) return
   const nowMs = await $.clock.now()
-  if (!landed) {
-    // The edit's model did not compile or was not checked, and its first read was left to that check: the columns the project's manifest lists are the only answer left.
+  // The edit's model did not compile or was not checked, or its check's answer could not be used, and its first read was left to that check: the columns the project's manifest lists are the only answer left.
+  const fallBack = async () => {
     if (asked.answered || !dbtModsEnabled) return
-    const listed = await coverageOf($, asked.project, asked.model, asked.project.manifest, nowMs + RECHECK_MS)
+    const clockPending = $.clock.now()
+    const readAt = await clockPending
+    const listed = await coverageOf($, asked.project, asked.model, asked.project.manifest, readAt + RECHECK_MS)
     if (waiting === asked && listed) await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: { ...listed.view, stale: true } }))
-    return
   }
+  if (!landed) return fallBack()
   const readResult = await coverageOf($, asked.project, asked.model, landed.manifest, nowMs + RECHECK_MS)
   // The plugin's next dbt run rewrites that manifest: an answer read from another run's is not this edit's.
   const fsStatPending24 = $.fs.stat(landed.manifest)
   const now = await fsStatPending24.catch(() => null)
-  if (now?.mtimeMs !== landed.mtimeMs) return
+  if (now?.mtimeMs !== landed.mtimeMs) return fallBack()
   // A newer edit asks for its own coverage: this one is no longer shown.
-  if (waiting !== asked || !readResult) return
+  if (waiting !== asked) return
+  if (!readResult) return fallBack()
   waiting = null
   await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: readResult.view }))
 }
@@ -8835,7 +8848,7 @@ async function docsDesktopPane($: EngineInterface, ui: { Box: any; Button: any; 
                   {coverage.model}: {coverage.documented} of {coverage.total} columns documented ({coverage.percent}%)
                 </Text>
                 {coverage.missing.length ? <Text dimColor>No description: {coverage.missing.slice(0, MAX_NAMES).join(', ')}</Text> : null}
-                {coverage.stale ? <Text dimColor>Read from before the last edit; the next check reads it again.</Text> : null}
+                {coverage.stale ? <Text dimColor>Read from before the last edit; the next SQL edit's check reads it again.</Text> : null}
               </Box>
             ),
           })
@@ -9222,7 +9235,7 @@ export function docsRegister(on: On, context: FeatureContext) {
           <Text dimColor>
             {coverage.model}: {coverage.documented} of {coverage.total} columns documented ({coverage.percent}%)
             {coverage.missing.length ? ` · no description: ${coverage.missing.slice(0, MAX_NAMES).join(', ')}` : ''}
-            {coverage.stale ? ' · from the manifest of before the last edit (the next check reads it again)' : ''}
+            {coverage.stale ? " · from the manifest of before the last edit (the next SQL edit's check reads it again)" : ''}
           </Text>
         ) : null}
         {groups.length === 0 ? <Text dimColor>{note ?? 'No description to copy: when Claude writes a column description, the downstream columns that carry the same value are listed here; /propagate model.column does it for any column.'}</Text> : null}

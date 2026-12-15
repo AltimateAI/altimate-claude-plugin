@@ -294,6 +294,10 @@ type Options = {
     coverageAfter?: (shows: number) => Record<string, unknown>
     /** The first dbt show waits for this. */
     holdFirst?: Promise<void>
+    /** The second dbt show waits for this. */
+    holdSecond?: Promise<void>
+    /** dbt cannot be run (command not found). */
+    dbtMissing?: boolean
     /** The coverage read from the project's manifest for the second edit waits for this. */
     holdSecondEdit?: Promise<void>
     /** The coverage read from the project's manifest for the first edit waits for this. */
@@ -421,7 +425,12 @@ async function start($: any, on: any, options: Options = {}) {
     const [, command, , tool] = e.argv
     if (e.argv.includes('compile')) compiles.push(e.argv.join(' '))
     // The edit's check: dbt show previews the model as the edit left it.
+    if (e.argv[0] === 'dbt' && options.check?.dbtMissing) return { value: { exitCode: 127, stdout: '', stderr: 'bash: dbt: command not found' } }
     if (e.argv[0] === 'dbt' && command === 'show' && options.check) {
+      if (shows === 1 && options.check.holdSecond) {
+        shows++
+        return options.check.holdSecond.then(() => ({ value: { exitCode: 0, stdout: JSON.stringify(previewOf()), stderr: '' } }))
+      }
       if (shows === 0 && options.check.holdFirst) {
         shows++
         return options.check.holdFirst.then(() => ({ value: { exitCode: 0, stdout: JSON.stringify(previewOf()), stderr: '' } }))
@@ -2629,6 +2638,47 @@ kitTest('a check that never lands is waited for until CHECK_WAIT_MS, then the pr
   await edit
   await clock.settle()
   expect(coverageReads(toolArgs).map(args => args.manifest_path)).toEqual([MANIFEST_PATH])
+})
+
+kitTest('a second edit of a model in a parse-only project marks its earlier coverage as from before the edit while its check runs', { options: { dbt_mods: true } }, async ($, on) => {
+  let release!: () => void
+  const holdSecond = new Promise<void>(resolve => (release = resolve))
+  const { clock } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: ORDERS_COVERAGE, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1' }), coverage: ORDERS_COVERAGE, holdSecond } })
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  let ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /from the manifest of before the last edit/ })).toBeUndefined()
+  await ui.unmount()
+  const second = $.tool.call(ORDERS_EDIT)
+  await clock.advance(10)
+  ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented.*from the manifest of before the last edit/ })).toBeDefined()
+  await ui.unmount()
+  release()
+  await second
+  await clock.settle()
+})
+
+kitTest('a check manifest rewritten while read, in a parse-only project, falls back to the project manifest, marked as from before the edit', { options: { dbt_mods: true } }, async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: { ...ORDERS_COVERAGE, source: 'manifest_columns' }, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1' }), coverage: ORDERS_COVERAGE, rewrittenWhileRead: true } })
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs).map(args => args.manifest_path)).toContain(MANIFEST_PATH)
+  const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented \(100%\).*from the manifest of before the last edit/ })).toBeDefined()
+  await ui.unmount()
+})
+
+kitTest('when dbt cannot be run, the project manifest is read at once, not after CHECK_WAIT_MS', { options: { dbt_mods: true } }, async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: { ...ORDERS_COVERAGE, source: 'manifest_columns' }, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1' }), coverage: ORDERS_COVERAGE, dbtMissing: true } })
+  const edit = $.tool.call(ORDERS_EDIT)
+  await clock.advance(1000)
+  await edit
+  expect(coverageReads(toolArgs).map(args => args.manifest_path)).toEqual([MANIFEST_PATH])
+  const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented.*from the manifest of before the last edit/ })).toBeDefined()
+  await ui.unmount()
 })
 
 test('hasCompiledSql: compiled_code or compiled_sql with text counts; blank, non-string and missing do not', () => {
