@@ -650,6 +650,10 @@ export const tidy = (path: string) => normal(path).replace(/\/(?:\.\/)+/g, '/').
 
 export type ManifestModel = { resource_type?: string; package_name?: string; name?: string; original_file_path?: string; version?: string | number | null; latest_version?: string | number | null; compiled_code?: unknown; compiled_sql?: unknown }
 
+export function hasCompiledSql(node: ManifestModel | undefined): boolean {
+  return [node?.compiled_code, node?.compiled_sql].some(one => typeof one === 'string' && one.trim() !== '')
+}
+
 /** Where a project's manifest is: under its `target-path`, `target` when the project gives none. */
 export const manifestIn = (root: string, yml: string) => `${targetFolder(root, yml)}/manifest.json`
 

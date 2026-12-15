@@ -8,10 +8,10 @@ import { absorbedAt, agentOf, type Artifact, bandTurn, basename, bashOf, BUILD_V
 import { emptyState, facts, isApp, notice, paneHeader, section } from './desktop-kit'
 import { type Cell, desktopTable } from './desktop-table'
 import { addedTo, DEFER_ON_NOTICE, type DeferAnswer, deferDirname, deferEditReadsBefore, deferEnvName, deferFlags, deferTargetOf, envOf, explainAdded, RETRY_MS, rewriteDefer, type RewriteOptions, runsInProject, deferQuote } from './features/defer-pure'
-import { allChosen, applied, appliedKey, applyPrompt, candidateKey, candidatesFrom, canTake, changedDescriptions, CHECK_WAIT_MS, chosen, closest, collapse, columnDescriptions, columnWord, COMMAND_TRACE_MS, describedColumns, DOC_BLOCK, DOC_REF, docNote, DOCS_PANE_TITLE, docsClip, docsColumnOf, docsEditReadsBefore, docsInProject, docsModelPaths, docsOfferKey, docsPaths, docsPlural, type DocsRawNode, empty, groupKey, groupPrefix, LATE_MS, latestEdit, leftOver, listsColumn, type LoadedManifest, manifestIn, type ManifestModel, MAX_CANDIDATES, MAX_COLUMNS, MAX_EDITS_KEPT, MAX_GROUPS, MAX_NAMES, MAX_SHOWN, mentionsColumn, MISSING_TOOL, nameMatches, newestOf, newScan, nodeOf, normal, patchFileOf, pickOf, plainText, type Project, propagationLine, RECHECK_MS, releaseChosen, ROUND_MS, sameName, scanColumns, type SchemaScan, sentGroups, shownText, type Sorted, tidy, traceColumn, UNRATED, UNSURE, untracedNames, type Upstream, withWrittenDescriptions } from './features/docs-pure'
+import { allChosen, applied, appliedKey, applyPrompt, candidateKey, candidatesFrom, canTake, changedDescriptions, CHECK_WAIT_MS, chosen, closest, collapse, columnDescriptions, columnWord, COMMAND_TRACE_MS, describedColumns, DOC_BLOCK, DOC_REF, docNote, DOCS_PANE_TITLE, docsClip, docsColumnOf, docsEditReadsBefore, docsInProject, docsModelPaths, docsOfferKey, docsPaths, docsPlural, type DocsRawNode, empty, groupKey, groupPrefix, hasCompiledSql, LATE_MS, latestEdit, leftOver, listsColumn, type LoadedManifest, manifestIn, type ManifestModel, MAX_CANDIDATES, MAX_COLUMNS, MAX_EDITS_KEPT, MAX_GROUPS, MAX_NAMES, MAX_SHOWN, mentionsColumn, MISSING_TOOL, nameMatches, newestOf, newScan, nodeOf, normal, patchFileOf, pickOf, plainText, type Project, propagationLine, RECHECK_MS, releaseChosen, ROUND_MS, sameName, scanColumns, type SchemaScan, sentGroups, shownText, type Sorted, tidy, traceColumn, UNRATED, UNSURE, untracedNames, type Upstream, withWrittenDescriptions } from './features/docs-pure'
 import { bandText, CHANGES_FOLDER, CHECK_MS, configPathProblem, filesWrittenBy, fresh, HEALTH_COMMAND_WAIT_MS, HEALTH_GATE_WAIT_MS, HEALTH_NO_CLI, healthEditReadsBefore, type HealthRun, hold, isGitPush, mergeKept, modelsOfFiles, NEEDS_CLI, NEEDS_DATAPILOT, newIssues, norm, pairKey, projects, pushRefusal, type RealPath, reportText, ROOT_FILES, SAME_NAMED_COLUMNS, shellBefore, SKIPPED_DIRS, toolArgs } from './features/health-pure'
 import { asked, CLOCK_SLACK_MS, fitStore, folderOf, type Held, hostBackgrounded, IN_FLIGHT_MS, type Invocation, isFailure, isOperation, MAY_WARN, middleCut, orderedRows, outcomeParts, OVERLAP_LINE, PANE_TAB, READ_MS, readable, resultsInvocations, RUNS_PANE_SIZE, RUNS_PANE_TITLE, runsDbt, runsEditReadsBefore, runsExplainPrompt, runsFinished, runsNodeLabel, runsOperation, seconds, shortCommand, shortWhen, SHOWN_ROWS, started, statusMark, STORE_KEY, summaryLine, toRecord, warnedOf, withRun, wrapCommand, writer, WRITES_RESULTS, writesResults } from './features/runs-pure'
-import { alignedRows, atRoot, buildPrompt, clipLine, columnNames, DBT_ERROR, decisionFor, errorLine, failsModel, isAbsolute, judge, listWithMore, mappedLine, named, parseArgs, readRows, refsIn, runDir, sameParts, type SelectorTarget, shellStart, shownPath, sortRows, splitCommand, STATUS, summary, TO_MODEL_NO_CLI, TO_MODEL_PANE_TITLE, TO_MODEL_TOOL, toModelEditReadsBefore, toModelOneLine, UNREADABLE, UPGRADE, USAGE, withoutHeredocs, mentionedPaths, wildcard, isWildcard, matchesPart, withoutVersion, versionLabel, otherPackage, type ToModelGraphNode } from './features/to-model-pure'
+import { alignedRows, atRoot, buildPrompt, clipLine, columnNames, DBT_ERROR, decisionFor, errorLine, failsModel, isAbsolute, judge, listWithMore, mappedLine, named, parseArgs, readRows, SCANNED_LINE, refsIn, runDir, sameParts, type SelectorTarget, shellStart, shownPath, sortRows, splitCommand, STATUS, summary, TO_MODEL_NO_CLI, TO_MODEL_PANE_TITLE, TO_MODEL_TOOL, toModelEditReadsBefore, toModelOneLine, UNREADABLE, UPGRADE, USAGE, withoutHeredocs, mentionedPaths, wildcard, isWildcard, matchesPart, withoutVersion, versionLabel, otherPackage, type ToModelGraphNode } from './features/to-model-pure'
 import { type Ask, CANCEL, cleanDescription, CONFIRM, type Draft, DRY_RUN_ENV, escapeRegex, type Facts, FEEDBACK_OS, feedbackFirstLine, feedbackQuote, feedbackTitleOf, GH_REPO, issueUrl, LABEL, MAX_INPUT, preview, redactAll, REPO, SETTINGS, usage, WITH_ERROR } from './feedback-pure'
 import { answerOf, appPlanLines, carriersOf, changedColumnsAll, type ColumnAnswer, columnReportData, type ColumnTrace, consumersOf, fingerprint, MAX_TASK_COLUMNS, type ModelChange, modelLevelOf, openersFor, outputColumnCount, planLines, type Platform, reachOf, reportData, reportHtml, sameModel, summaryLines, summaryOf, unknownReach, valueCandidates, WINDOWS_EXPLORER } from './impact-report'
 import { asVersion, type DoctorFacts, doctorFacts, forgetProblem, noteProblem, problemNoted } from './last-problem'
@@ -1589,10 +1589,12 @@ async function readManifest($: EngineInterface, root: string, rel?: string, dir?
 /**
  * The relations a model's compiled SQL reads that are a dbt model, seed, snapshot or source but not among the model's
  * dependencies: altimate-code's dbt_map_relations reads the tables of the SQL and matches each to the manifest; only
- * one matched to a single node, other than the model and not read through its refs, counts. None when the tool is missing or fails.
+ * one matched to a single node, other than the model and not read through its refs, counts. None when the tool is missing or fails,
+ * or when it answers `partial` (the SQL could not be parsed and its tables come from a text scan): a scan is not firm enough for a warning.
  */
 async function hardcodedReads($: EngineInterface, manifest: string, sql: string, self: string, known: Set<string>): Promise<{ relation: string; use: string }[]> {
   const result = await dbtModsWithin($, 15_000, runTool($, 'dbt_map_relations', { sql, manifest_path: manifest }, { cliOnly: true }).catch(() => null))
+  if ((result?.metadata as any)?.partial === true) return []
   const mappings: any[] = result?.ok && Array.isArray((result.metadata as any)?.mappings) ? (result.metadata as any).mappings : []
   const out: { relation: string; use: string }[] = []
   for (const one of mappings) {
@@ -8313,10 +8315,6 @@ async function modelLookup($: EngineInterface, project: Project, model: string, 
   }
 }
 
-function hasCompiledSql(node: ManifestModel | undefined): boolean {
-  return [node?.compiled_code, node?.compiled_sql].some(one => typeof one === 'string' && one.trim() !== '')
-}
-
 /** The dbt project the file is a model file of: its closest dbt_project.yml above it, and the file under one of that project's model folders. */
 async function docsProjectOf($: EngineInterface, file: string): Promise<Project | null> {
   const path = normal(file)
@@ -14516,7 +14514,8 @@ export function toModelRegister(on: On, context: FeatureContext) {
         const sessionRootNow = await sessionRootPending24.catch(() => null)
         sourceKept = atRoot(got.source, got.projectDir, sessionRootNow)
       }
-      const view: ToModelState = { name: parsed.name, source: got.source, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept }
+      const scanned = (result.metadata as { partial?: unknown } | null)?.partial === true
+      const view: ToModelState = { name: parsed.name, source: got.source, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept, ...(scanned ? { scanned } : {}) }
       // A /clear while the tables were mapped ended the conversation this answer belongs to: nothing of it is shown in the next.
       if (asked !== toModelConversation) return { text: `/${TO_MODEL_COMMAND} was cleared before the tables were mapped: run it again.` }
       toModelEpoch++
@@ -14531,7 +14530,7 @@ export function toModelRegister(on: On, context: FeatureContext) {
         // No surface to draw on: the prompt below still carries the whole mapping.
       }
       submit = buildPrompt(view)
-      return { text: `${summary(view.rows, view.name)}. Asked Claude to write ${modelsDir ?? 'models'}/<layer>/${parsed.name}.sql.` }
+      return { text: `${summary(view.rows, view.name)}. Asked Claude to write ${modelsDir ?? 'models'}/<layer>/${parsed.name}.sql.${scanned ? ` ${SCANNED_LINE}` : ''}` }
     } finally {
       await next(e).catch(() => undefined)
       // The host refuses a submit made inside a command's own hook, so it goes out right after this one returns.
@@ -14652,6 +14651,7 @@ export function toModelRegister(on: On, context: FeatureContext) {
       <Box flexDirection="column">
         {head}
         {mapped ? line('mapped', mapped, { color: 'green' }) : null}
+        {view.scanned ? line('scanned', SCANNED_LINE, { color: 'yellow' }) : null}
         {table}
         {decide ? <Text color="yellow">Needs your OK</Text> : null}
         {step}

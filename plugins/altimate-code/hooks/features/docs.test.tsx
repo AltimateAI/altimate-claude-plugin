@@ -5,7 +5,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { PHASE_TIMEOUT_MS } from '../integrations'
-import { ROUND_MS, type ParseCache, scanWork, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, docsModelPaths as modelPaths, plainText, scanColumns, sentGroups } from './docs-pure'
+import { CHECK_WAIT_MS, hasCompiledSql, ROUND_MS, type ParseCache, scanWork, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, docsModelPaths as modelPaths, plainText, scanColumns, sentGroups } from './docs-pure'
 import { nothingToReport } from '../inert-features'
 import { scalesLinearly } from '../scaling.testkit'
 import { playsClear } from '../clear-state.testkit'
@@ -2618,6 +2618,27 @@ kitTest('an edit whose check fails falls back to the columns the project manifes
   const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented \(100%\).*from the manifest of before the last edit/ })).toBeDefined()
   await ui.unmount()
+})
+
+kitTest('a check that never lands is waited for until CHECK_WAIT_MS, then the project manifest is read once', { options: { dbt_mods: true } }, async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: { ...ORDERS_COVERAGE, source: 'manifest_columns' }, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1' }), coverage: ORDERS_COVERAGE, holdFirst: new Promise<void>(() => {}) } })
+  const edit = $.tool.call(ORDERS_EDIT)
+  await clock.advance(CHECK_WAIT_MS - 1000)
+  expect(coverageReads(toolArgs)).toEqual([])
+  await clock.advance(2000)
+  await edit
+  await clock.settle()
+  expect(coverageReads(toolArgs).map(args => args.manifest_path)).toEqual([MANIFEST_PATH])
+})
+
+test('hasCompiledSql: compiled_code or compiled_sql with text counts; blank, non-string and missing do not', () => {
+  expect(hasCompiledSql({ compiled_code: 'select 1' })).toBe(true)
+  expect(hasCompiledSql({ compiled_sql: 'select 1' })).toBe(true)
+  expect(hasCompiledSql({ compiled_code: '  ', compiled_sql: 'select 1' })).toBe(true)
+  expect(hasCompiledSql({ compiled_code: '', compiled_sql: ' \n' })).toBe(false)
+  expect(hasCompiledSql({ compiled_code: 42, compiled_sql: null })).toBe(false)
+  expect(hasCompiledSql({})).toBe(false)
+  expect(hasCompiledSql(undefined)).toBe(false)
 })
 
 kitTest('a model with only compiled_sql, as older dbt writes it, counts as compiled: it is asked for before the check, and a failed check does not ask again', { options: { dbt_mods: true } }, async ($, on) => {

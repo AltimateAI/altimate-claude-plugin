@@ -497,6 +497,8 @@ export interface ToModelState {
     match: RelationMatch
     candidates: { replaceWith: string; kind: string; name: string; relationName: string; match: RelationMatch }[]
   }[]
+  /** altimate-code could not parse the SQL: the tables come from a scan of its text, so some may be missing or not be tables. */
+  scanned?: boolean
   /** The SQL, kept so the prompt can quote it. */
   sql: string
   /** Where the work stands: the mapping Claude is working from, the model it wrote, or its compile failing. Unset is the mapping. */
