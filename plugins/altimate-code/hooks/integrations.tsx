@@ -8617,13 +8617,13 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
   if (!readResult) {
     // The read is left to the edit's check: until it lands, the coverage shown of this model is from before this edit.
     if (asked && mine === coverageSeq && waiting === asked) {
-      await update($, docsAtom, prev => (prev?.coverage && prev.coverage.model === model && prev.coverage.root === project.root ? { ...prev, coverage: { ...prev.coverage, stale: true } } : prev ?? empty()))
+      await update($, docsAtom, prev => (prev?.coverage && prev.coverage.file === normal(file.path) && prev.coverage.root === project.root ? { ...prev, coverage: { ...prev.coverage, stale: true } } : prev ?? empty()))
       await docsShowStatus($)
     }
     return []
   }
   if (asked) asked.answered = true
-  const view = { ...readResult.view, stale }
+  const view = { ...readResult.view, stale, file: normal(file.path) }
   // A later edit (or its check's coverage) has set the coverage shown since this read began: it is not replaced.
   if (mine === coverageSeq && waiting === asked) {
     await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: view }))
@@ -8652,7 +8652,7 @@ async function coverageAfterCheck($: EngineInterface, asked: AskedCoverage, chec
     const clockPending = $.clock.now()
     const readAt = await clockPending
     const listed = await coverageOf($, asked.project, asked.model, asked.project.manifest, readAt + RECHECK_MS)
-    if (waiting === asked && listed) await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: { ...listed.view, stale: true } }))
+    if (waiting === asked && listed) await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: { ...listed.view, stale: true, file: asked.file } }))
   }
   if (!landed) return fallBack()
   const readResult = await coverageOf($, asked.project, asked.model, landed.manifest, nowMs + RECHECK_MS)
@@ -8664,7 +8664,7 @@ async function coverageAfterCheck($: EngineInterface, asked: AskedCoverage, chec
   if (waiting !== asked) return
   if (!readResult) return fallBack()
   waiting = null
-  await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: readResult.view }))
+  await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: { ...readResult.view, file: asked.file } }))
 }
 
 async function docsShowStatus($: EngineInterface) {

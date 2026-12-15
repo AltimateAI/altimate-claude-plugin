@@ -2610,11 +2610,39 @@ kitTest('after the check, a model its manifest does not list is not asked for, a
   const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: ORDERS_COVERAGE, check: { rows: [{ order_id: 1 }], node: 'orders', get manifest() { return checked }, coverage: ORDERS_COVERAGE } as any })
   await $.tool.call(ORDERS_EDIT)
   await clock.settle()
-  expect(coverageReads(toolArgs)).toEqual([])
+  const ofCheck = () => coverageReads(toolArgs).filter(args => String(args.manifest_path).includes('.altimate-plugin'))
+  const ofProject = () => coverageReads(toolArgs).filter(args => args.manifest_path === MANIFEST_PATH)
+  // The check's manifest does not list the model: it is not asked for there. The check gives no answer, so the project manifest's columns are read as the fallback.
+  expect(ofCheck()).toEqual([])
+  expect(ofProject()).toHaveLength(1)
   checked = ordersNode()
   await $.tool.call(ORDERS_EDIT)
   await clock.settle()
-  expect(coverageReads(toolArgs)).toHaveLength(1)
+  // Listed without compiled SQL, the check's manifest is asked; no further fallback read of the project manifest.
+  expect(ofCheck()).toHaveLength(1)
+  expect(ofProject()).toHaveLength(1)
+})
+
+kitTest('a second edit of a versioned model whose file is not named as its node marks the earlier coverage as from before the edit while its check runs', { options: { dbt_mods: true } }, async ($, on) => {
+  let release!: () => void
+  const holdSecond = new Promise<void>(resolve => (release = resolve))
+  const v2 = { 'model.shop.orders.v2': { resource_type: 'model', name: 'orders', version: 2, package_name: 'shop', original_file_path: 'models/marts/orders_v2.sql', columns: {} } }
+  const { clock } = await start($, on, { editNewer: true, manifest: v2, coverage: ORDERS_COVERAGE, check: { rows: [{ order_id: 1 }], node: 'orders.v2', manifest: { 'model.shop.orders.v2': { ...v2['model.shop.orders.v2'], compiled_code: 'select 1' } }, coverage: ORDERS_COVERAGE, holdSecond } })
+  const edit = { ...ORDERS_EDIT, file_path: `${ROOT}/models/marts/orders_v2.sql` }
+  await $.tool.call(edit)
+  await clock.settle()
+  const first = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await first.find({ type: 'Text', text: /orders: 1 of 1 columns documented/ })).toBeDefined()
+  expect(await first.find({ type: 'Text', text: /from the manifest of before the last edit/ })).toBeUndefined()
+  await first.unmount()
+  const second = $.tool.call(edit)
+  await clock.advance(10)
+  const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented.*from the manifest of before the last edit/ })).toBeDefined()
+  await ui.unmount()
+  release()
+  await second
+  await clock.settle()
 })
 
 kitTest('an edit whose check fails falls back to the columns the project manifest lists, marked as from before the edit', { options: { dbt_mods: true } }, async ($, on) => {
