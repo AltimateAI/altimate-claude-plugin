@@ -1690,11 +1690,11 @@ async function compileAndValidateOnce($: EngineInterface, root: string, file: st
   const blank = { model, root, file: rel, errors: [], missing: [], undocumented: [], columns: null, returned: [], documented: [], reason: null, ran: false, schema: schemaOf(known?.node), target: await dbtModsTargetOf($, root), ...(viaRunner && { ranFrom: dbtModsRelative(root, place) }) }
   // Not run at all: a reason the check could not start, said as "not checked".
   // A check that ends without running dbt resolves its waiters with nothing (they fall back at once); a replaced one
-  // leaves them to the newer check.
-  const notChecked = async (reason: string, ends = true) => {
+  // (current() already false: run1 skips only then, and it never turns true again) leaves them to the newer check.
+  const notChecked = async (reason: string) => {
     const view: CheckView = { ...blank, status: 'partial', reason, ms: 0, at: started }
     await setCheck($, view, newest)
-    if (ends && current()) checkEnded(`${root}/${rel}`, mine, null)
+    if (current()) checkEnded(`${root}/${rel}`, mine, null)
     return { view, note: checkNote(view), current, newest }
   }
   // dbt splits a selection on spaces (a union of the pieces): a path with whitespace would select, and run, other models.
@@ -1722,7 +1722,7 @@ async function compileAndValidateOnce($: EngineInterface, root: string, file: st
   // The manifest the show wrote is read while the plugin's dbt queue is still held, so no other run of it replaces it first.
   const show = (select: string) => run1(['show', '--select', select, '--indirect-selection', 'empty', '--limit', '1', '--output', 'json', '--log-format', 'json'], () => readManifest($, place, rel, scratch, pkg))
   // A newer edit replaced this check before its turn: nothing ran, nothing to report.
-  const replaced = () => notChecked('a newer check replaced this one', false).then(one => ({ ...one, note: '' }))
+  const replaced = () => notChecked('a newer check replaced this one').then(one => ({ ...one, note: '' }))
   const knownName = typeof known?.node?.name === 'string' ? known.node.name : null
   let name = knownName
   if (!name && !viaRunner) {
@@ -8320,7 +8320,7 @@ async function modelLookup($: EngineInterface, project: Project, model: string, 
 
 /** The dbt project the file is a model file of: its closest dbt_project.yml above it, and the file under one of that project's model folders. */
 async function docsProjectOf($: EngineInterface, file: string): Promise<Project | null> {
-  const path = normal(file)
+  const path = normalize(file)
   let dir = path.slice(0, path.lastIndexOf('/'))
   for (let guard = 0; dir && guard < 40; guard++) {
     const fsExistsPending27 = $.fs.exists(`${dir}/dbt_project.yml`)
@@ -8610,6 +8610,8 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
   const nowMs = await $.clock.now()
   // Without compiled SQL the answer is left to the edit's check; where no check will run, this read is the only one.
   const readResult = await coverageOf($, project, model, project.manifest, nowMs + ROUND_MS, !!asked && dbtModsEnabled)
+  // A failed check's fallback read would ask the missing tool again.
+  if (coverageToolMissing && asked) asked.answered = true
   if (coverageToolMissing && !saidOldCoverage) {
     saidOldCoverage = true
     return ['◆ docs · this altimate-code has no dbt_docs_coverage: npm i -g @altimateai/altimate-code@0.12.14']
@@ -8617,7 +8619,7 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
   if (!readResult) {
     // The read is left to the edit's check: until it lands, the coverage shown of this model is from before this edit.
     if (asked && mine === coverageSeq && waiting === asked) {
-      await update($, docsAtom, prev => (prev?.coverage && prev.coverage.file === normalize(file.path) && prev.coverage.root === project.root ? { ...prev, coverage: { ...prev.coverage, stale: true } } : prev ?? empty()))
+      await update($, docsAtom, prev => (prev?.coverage && prev.coverage.file === normalize(file.path) ? { ...prev, coverage: { ...prev.coverage, stale: true } } : prev ?? empty()))
       await docsShowStatus($)
     }
     return []
@@ -8648,7 +8650,7 @@ async function coverageAfterCheck($: EngineInterface, asked: AskedCoverage, chec
   const nowMs = await $.clock.now()
   // The edit's model did not compile or was not checked, or its check's answer could not be used, and its first read was left to that check: the columns the project's manifest lists are the only answer left.
   const fallBack = async () => {
-    if (asked.answered || !dbtModsEnabled) return
+    if (waiting !== asked || asked.answered || !dbtModsEnabled) return
     const clockPending = $.clock.now()
     const readAt = await clockPending
     const listed = await coverageOf($, asked.project, asked.model, asked.project.manifest, readAt + RECHECK_MS)

@@ -2623,7 +2623,8 @@ kitTest('after the check, a model its manifest does not list is not asked for, a
   expect(ofProject()).toHaveLength(1)
 })
 
-kitTest('a second edit of a versioned model whose file is not named as its node marks the earlier coverage as from before the edit while its check runs', { options: { dbt_mods: true } }, async ($, on) => {
+for (const spelling of [`${ROOT}/./models/marts/orders_v2.sql`, `${ROOT}//models/marts/orders_v2.sql`, `${ROOT}/models/../models/marts/orders_v2.sql`, `${ROOT}/models/./marts//../marts/orders_v2.sql`]) {
+kitTest(`a second edit of a versioned model whose file is not named as its node marks the earlier coverage as from before the edit while its check runs (${spelling})`, { options: { dbt_mods: true } }, async ($, on) => {
   let release!: () => void
   const holdSecond = new Promise<void>(resolve => (release = resolve))
   const v2 = { 'model.shop.orders.v2': { resource_type: 'model', name: 'orders', version: 2, package_name: 'shop', original_file_path: 'models/marts/orders_v2.sql', columns: {} } }
@@ -2635,7 +2636,7 @@ kitTest('a second edit of a versioned model whose file is not named as its node 
   expect(await first.find({ type: 'Text', text: /orders: 1 of 1 columns documented/ })).toBeDefined()
   expect(await first.find({ type: 'Text', text: /from the manifest of before the last edit/ })).toBeUndefined()
   await first.unmount()
-  const second = $.tool.call({ ...edit, file_path: `${ROOT}/models/./marts//../marts/orders_v2.sql` })
+  const second = $.tool.call({ ...edit, file_path: spelling })
   await clock.advance(10)
   const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented.*from the manifest of before the last edit/ })).toBeDefined()
@@ -2643,6 +2644,16 @@ kitTest('a second edit of a versioned model whose file is not named as its node 
   release()
   await second
   await clock.settle()
+})
+}
+
+kitTest('a missing coverage tool plus a failing check asks the tool once, and says so once', { options: { dbt_mods: true } }, async ($, on) => {
+  // No `check`: dbt show fails for the model.
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverage: null })
+  const result: any = await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(1)
+  expect((result.context ?? []).filter((line: string) => line.includes('no dbt_docs_coverage'))).toHaveLength(1)
 })
 
 kitTest('an edit whose check fails falls back to the columns the project manifest lists, marked as from before the edit', { options: { dbt_mods: true } }, async ($, on) => {
