@@ -8,10 +8,10 @@ import { absorbedAt, agentOf, type Artifact, bandTurn, basename, bashOf, BUILD_V
 import { emptyState, facts, isApp, notice, paneHeader, section } from './desktop-kit'
 import { type Cell, desktopTable } from './desktop-table'
 import { addedTo, DEFER_ON_NOTICE, type DeferAnswer, deferDirname, deferEditReadsBefore, deferEnvName, deferFlags, deferTargetOf, envOf, explainAdded, RETRY_MS, rewriteDefer, type RewriteOptions, runsInProject, deferQuote } from './features/defer-pure'
-import { allChosen, applied, appliedKey, applyPrompt, candidateKey, candidatesFrom, canTake, changedDescriptions, CHECK_WAIT_MS, chosen, closest, collapse, columnDescriptions, columnWord, COMMAND_TRACE_MS, describedColumns, DOC_BLOCK, DOC_REF, docNote, DOCS_PANE_TITLE, docsClip, docsColumnOf, docsEditReadsBefore, docsInProject, docsModelPaths, docsOfferKey, docsPaths, docsPlural, type DocsRawNode, empty, groupKey, groupPrefix, LATE_MS, latestEdit, leftOver, listsColumn, type LoadedManifest, manifestIn, type ManifestModel, MAX_CANDIDATES, MAX_COLUMNS, MAX_EDITS_KEPT, MAX_GROUPS, MAX_NAMES, MAX_SHOWN, mentionsColumn, MISSING_TOOL, nameMatches, newestOf, newScan, nodeOf, normal, patchFileOf, pickOf, plainText, type Project, propagationLine, RECHECK_MS, releaseChosen, ROUND_MS, sameName, scanColumns, type SchemaScan, sentGroups, shownText, type Sorted, tidy, traceColumn, UNRATED, UNSURE, untracedNames, type Upstream, withWrittenDescriptions } from './features/docs-pure'
+import { allChosen, applied, appliedKey, applyPrompt, candidateKey, candidatesFrom, canTake, changedDescriptions, CHECK_WAIT_MS, chosen, closest, collapse, columnDescriptions, columnWord, COMMAND_TRACE_MS, describedColumns, DOC_BLOCK, DOC_REF, docNote, DOCS_PANE_TITLE, docsClip, docsColumnOf, docsEditReadsBefore, docsInProject, docsModelPaths, docsOfferKey, docsPaths, docsPlural, type DocsRawNode, empty, groupKey, groupPrefix, hasCompiledSql, LATE_MS, latestEdit, leftOver, listsColumn, type LoadedManifest, manifestIn, type ManifestModel, MAX_CANDIDATES, MAX_COLUMNS, MAX_EDITS_KEPT, MAX_GROUPS, MAX_NAMES, MAX_SHOWN, mentionsColumn, MISSING_TOOL, nameMatches, newestOf, newScan, nodeOf, normal, patchFileOf, pickOf, plainText, type Project, propagationLine, RECHECK_MS, releaseChosen, ROUND_MS, sameName, scanColumns, type SchemaScan, sentGroups, shownText, type Sorted, tidy, traceColumn, UNRATED, UNSURE, untracedNames, type Upstream, withWrittenDescriptions } from './features/docs-pure'
 import { bandText, CHANGES_FOLDER, CHECK_MS, configPathProblem, filesWrittenBy, fresh, HEALTH_COMMAND_WAIT_MS, HEALTH_GATE_WAIT_MS, HEALTH_NO_CLI, healthEditReadsBefore, type HealthRun, hold, isGitPush, mergeKept, modelsOfFiles, NEEDS_CLI, NEEDS_DATAPILOT, newIssues, norm, pairKey, projects, pushRefusal, type RealPath, reportText, ROOT_FILES, SAME_NAMED_COLUMNS, shellBefore, SKIPPED_DIRS, toolArgs } from './features/health-pure'
 import { asked, CLOCK_SLACK_MS, fitStore, folderOf, type Held, hostBackgrounded, IN_FLIGHT_MS, type Invocation, isFailure, isOperation, MAY_WARN, middleCut, orderedRows, outcomeParts, OVERLAP_LINE, PANE_TAB, READ_MS, readable, resultsInvocations, RUNS_PANE_SIZE, RUNS_PANE_TITLE, runsDbt, runsEditReadsBefore, runsExplainPrompt, runsFinished, runsNodeLabel, runsOperation, seconds, shortCommand, shortWhen, SHOWN_ROWS, started, statusMark, STORE_KEY, summaryLine, toRecord, warnedOf, withRun, wrapCommand, writer, WRITES_RESULTS, writesResults } from './features/runs-pure'
-import { alignedRows, atRoot, buildPrompt, clipLine, columnNames, DBT_ERROR, decisionFor, errorLine, failsModel, isAbsolute, judge, listWithMore, mappedLine, named, parseArgs, readRows, refsIn, runDir, sameParts, type SelectorTarget, shellStart, shownPath, sortRows, splitCommand, STATUS, summary, TO_MODEL_NO_CLI, TO_MODEL_PANE_TITLE, TO_MODEL_TOOL, toModelEditReadsBefore, toModelOneLine, UNREADABLE, UPGRADE, USAGE, withoutHeredocs, mentionedPaths, wildcard, isWildcard, matchesPart, withoutVersion, versionLabel, otherPackage, type ToModelGraphNode } from './features/to-model-pure'
+import { alignedRows, atRoot, buildPrompt, clipLine, columnNames, DBT_ERROR, decisionFor, errorLine, failsModel, isAbsolute, judge, listWithMore, mappedLine, named, parseArgs, readRows, SCANNED_LINE, refsIn, runDir, sameParts, type SelectorTarget, shellStart, shownPath, sortRows, splitCommand, STATUS, summary, TO_MODEL_NO_CLI, TO_MODEL_PANE_TITLE, TO_MODEL_TOOL, toModelEditReadsBefore, toModelOneLine, UNREADABLE, UPGRADE, USAGE, withoutHeredocs, mentionedPaths, wildcard, isWildcard, matchesPart, withoutVersion, versionLabel, otherPackage, type ToModelGraphNode } from './features/to-model-pure'
 import { type Ask, CANCEL, cleanDescription, CONFIRM, type Draft, DRY_RUN_ENV, escapeRegex, type Facts, FEEDBACK_OS, feedbackFirstLine, feedbackQuote, feedbackTitleOf, GH_REPO, issueUrl, LABEL, MAX_INPUT, preview, redactAll, REPO, SETTINGS, usage, WITH_ERROR } from './feedback-pure'
 import { answerOf, appPlanLines, carriersOf, changedColumnsAll, type ColumnAnswer, columnReportData, type ColumnTrace, consumersOf, fingerprint, MAX_TASK_COLUMNS, type ModelChange, modelLevelOf, openersFor, outputColumnCount, planLines, type Platform, reachOf, reportData, reportHtml, sameModel, summaryLines, summaryOf, unknownReach, valueCandidates, WINDOWS_EXPLORER } from './impact-report'
 import { asVersion, type DoctorFacts, doctorFacts, forgetProblem, noteProblem, problemNoted } from './last-problem'
@@ -1589,10 +1589,12 @@ async function readManifest($: EngineInterface, root: string, rel?: string, dir?
 /**
  * The relations a model's compiled SQL reads that are a dbt model, seed, snapshot or source but not among the model's
  * dependencies: altimate-code's dbt_map_relations reads the tables of the SQL and matches each to the manifest; only
- * one matched to a single node, other than the model and not read through its refs, counts. None when the tool is missing or fails.
+ * one matched to a single node, other than the model and not read through its refs, counts. None when the tool is missing or fails,
+ * or when it answers `partial` (the SQL could not be parsed and its tables come from a text scan): a scan is not firm enough for a warning.
  */
 async function hardcodedReads($: EngineInterface, manifest: string, sql: string, self: string, known: Set<string>): Promise<{ relation: string; use: string }[]> {
   const result = await dbtModsWithin($, 15_000, runTool($, 'dbt_map_relations', { sql, manifest_path: manifest }, { cliOnly: true }).catch(() => null))
+  if ((result?.metadata as any)?.partial === true) return []
   const mappings: any[] = result?.ok && Array.isArray((result.metadata as any)?.mappings) ? (result.metadata as any).mappings : []
   const out: { relation: string; use: string }[] = []
   for (const one of mappings) {
@@ -1687,9 +1689,12 @@ async function compileAndValidateOnce($: EngineInterface, root: string, file: st
   const model = typeof known?.node?.name === 'string' ? known.node.name : basename(file).replace(/\.sql$/i, '')
   const blank = { model, root, file: rel, errors: [], missing: [], undocumented: [], columns: null, returned: [], documented: [], reason: null, ran: false, schema: schemaOf(known?.node), target: await dbtModsTargetOf($, root), ...(viaRunner && { ranFrom: dbtModsRelative(root, place) }) }
   // Not run at all: a reason the check could not start, said as "not checked".
+  // A check that ends without running dbt resolves its waiters with nothing (they fall back at once); a replaced one
+  // (current() already false: run1 skips only then, and it never turns true again) leaves them to the newer check.
   const notChecked = async (reason: string) => {
     const view: CheckView = { ...blank, status: 'partial', reason, ms: 0, at: started }
     await setCheck($, view, newest)
+    if (current()) checkEnded(`${root}/${rel}`, mine, null)
     return { view, note: checkNote(view), current, newest }
   }
   // dbt splits a selection on spaces (a union of the pieces): a path with whitespace would select, and run, other models.
@@ -8123,6 +8128,8 @@ const docsAtom = atom({ plugin: 'altimate-code', key: 'docs' } as const, null as
 // Said once a session: the installed altimate-code lacks what this feature reads.
 let saidOldReach = false
 let saidOldCoverage = false
+// Set when a coverage read, an edit's own or its check's, found an altimate-code without the tool: the next edit that can says so.
+let coverageToolMissing = false
 // How many downstream columns this session's Apply presses asked Claude to copy a description to.
 let copiedThisSession = 0
 // The conversation an Apply was pressed in: a /clear starts another, whose count starts at 0.
@@ -8280,27 +8287,32 @@ async function modelRef($: EngineInterface, project: Project, model: string, byF
   return (await modelLookup($, project, model, byFile, manifest, version)).ref
 }
 
-/** What modelRef answers, and whether it is a node the manifest lists (rather than the id dbt would give a model it does not). */
-async function modelLookup($: EngineInterface, project: Project, model: string, byFile: boolean, manifest: string, version: string | null): Promise<{ ref: string; listed: boolean }> {
-  if (!project.package) return { ref: model, listed: false }
-  const built = { ref: `model.${project.package}.${model}`, listed: false }
+/**
+ * What modelRef answers, whether it is a node the manifest lists (rather than the id dbt would give a model it does not),
+ * and whether that node carries compiled SQL. `readable` is false when the manifest could not be parsed, so nothing is known of its nodes.
+ */
+async function modelLookup($: EngineInterface, project: Project, model: string, byFile: boolean, manifest: string, version: string | null): Promise<{ ref: string; listed: boolean; compiled: boolean; readable: boolean }> {
+  if (!project.package) return { ref: model, listed: false, compiled: false, readable: false }
+  const built = { ref: `model.${project.package}.${model}`, listed: false, compiled: false, readable: false }
   try {
     const text = await $.fs.read(manifest)
     const nodes = (JSON.parse(text ?? '') as { nodes?: Record<string, ManifestModel> }).nodes ?? {}
+    const found = (id: string) => ({ ref: id, listed: true, compiled: hasCompiledSql(nodes[id]), readable: true })
+    const missing = { ...built, readable: true }
     const own = Object.entries(nodes).filter(([, node]) => node?.resource_type === 'model' && node.package_name === project.package)
     const stem = (node: ManifestModel) => (node.original_file_path ?? '').replace(/\.sql$/i, '').split('/').pop()
     if (byFile) {
       const files = own.filter(([, node]) => stem(node) === model)
-      if (files.length === 1) return { ref: files[0]![0], listed: true }
+      if (files.length === 1) return found(files[0]![0])
     }
     const named = own.filter(([, node]) => node.name === model)
     // A description read from one version is traced from that version's node; a manifest without it gives '' (no model).
     if (version !== null) {
       const id = named.find(([, node]) => node.version != null && String(node.version) === version)?.[0]
-      return { ref: id ?? '', listed: !!id }
+      return id ? found(id) : { ref: '', listed: false, compiled: false, readable: true }
     }
-    if (named.length <= 1) return named[0] ? { ref: named[0][0], listed: true } : built
-    return { ref: newestOf(named.map(([id, node]) => ({ ...node, unique_id: id })))!.unique_id!, listed: true }
+    if (named.length <= 1) return named[0] ? found(named[0][0]) : missing
+    return found(newestOf(named.map(([id, node]) => ({ ...node, unique_id: id })))!.unique_id!)
   } catch {
     return built
   }
@@ -8308,7 +8320,7 @@ async function modelLookup($: EngineInterface, project: Project, model: string, 
 
 /** The dbt project the file is a model file of: its closest dbt_project.yml above it, and the file under one of that project's model folders. */
 async function docsProjectOf($: EngineInterface, file: string): Promise<Project | null> {
-  const path = normal(file)
+  const path = normalize(file)
   let dir = path.slice(0, path.lastIndexOf('/'))
   for (let guard = 0; dir && guard < 40; guard++) {
     const fsExistsPending27 = $.fs.exists(`${dir}/dbt_project.yml`)
@@ -8520,18 +8532,37 @@ async function schemaEdited($: EngineInterface, file: EditedFile, created: boole
   return lines
 }
 
-/** The model's documentation coverage as `manifest` has it; a line for Claude when the tool is missing; null when it could not be read. */
-async function coverageOf($: EngineInterface, project: Project, model: string, manifest: string, until: number): Promise<{ view: DocsCoverageView; star: boolean } | { line: string } | null> {
-  const result = await runTool($, 'dbt_docs_coverage', { model: await modelRef($, project, model, true, manifest), manifest_path: manifest }, { until, cliOnly: true }).catch(() => null)
+// Coverage reads the tool answered with a failure, by manifest path, the manifest's mtime and the model: the same manifest
+// gives the same answer, and a rewritten manifest (a new mtime) is asked again. Oldest entries go first past the cap.
+const failedCoverage = new Set<string>()
+const MAX_FAILED_COVERAGE = 200
+
+/**
+ * The model's documentation coverage as `manifest` has it, and why only the manifest's columns are counted when that is so; null when it could not be read.
+ * The tool is not asked for a model the manifest does not list, for one without compiled SQL when `needCompiled`, or for a read it already failed on this manifest.
+ */
+async function coverageOf($: EngineInterface, project: Project, model: string, manifest: string, until: number, needCompiled = false): Promise<{ view: DocsCoverageView; listedOnly: string } | null> {
+  const heldIn = docsConversation
+  const lookup = await modelLookup($, project, model, true, manifest, null)
+  if (lookup.readable && (!lookup.listed || (needCompiled && !lookup.compiled))) return null
+  const statPending = $.fs.stat(manifest)
+  const mtimeMs = (await statPending.catch(() => null))?.mtimeMs
+  const failedKey = mtimeMs === undefined ? null : `${manifest}\n${mtimeMs}\n${lookup.ref}`
+  if (failedKey && failedCoverage.has(failedKey)) return null
+  const result = await runTool($, 'dbt_docs_coverage', { model: lookup.ref, manifest_path: manifest }, { until, cliOnly: true }).catch(() => null)
   if (!result) return null
   const meta = result.metadata
   if (!result.ok || !meta || meta.success !== true) {
-    if (MISSING_TOOL.test(result.text) && !saidOldCoverage) {
-      saidOldCoverage = true
-      return { line: '◆ docs · this altimate-code has no dbt_docs_coverage: npm i -g @altimateai/altimate-code@0.12.14' }
+    // A crash, an answer that could not be read and a manifest dbt is still writing can all go better next time.
+    // So can one a /clear came in the middle of: that conversation's failures are forgotten.
+    if (failedKey && heldIn === docsConversation && meta?.success === false && meta.reason !== 'manifest_busy') {
+      if (failedCoverage.size >= MAX_FAILED_COVERAGE) failedCoverage.delete(failedCoverage.values().next().value!)
+      failedCoverage.add(failedKey)
     }
+    if (MISSING_TOOL.test(result.text)) coverageToolMissing = true
     return null
   }
+  coverageToolMissing = false
   const view: DocsCoverageView = {
     model: typeof meta.model === 'string' && meta.model ? meta.model : model,
     percent: Number.isFinite(Number(meta.percent)) ? Number(meta.percent) : 0,
@@ -8543,12 +8574,15 @@ async function coverageOf($: EngineInterface, project: Project, model: string, m
     hasDescription: meta.has_description === true,
     stale: false,
   }
-  return { view, star: meta.source === 'manifest_columns' }
+  // A select list that is not plain column names (a `*`, an unaliased expression, a UNION) is counted by the manifest's columns only.
+  const why = lookup.readable && !lookup.compiled ? 'the manifest has no compiled SQL for the model' : "the model's select list is not plain column names (a `*`, an unaliased expression or a UNION) or its SQL could not be parsed"
+  return { view, listedOnly: meta.source === 'manifest_columns' ? ` · ${why}, so only the columns the manifest lists are counted` : '' }
 }
 
 // The coverage shown came from a manifest older than the model's last edit: the check of that edit parses the
 // project again, and the coverage is read once more from the manifest it wrote. Null when nothing waits on one.
-let waiting: { file: string; model: string; project: Project } | null = null
+type AskedCoverage = { file: string; model: string; project: Project; answered?: boolean }
+let waiting: AskedCoverage | null = null
 // Counts the SQL edits whose coverage is read, and the sessions: only the newest edit's first read may set the coverage shown.
 let coverageSeq = 0
 
@@ -8566,7 +8600,7 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
   const edited = await fsStatPending23.catch(() => null)
   const stale = !!edited && manifest.mtimeMs < edited.mtimeMs
   if (mine !== coverageSeq) return []
-  const asked = stale ? { file: normal(file.path), model, project } : null
+  const asked: AskedCoverage | null = stale ? { file: normalize(file.path), model, project } : null
   waiting = asked
   // Asked for before the check starts (the dbt helpers run after this feature in the edit phase), so it is not missed.
   if (asked) {
@@ -8574,42 +8608,65 @@ async function sqlEdited($: EngineInterface, file: EditedFile): Promise<string[]
     later($, () => coverageAfterCheck($, asked, landed, cancel))
   }
   const nowMs = await $.clock.now()
-  const readResult = await coverageOf($, project, model, project.manifest, nowMs + ROUND_MS)
-  if (!readResult) return []
-  if ('line' in readResult) return [readResult.line]
-  const view = { ...readResult.view, stale }
+  // Without compiled SQL the answer is left to the edit's check; where no check will run, this read is the only one.
+  const readResult = await coverageOf($, project, model, project.manifest, nowMs + ROUND_MS, !!asked && dbtModsEnabled)
+  // A failed check's fallback read would ask the missing tool again.
+  if (coverageToolMissing && asked) asked.answered = true
+  if (coverageToolMissing && !saidOldCoverage) {
+    saidOldCoverage = true
+    return ['◆ docs · this altimate-code has no dbt_docs_coverage: npm i -g @altimateai/altimate-code@0.12.14']
+  }
+  if (!readResult) {
+    // The read is left to the edit's check: until it lands, the coverage shown of this model is from before this edit.
+    if (asked && mine === coverageSeq && waiting === asked) {
+      await update($, docsAtom, prev => (prev?.coverage && prev.coverage.file === normalize(file.path) ? { ...prev, coverage: { ...prev.coverage, stale: true } } : prev ?? empty()))
+      await docsShowStatus($)
+    }
+    return []
+  }
+  if (asked) asked.answered = true
+  const view = { ...readResult.view, stale, file: normalize(file.path) }
   // A later edit (or its check's coverage) has set the coverage shown since this read began: it is not replaced.
   if (mine === coverageSeq && waiting === asked) {
     await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: view }))
     await docsShowStatus($)
   }
   const gaps = [...(view.hasDescription ? [] : ['the model itself']), ...view.missing]
-  // A select list that is not plain column names (a `*`, an unaliased expression, a UNION) is counted by the manifest's columns only.
-  const star = readResult.star ? " · the model's select list is not plain column names (a `*`, an unaliased expression or a UNION), so only the columns the manifest lists are counted" : ''
-  if (!gaps.length && !star && !stale) return []
+  const { listedOnly } = readResult
+  if (!gaps.length && !listedOnly && !stale) return []
   // Names come from the project and this line goes to Claude, so each is a quoted string.
   const shown = gaps.slice(0, MAX_NAMES).map(one => JSON.stringify(one)).join(', ') + (gaps.length > MAX_NAMES ? `, +${gaps.length - MAX_NAMES} more` : '')
   // The manifest's compiled SQL is from the last dbt compile: from before this edit when dbt has not run since.
   const asOf = stale ? ' · as of the last dbt compile, before this edit: columns this edit added, renamed or dropped are not counted yet' : ' · as of the last dbt compile'
-  return [`◆ docs · ${JSON.stringify(view.model)}: ${view.documented} of ${view.total} columns documented (${view.percent}%)${gaps.length ? ` · no description for: ${shown}` : ''}${star}${asOf}`]
+  return [`◆ docs · ${JSON.stringify(view.model)}: ${view.documented} of ${view.total} columns documented (${view.percent}%)${gaps.length ? ` · no description for: ${shown}` : ''}${listedOnly}${asOf}`]
 }
 
 /** Once the edit's check ran its model, the coverage shown from before that edit is read again from the check's manifest. */
-async function coverageAfterCheck($: EngineInterface, asked: { file: string; model: string; project: Project }, check: Promise<CheckLanded | null>, cancel: () => void) {
+async function coverageAfterCheck($: EngineInterface, asked: AskedCoverage, check: Promise<CheckLanded | null>, cancel: () => void) {
   const landed = await within($, CHECK_WAIT_MS, check)
   // A wait that ran out leaves nothing behind.
-  if (!landed) return cancel()
+  if (!landed) cancel()
   if (waiting !== asked) return
   const nowMs = await $.clock.now()
+  // The edit's model did not compile or was not checked, or its check's answer could not be used, and its first read was left to that check: the columns the project's manifest lists are the only answer left.
+  const fallBack = async () => {
+    if (waiting !== asked || asked.answered || !dbtModsEnabled) return
+    const clockPending = $.clock.now()
+    const readAt = await clockPending
+    const listed = await coverageOf($, asked.project, asked.model, asked.project.manifest, readAt + RECHECK_MS)
+    if (waiting === asked && listed) await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: { ...listed.view, stale: true, file: asked.file } }))
+  }
+  if (!landed) return fallBack()
   const readResult = await coverageOf($, asked.project, asked.model, landed.manifest, nowMs + RECHECK_MS)
   // The plugin's next dbt run rewrites that manifest: an answer read from another run's is not this edit's.
   const fsStatPending24 = $.fs.stat(landed.manifest)
   const now = await fsStatPending24.catch(() => null)
-  if (now?.mtimeMs !== landed.mtimeMs) return
+  if (now?.mtimeMs !== landed.mtimeMs) return fallBack()
   // A newer edit asks for its own coverage: this one is no longer shown.
-  if (waiting !== asked || !readResult || 'line' in readResult) return
+  if (waiting !== asked) return
+  if (!readResult) return fallBack()
   waiting = null
-  await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: readResult.view }))
+  await update($, docsAtom, prev => ({ ...(prev ?? empty()), coverage: { ...readResult.view, file: asked.file } }))
 }
 
 async function docsShowStatus($: EngineInterface) {
@@ -8793,7 +8850,7 @@ async function docsDesktopPane($: EngineInterface, ui: { Box: any; Button: any; 
                   {coverage.model}: {coverage.documented} of {coverage.total} columns documented ({coverage.percent}%)
                 </Text>
                 {coverage.missing.length ? <Text dimColor>No description: {coverage.missing.slice(0, MAX_NAMES).join(', ')}</Text> : null}
-                {coverage.stale ? <Text dimColor>Read from before the last edit; the next check reads it again.</Text> : null}
+                {coverage.stale ? <Text dimColor>Read from before the last edit; the next SQL edit's check reads it again.</Text> : null}
               </Box>
             ),
           })
@@ -9180,7 +9237,7 @@ export function docsRegister(on: On, context: FeatureContext) {
           <Text dimColor>
             {coverage.model}: {coverage.documented} of {coverage.total} columns documented ({coverage.percent}%)
             {coverage.missing.length ? ` · no description: ${coverage.missing.slice(0, MAX_NAMES).join(', ')}` : ''}
-            {coverage.stale ? ' · from the manifest of before the last edit (the edit\'s check reads it again)' : ''}
+            {coverage.stale ? " · from the manifest of before the last edit (the next SQL edit's check reads it again)" : ''}
           </Text>
         ) : null}
         {groups.length === 0 ? <Text dimColor>{note ?? 'No description to copy: when Claude writes a column description, the downstream columns that carry the same value are listed here; /propagate model.column does it for any column.'}</Text> : null}
@@ -9234,6 +9291,8 @@ export async function docsSessionStart($: EngineInterface, e: Args<'session.star
   waiting = null
   saidOldReach = false
   saidOldCoverage = false
+  coverageToolMissing = false
+  failedCoverage.clear()
   applied.clear()
   note = null
   shownText.clear()
@@ -9265,6 +9324,7 @@ export async function docsSessionEnd($: EngineInterface, e: Args<'session.end'>)
   // A coverage read still running belongs to the conversation that ended (a /clear has no session start).
   waiting = null
   coverageSeq++
+  failedCoverage.clear()
 }
 
 /** This feature's line in the band, under the lineage line; null when there is nothing to say. */
@@ -14469,7 +14529,8 @@ export function toModelRegister(on: On, context: FeatureContext) {
         const sessionRootNow = await sessionRootPending24.catch(() => null)
         sourceKept = atRoot(got.source, got.projectDir, sessionRootNow)
       }
-      const view: ToModelState = { name: parsed.name, source: got.source, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept }
+      const scanned = (result.metadata as { partial?: unknown } | null)?.partial === true
+      const view: ToModelState = { name: parsed.name, source: got.source, rows: sortRows(rows, parsed.name), sql: got.sql, modelsDir, phase: 'mapping', sourceKept, ...(scanned ? { scanned } : {}) }
       // A /clear while the tables were mapped ended the conversation this answer belongs to: nothing of it is shown in the next.
       if (asked !== toModelConversation) return { text: `/${TO_MODEL_COMMAND} was cleared before the tables were mapped: run it again.` }
       toModelEpoch++
@@ -14484,7 +14545,7 @@ export function toModelRegister(on: On, context: FeatureContext) {
         // No surface to draw on: the prompt below still carries the whole mapping.
       }
       submit = buildPrompt(view)
-      return { text: `${summary(view.rows, view.name)}. Asked Claude to write ${modelsDir ?? 'models'}/<layer>/${parsed.name}.sql.` }
+      return { text: `${summary(view.rows, view.name)}. Asked Claude to write ${modelsDir ?? 'models'}/<layer>/${parsed.name}.sql.${scanned ? ` ${SCANNED_LINE}` : ''}` }
     } finally {
       await next(e).catch(() => undefined)
       // The host refuses a submit made inside a command's own hook, so it goes out right after this one returns.
@@ -14605,6 +14666,7 @@ export function toModelRegister(on: On, context: FeatureContext) {
       <Box flexDirection="column">
         {head}
         {mapped ? line('mapped', mapped, { color: 'green' }) : null}
+        {view.scanned ? line('scanned', SCANNED_LINE, { color: 'yellow' }) : null}
         {table}
         {decide ? <Text color="yellow">Needs your OK</Text> : null}
         {step}

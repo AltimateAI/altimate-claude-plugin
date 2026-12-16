@@ -5,7 +5,7 @@ import { expect, mock, test as kitTest } from 'claude-code/testing'
 const test = (name: string, body: Parameters<typeof kitTest>[1]) => kitTest(name, { options: { dbt_mods: false } }, body as any)
 
 import { PHASE_TIMEOUT_MS } from '../integrations'
-import { ROUND_MS, type ParseCache, scanWork, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, docsModelPaths as modelPaths, plainText, scanColumns, sentGroups } from './docs-pure'
+import { CHECK_WAIT_MS, hasCompiledSql, ROUND_MS, type ParseCache, scanWork, applyPrompt, candidatesFrom, changedDescriptions, columnDescriptions, docsPaths, listedColumns, docsModelPaths as modelPaths, plainText, scanColumns, sentGroups } from './docs-pure'
 import { nothingToReport } from '../inert-features'
 import { scalesLinearly } from '../scaling.testkit'
 import { playsClear } from '../clear-state.testkit'
@@ -248,6 +248,10 @@ type Options = {
   reach?: Record<string, unknown>
   coverage?: Record<string, unknown> | null
   coverageError?: string
+  /** The failed coverage answer's metadata; null for a CLI that failed without an answer. */
+  coverageErrorMeta?: Record<string, unknown> | null
+  /** Holds the failed coverage answer until `release` resolves; `asked` is called when the read reaches the CLI. */
+  holdCoverageError?: { asked: () => void; release: Promise<void> }
   noManifest?: boolean
   stale?: boolean
   newFile?: boolean
@@ -290,6 +294,10 @@ type Options = {
     coverageAfter?: (shows: number) => Record<string, unknown>
     /** The first dbt show waits for this. */
     holdFirst?: Promise<void>
+    /** The second dbt show waits for this. */
+    holdSecond?: Promise<void>
+    /** dbt cannot be run (command not found). */
+    dbtMissing?: boolean
     /** The coverage read from the project's manifest for the second edit waits for this. */
     holdSecondEdit?: Promise<void>
     /** The coverage read from the project's manifest for the first edit waits for this. */
@@ -348,7 +356,8 @@ async function start($: any, on: any, options: Options = {}) {
   })
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path === `${ROOT}/dbt_project.yml` || ((e.path === SCHEMA && !options.newFile) || e.path === DOWNSTREAM) || (e.path.endsWith('/dbt_project.yml') && options.files?.[e.path] !== undefined) || (!options.noManifest && e.path === MANIFEST_PATH) || (e.path.endsWith('/manifest.json') && options.files?.[e.path] !== undefined) }))
   let checkManifestAt = 1
-  on('fs.stat', (_: unknown, e: { path: string }) => ({ value: { kind: 'file', size: 100, mtimeMs: options.compiledStale && e.path.includes('/target/compiled/') ? 0 : options.editNewer && e.path.endsWith('.sql') ? 2 : e.path.includes('.altimate-plugin') ? checkManifestAt : 1, isLink: false } }))
+  let projectManifestAt = 1
+  on('fs.stat', (_: unknown, e: { path: string }) => ({ value: { kind: 'file', size: 100, mtimeMs: e.path === MANIFEST_PATH ? projectManifestAt : options.compiledStale && e.path.includes('/target/compiled/') ? 0 : options.editNewer && e.path.endsWith('.sql') ? 2 : e.path.includes('.altimate-plugin') ? checkManifestAt : 1, isLink: false } }))
   let heldManifest = options.holdManifest
   let heldLater = options.holdLaterManifest
   let manifestReads = 0
@@ -416,7 +425,12 @@ async function start($: any, on: any, options: Options = {}) {
     const [, command, , tool] = e.argv
     if (e.argv.includes('compile')) compiles.push(e.argv.join(' '))
     // The edit's check: dbt show previews the model as the edit left it.
+    if (e.argv[0] === 'dbt' && options.check?.dbtMissing) return { value: { exitCode: 127, stdout: '', stderr: 'bash: dbt: command not found' } }
     if (e.argv[0] === 'dbt' && command === 'show' && options.check) {
+      if (shows === 1 && options.check.holdSecond) {
+        shows++
+        return options.check.holdSecond.then(() => ({ value: { exitCode: 0, stdout: JSON.stringify(previewOf()), stderr: '' } }))
+      }
       if (shows === 0 && options.check.holdFirst) {
         shows++
         return options.check.holdFirst.then(() => ({ value: { exitCode: 0, stdout: JSON.stringify(previewOf()), stderr: '' } }))
@@ -441,7 +455,11 @@ async function start($: any, on: any, options: Options = {}) {
     }
     toolArgs.push(String(e.argv[5]))
     if (tool === 'dbt_docs_coverage') {
-      if (options.coverageError) return { value: { exitCode: 1, stdout: JSON.stringify({ status: 'error', output: options.coverageError, metadata: { success: false } }), stderr: '' } }
+      if (options.coverageError) {
+        const answer = { value: { exitCode: 1, stdout: options.coverageErrorMeta === null ? options.coverageError : JSON.stringify({ status: 'error', output: options.coverageError, metadata: options.coverageErrorMeta ?? { success: false } }), stderr: '' } }
+        options.holdCoverageError?.asked()
+        return options.holdCoverageError ? options.holdCoverageError.release.then(() => answer) : answer
+      }
       const fromCheck = options.check && String(e.argv[5]).includes('.altimate-plugin')
       if (!fromCheck && options.check?.holdFirstEdit && ++firstReads === 1) {
         const answer = { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: 'coverage', metadata: options.coverage }), stderr: '' } }
@@ -467,6 +485,8 @@ async function start($: any, on: any, options: Options = {}) {
   await clock.settle()
   return {
     clock,
+    /** dbt rewrites the project's manifest. */
+    touchManifest: () => { projectManifestAt++ },
     reads,
     lists,
     registered,
@@ -1068,7 +1088,7 @@ test('the latest version is the declared one, and 10 is later than 9', async ($,
 })
 
 test('a SQL edit is traced as the model whose file it is, even when other versions share the name', async ($, on) => {
-  const manifest = { 'model.shop.orders.v1': { ...NODE('shop', 'orders'), version: 1 }, 'model.shop.orders.v2': { ...NODE('shop', 'orders', 'orders_v2'), version: 2 } }
+  const manifest = { 'model.shop.orders.v1': { ...NODE('shop', 'orders'), version: 1, compiled_code: 'select 1' }, 'model.shop.orders.v2': { ...NODE('shop', 'orders', 'orders_v2'), version: 2 } }
   const { clock, toolArgs } = await start($, on, { manifest, coverage: { success: true, model: 'orders', percent: 100, documented: [], missing: [], output_columns: [] } })
   await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/orders.sql`, old_string: 'a', new_string: 'b' })
   await clock.settle()
@@ -1123,7 +1143,7 @@ test('a plain description with a blank line in it is read to its last paragraph,
 const COVERAGE_PANE = { plugin: 'altimate-code', component: 'Pane', requestId: 'altimate-docs', props: { title: 'Altimate docs', isFocused: false, bodyColumns: 120, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } } as const
 
 kitTest('a SQL edit dbt has not compiled yet: the coverage says it is from before the edit, and the edit\'s check replaces it with the model as it is now', { options: { dbt_mods: true } }, async ($, on) => {
-  const node = (columns: string[]) => ({ 'model.shop.orders': { resource_type: 'model', name: 'orders', package_name: 'shop', original_file_path: 'models/marts/orders.sql', columns: Object.fromEntries(columns.map(name => [name, { name, description: 'd' }])) } })
+  const node = (columns: string[]) => ({ 'model.shop.orders': { resource_type: 'model', name: 'orders', package_name: 'shop', original_file_path: 'models/marts/orders.sql', compiled_code: 'select 1', columns: Object.fromEntries(columns.map(name => [name, { name, description: 'd' }])) } })
   // The project's manifest is from before the rename: every column it knows is documented.
   const before = { success: true, model: 'orders', has_description: true, output_columns: ['order_id', 'payment_count'], documented: ['order_id', 'payment_count'], missing: [], percent: 100 }
   // The check's manifest has the model as the edit left it: payment_count is now payments, which nothing documents.
@@ -1140,7 +1160,7 @@ kitTest('a SQL edit dbt has not compiled yet: the coverage says it is from befor
 })
 
 kitTest('the coverage of an edit is read only from its own check: a check still running from an earlier edit does not answer it', { options: { dbt_mods: true } }, async ($, on) => {
-  const node = { 'model.shop.orders': { resource_type: 'model', name: 'orders', package_name: 'shop', original_file_path: 'models/marts/orders.sql', columns: {} } }
+  const node = { 'model.shop.orders': { resource_type: 'model', name: 'orders', package_name: 'shop', original_file_path: 'models/marts/orders.sql', compiled_code: 'select 1', columns: {} } }
   const before = { success: true, model: 'orders', has_description: true, output_columns: ['order_id'], documented: ['order_id'], missing: [], percent: 100 }
   let release!: () => void
   const holdFirst = new Promise<void>(resolve => (release = resolve))
@@ -1169,7 +1189,7 @@ kitTest('the coverage of an edit is read only from its own check: a check still 
 })
 
 kitTest('a check manifest another plugin run rewrote while its coverage was read is not used: the coverage stays marked as from before the edit', { options: { dbt_mods: true } }, async ($, on) => {
-  const node = { 'model.shop.orders': { resource_type: 'model', name: 'orders', package_name: 'shop', original_file_path: 'models/marts/orders.sql', columns: {} } }
+  const node = { 'model.shop.orders': { resource_type: 'model', name: 'orders', package_name: 'shop', original_file_path: 'models/marts/orders.sql', compiled_code: 'select 1', columns: {} } }
   const before = { success: true, model: 'orders', has_description: true, output_columns: ['order_id'], documented: ['order_id'], missing: [], percent: 100 }
   const after = { success: true, model: 'orders', has_description: true, output_columns: ['order_id', 'payments'], documented: ['order_id'], missing: ['payments'], percent: 50 }
   const { clock } = await start($, on, { editNewer: true, manifest: node, coverage: before, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: node, coverage: after, rewrittenWhileRead: true } })
@@ -1182,7 +1202,7 @@ kitTest('a check manifest another plugin run rewrote while its coverage was read
 })
 
 kitTest('an edit\'s first coverage read that comes back late does not replace the coverage a later edit\'s check already gave', { options: { dbt_mods: true } }, async ($, on) => {
-  const node = { 'model.shop.orders': { resource_type: 'model', name: 'orders', package_name: 'shop', original_file_path: 'models/marts/orders.sql', columns: {} } }
+  const node = { 'model.shop.orders': { resource_type: 'model', name: 'orders', package_name: 'shop', original_file_path: 'models/marts/orders.sql', compiled_code: 'select 1', columns: {} } }
   const before = { success: true, model: 'orders', has_description: true, output_columns: ['order_id'], documented: ['order_id'], missing: [], percent: 100 }
   const after = { success: true, model: 'orders', has_description: true, output_columns: ['order_id', 'payments'], documented: ['order_id'], missing: ['payments'], percent: 50 }
   let releaseA!: () => void
@@ -2509,4 +2529,233 @@ test('/propagate says the lineage ratings are missing instead of that no column 
   const out: any = await propagate($, 'stg_orders.customer_id')
   expect(out.text).not.toContain('No column below')
   expect(out.text).toContain('does not rate')
+})
+
+const coverageReads = (toolArgs: string[]) => toolArgs.map(text => JSON.parse(text)).filter(args => 'model' in args && 'manifest_path' in args)
+const ORDERS_FILE = `${ROOT}/models/marts/orders.sql`
+const ORDERS_EDIT = { tool: 'Edit' as const, file_path: ORDERS_FILE, old_string: 'a', new_string: 'b' }
+const ORDERS_COVERAGE = { success: true, model: 'orders', has_description: true, output_columns: ['order_id'], documented: ['order_id'], missing: [], percent: 100 }
+const ordersNode = (extra: Record<string, unknown> = {}) => ({ 'model.shop.orders': { resource_type: 'model', name: 'orders', package_name: 'shop', original_file_path: 'models/marts/orders.sql', columns: {}, ...extra } })
+
+kitTest('a SQL edit against a manifest with no compiled SQL for the model asks for no coverage before the check, and asks after it lands with a compiled manifest', { options: { dbt_mods: true } }, async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: ORDERS_COVERAGE, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverage: ORDERS_COVERAGE } })
+  await $.tool.call(ORDERS_EDIT)
+  expect(coverageReads(toolArgs)).toEqual([])
+  await clock.settle()
+  const reads = coverageReads(toolArgs)
+  expect(reads).toHaveLength(1)
+  expect(reads[0].manifest_path).toContain('.altimate-plugin')
+})
+
+test('a SQL edit against a manifest whose model has compiled SQL asks for its coverage', async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverage: ORDERS_COVERAGE })
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs).map(args => args.model)).toEqual(['model.shop.orders'])
+})
+
+test('a model the manifest does not list is never sent to the coverage tool', async ($, on) => {
+  const { clock, calls } = await start($, on, { manifest: { 'model.shop.stg_customers': { ...NODE('shop', 'stg_customers'), compiled_code: 'select 1' } }, coverage: ORDERS_COVERAGE })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/models/staging/stg_orders.sql`, old_string: 'a', new_string: 'b' })
+  await clock.settle()
+  expect(calls).not.toContain('cli:dbt_docs_coverage')
+})
+
+test('a coverage read that failed is not repeated for the same manifest, and is asked again once the manifest changes', async ($, on) => {
+  const { clock, toolArgs, touchManifest } = await start($, on, { manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverageError: 'could not read the columns' })
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(1)
+  touchManifest()
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(2)
+})
+
+for (const [what, coverageErrorMeta] of [['a CLI that crashed', null], ['a manifest dbt is still writing', { success: false, reason: 'manifest_busy' }]] as const) {
+  test(`${what} is not remembered as a failed coverage read: the next edit asks again`, async ($, on) => {
+    const { clock, toolArgs } = await start($, on, { manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverageError: 'it broke', coverageErrorMeta })
+    await $.tool.call(ORDERS_EDIT)
+    await clock.settle()
+    await $.tool.call(ORDERS_EDIT)
+    await clock.settle()
+    expect(coverageReads(toolArgs)).toHaveLength(2)
+  })
+}
+
+kitTest('an altimate-code without dbt_docs_coverage, found by the check of an edit to a parse-only project, is said at the next edit, once', { options: { dbt_mods: true } }, async ($, on) => {
+  const { clock } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: null, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverage: ORDERS_COVERAGE } })
+  const said: number[] = []
+  for (let edit = 0; edit < 3; edit++) {
+    const result: any = await $.tool.call(ORDERS_EDIT)
+    await clock.settle()
+    said.push((result.context ?? []).filter((line: string) => line.includes('no dbt_docs_coverage')).length)
+  }
+  expect(said).toEqual([0, 1, 0])
+})
+
+kitTest('with the dbt helpers off no check will answer, so a model without compiled SQL is asked for and counted by its listed columns', { options: { dbt_mods: false } }, async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode({ compiled_code: ' ' }), coverage: { ...ORDERS_COVERAGE, source: 'manifest_columns' } })
+  const result: any = await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(1)
+  expect(result.context.join('\n')).toContain('the manifest has no compiled SQL for the model, so only the columns the manifest lists are counted')
+})
+
+kitTest('after the check, a model its manifest does not list is not asked for, and one listed without compiled SQL is', { options: { dbt_mods: true } }, async ($, on) => {
+  const other = { 'model.shop.stg_customers': NODE('shop', 'stg_customers') }
+  let checked: Record<string, unknown> = other
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: ORDERS_COVERAGE, check: { rows: [{ order_id: 1 }], node: 'orders', get manifest() { return checked }, coverage: ORDERS_COVERAGE } as any })
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  const ofCheck = () => coverageReads(toolArgs).filter(args => String(args.manifest_path).includes('.altimate-plugin'))
+  const ofProject = () => coverageReads(toolArgs).filter(args => args.manifest_path === MANIFEST_PATH)
+  // The check's manifest does not list the model: it is not asked for there. The check gives no answer, so the project manifest's columns are read as the fallback.
+  expect(ofCheck()).toEqual([])
+  expect(ofProject()).toHaveLength(1)
+  checked = ordersNode()
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  // Listed without compiled SQL, the check's manifest is asked; no further fallback read of the project manifest.
+  expect(ofCheck()).toHaveLength(1)
+  expect(ofProject()).toHaveLength(1)
+})
+
+for (const spelling of [`${ROOT}/./models/marts/orders_v2.sql`, `${ROOT}//models/marts/orders_v2.sql`, `${ROOT}/models/../models/marts/orders_v2.sql`, `${ROOT}/models/./marts//../marts/orders_v2.sql`]) {
+kitTest(`a second edit of a versioned model whose file is not named as its node marks the earlier coverage as from before the edit while its check runs (${spelling})`, { options: { dbt_mods: true } }, async ($, on) => {
+  let release!: () => void
+  const holdSecond = new Promise<void>(resolve => (release = resolve))
+  const v2 = { 'model.shop.orders.v2': { resource_type: 'model', name: 'orders', version: 2, package_name: 'shop', original_file_path: 'models/marts/orders_v2.sql', columns: {} } }
+  const { clock } = await start($, on, { editNewer: true, manifest: v2, coverage: ORDERS_COVERAGE, check: { rows: [{ order_id: 1 }], node: 'orders.v2', manifest: { 'model.shop.orders.v2': { ...v2['model.shop.orders.v2'], compiled_code: 'select 1' } }, coverage: ORDERS_COVERAGE, holdSecond } })
+  const edit = { ...ORDERS_EDIT, file_path: `${ROOT}/models/marts/orders_v2.sql` }
+  await $.tool.call(edit)
+  await clock.settle()
+  const first = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await first.find({ type: 'Text', text: /orders: 1 of 1 columns documented/ })).toBeDefined()
+  expect(await first.find({ type: 'Text', text: /from the manifest of before the last edit/ })).toBeUndefined()
+  await first.unmount()
+  const second = $.tool.call({ ...edit, file_path: spelling })
+  await clock.advance(10)
+  const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented.*from the manifest of before the last edit/ })).toBeDefined()
+  await ui.unmount()
+  release()
+  await second
+  await clock.settle()
+})
+}
+
+kitTest('a missing coverage tool plus a failing check asks the tool once, and says so once', { options: { dbt_mods: true } }, async ($, on) => {
+  // No `check`: dbt show fails for the model.
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverage: null })
+  const result: any = await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(1)
+  expect((result.context ?? []).filter((line: string) => line.includes('no dbt_docs_coverage'))).toHaveLength(1)
+})
+
+kitTest('an edit whose check fails falls back to the columns the project manifest lists, marked as from before the edit', { options: { dbt_mods: true } }, async ($, on) => {
+  // No `check`: dbt show fails for the model.
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: { ...ORDERS_COVERAGE, source: 'manifest_columns' } })
+  await $.tool.call(ORDERS_EDIT)
+  expect(coverageReads(toolArgs)).toEqual([])
+  await clock.settle()
+  expect(coverageReads(toolArgs).map(args => args.manifest_path)).toEqual([MANIFEST_PATH])
+  const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented \(100%\).*from the manifest of before the last edit/ })).toBeDefined()
+  await ui.unmount()
+})
+
+kitTest('a check that never lands is waited for until CHECK_WAIT_MS, then the project manifest is read once', { options: { dbt_mods: true } }, async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: { ...ORDERS_COVERAGE, source: 'manifest_columns' }, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1' }), coverage: ORDERS_COVERAGE, holdFirst: new Promise<void>(() => {}) } })
+  const edit = $.tool.call(ORDERS_EDIT)
+  await clock.advance(CHECK_WAIT_MS - 1000)
+  expect(coverageReads(toolArgs)).toEqual([])
+  await clock.advance(2000)
+  await edit
+  await clock.settle()
+  expect(coverageReads(toolArgs).map(args => args.manifest_path)).toEqual([MANIFEST_PATH])
+})
+
+kitTest('a second edit of a model in a parse-only project marks its earlier coverage as from before the edit while its check runs', { options: { dbt_mods: true } }, async ($, on) => {
+  let release!: () => void
+  const holdSecond = new Promise<void>(resolve => (release = resolve))
+  const { clock } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: ORDERS_COVERAGE, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1' }), coverage: ORDERS_COVERAGE, holdSecond } })
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  let ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /from the manifest of before the last edit/ })).toBeUndefined()
+  await ui.unmount()
+  const second = $.tool.call(ORDERS_EDIT)
+  await clock.advance(10)
+  ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented.*from the manifest of before the last edit/ })).toBeDefined()
+  await ui.unmount()
+  release()
+  await second
+  await clock.settle()
+})
+
+kitTest('a check manifest rewritten while read, in a parse-only project, falls back to the project manifest, marked as from before the edit', { options: { dbt_mods: true } }, async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: { ...ORDERS_COVERAGE, source: 'manifest_columns' }, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1' }), coverage: ORDERS_COVERAGE, rewrittenWhileRead: true } })
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs).map(args => args.manifest_path)).toContain(MANIFEST_PATH)
+  const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented \(100%\).*from the manifest of before the last edit/ })).toBeDefined()
+  await ui.unmount()
+})
+
+kitTest('when dbt cannot be run, the project manifest is read at once, not after CHECK_WAIT_MS', { options: { dbt_mods: true } }, async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode(), coverage: { ...ORDERS_COVERAGE, source: 'manifest_columns' }, check: { rows: [{ order_id: 1 }], node: 'orders', manifest: ordersNode({ compiled_code: 'select 1' }), coverage: ORDERS_COVERAGE, dbtMissing: true } })
+  const edit = $.tool.call(ORDERS_EDIT)
+  await clock.advance(1000)
+  await edit
+  expect(coverageReads(toolArgs).map(args => args.manifest_path)).toEqual([MANIFEST_PATH])
+  const ui = await $.ui.mount({ ...COVERAGE_PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /orders: 1 of 1 columns documented.*from the manifest of before the last edit/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('hasCompiledSql: compiled_code or compiled_sql with text counts; blank, non-string and missing do not', () => {
+  expect(hasCompiledSql({ compiled_code: 'select 1' })).toBe(true)
+  expect(hasCompiledSql({ compiled_sql: 'select 1' })).toBe(true)
+  expect(hasCompiledSql({ compiled_code: '  ', compiled_sql: 'select 1' })).toBe(true)
+  expect(hasCompiledSql({ compiled_code: '', compiled_sql: ' \n' })).toBe(false)
+  expect(hasCompiledSql({ compiled_code: 42, compiled_sql: null })).toBe(false)
+  expect(hasCompiledSql({})).toBe(false)
+  expect(hasCompiledSql(undefined)).toBe(false)
+})
+
+kitTest('a model with only compiled_sql, as older dbt writes it, counts as compiled: it is asked for before the check, and a failed check does not ask again', { options: { dbt_mods: true } }, async ($, on) => {
+  const { clock, toolArgs } = await start($, on, { editNewer: true, manifest: ordersNode({ compiled_sql: 'select 1 as order_id' }), coverage: ORDERS_COVERAGE })
+  await $.tool.call(ORDERS_EDIT)
+  expect(coverageReads(toolArgs)).toHaveLength(1)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(1)
+})
+
+test('a /clear drops the failed coverage reads, one still running included', async ($, on) => {
+  const clear = playsClear($, on)
+  let release!: () => void
+  let asked!: () => void
+  const reached = new Promise<void>(resolve => (asked = resolve))
+  const holdCoverageError = { asked: () => asked(), release: new Promise<void>(resolve => (release = resolve)) }
+  const { clock, toolArgs } = await start($, on, { manifest: ordersNode({ compiled_code: 'select 1 as order_id' }), coverageError: 'could not read the columns', holdCoverageError })
+  const running = $.tool.call(ORDERS_EDIT)
+  await reached
+  await clear()
+  release()
+  await running
+  await clock.settle()
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(2)
+  await clear()
+  await $.tool.call(ORDERS_EDIT)
+  await clock.settle()
+  expect(coverageReads(toolArgs)).toHaveLength(3)
 })

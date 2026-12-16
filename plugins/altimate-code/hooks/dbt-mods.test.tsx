@@ -218,6 +218,8 @@ type Options = {
   built?: () => Record<string, unknown>[] | null
   /** What altimate-code's dbt_map_relations answers (its mappings); unset, the tool is not there. */
   mapRelations?: unknown[]
+  /** The relation answer is the CLI's text scan of SQL it could not parse: `partial: true`. */
+  mapPartial?: boolean
   /** The project's artifact folder, when not `target`. */
   target?: string
   /** Where Claude's shell is, when not the session folder. */
@@ -430,7 +432,7 @@ async function start($: any, on: any, options: Options = {}) {
     if (e.argv.includes('dbt_map_relations')) {
       if (!options.mapRelations) return { value: { exitCode: 1, stdout: '', stderr: 'unknown tool: dbt_map_relations' } }
       mapAsked.push(JSON.parse(String(e.argv[e.argv.indexOf('--args') + 1])))
-      return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: { success: true, mappings: options.mapRelations } }), stderr: '' } }
+      return { value: { exitCode: 0, stdout: JSON.stringify({ status: 'ok', output: '', metadata: { success: true, ...(options.mapPartial ? { partial: true } : {}), mappings: options.mapRelations } }), stderr: '' } }
     }
     if (bin !== (options.pathDbtPython ? 'dbt' : DBT) && !options.launchers?.includes(bin as string)) return { value: { exitCode: 1, stdout: '', stderr: 'not this test' } }
     if (verb === '--version') return { value: { exitCode: 0, stdout: options.version ?? VERSION, stderr: '' } }
@@ -1555,6 +1557,16 @@ test('a table read through ref() (a dependency), the model itself, or an unclear
   const { clock } = await start($, on, { files: { 'target/.altimate-plugin/compiled/shop/models/orders.sql': 'select * from "shop"."main"."stg_orders", orders, revenue' }, mapRelations })
   const result: any = await $.tool.call({ tool: 'Edit', file_path: ORDERS, old_string: 'select *', new_string: 'select  *' })
   await clock.settle()
+  expect(result.context?.find((one: string) => one.startsWith('Altimate compile-and-validate'))).not.toContain('hardcoded')
+})
+
+test('a relation answer that is only a text scan (partial) gives no hardcoded-read warning', async ($, on) => {
+  const compiled = { ...MANIFEST, parent_map: { ...(MANIFEST as any).parent_map, 'model.shop.orders': [] }, nodes: { ...MANIFEST.nodes, 'model.shop.orders': { ...(MANIFEST.nodes as any)['model.shop.orders'], depends_on: { nodes: [] } } } }
+  const mapRelations = [{ raw: 'main.stg_orders', replaceWith: "{{ ref('stg_orders') }}", match: 'partial', candidates: [{ uniqueId: 'model.shop.stg_orders', replaceWith: "{{ ref('stg_orders') }}", kind: 'model', name: 'stg_orders', relationName: '"shop"."main"."stg_orders"', match: 'partial' }] }]
+  const { clock, mapAsked } = await start($, on, { manifestAfterShow: compiled, files: { 'target/manifest.json': JSON.stringify(MANIFEST), 'target/.altimate-plugin/compiled/shop/models/orders.sql': 'select * from main.stg_orders' }, mapRelations, mapPartial: true })
+  const result: any = await $.tool.call({ tool: 'Edit', file_path: ORDERS, old_string: 'select *', new_string: 'select  *' })
+  await clock.settle()
+  expect(mapAsked).toHaveLength(1)
   expect(result.context?.find((one: string) => one.startsWith('Altimate compile-and-validate'))).not.toContain('hardcoded')
 })
 

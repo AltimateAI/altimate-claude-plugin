@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import { parseDbtCommand } from '../dbt-command'
 import { selectsModel } from '../integrations'
 import { cells } from '../query-wide'
-import { mentionedPaths, runDir } from './to-model-pure'
+import { buildPrompt, SCANNED_LINE, mentionedPaths, runDir } from './to-model-pure'
 
 const ROOT = '/repo'
 const SQL = 'select o.id, c.name from analytics.public.orders o join "PUBLIC"."CUSTOMERS" c on c.id = o.customer_id join raw.events e on e.id = o.id'
@@ -138,6 +138,27 @@ test('the file is mapped and one instruction carries exactly the replacements, a
       '```',
     ].join('\n'),
   ])
+})
+
+test('buildPrompt says the tables were scanned, not exactly these, only when the view is scanned', () => {
+  const view: any = { name: 'm', source: 'q.sql', rows: [{ raw: 'orders', replaceWith: "{{ ref('orders') }}", match: 'exact', candidates: [] }], sql: 'select 1', phase: 'mapping' }
+  expect(buildPrompt(view)).toContain('nothing else:')
+  expect(buildPrompt(view)).not.toContain('scanning its text')
+  const scanned = buildPrompt({ ...view, scanned: true })
+  expect(scanned).not.toContain('exactly these')
+  expect(scanned).toContain('could not fully parse this SQL. The tables below were found by scanning its text, so some may be missing and some may not be tables: check the list against the SQL, and ask me about any table not listed.')
+})
+
+test('a partial answer (text scan) is said in the prompt, the returned text and the pane', async ($, on) => {
+  const { clock, prompts } = await start($, on, { metadata: { partial: true } })
+  const reply = await run($, 'fct_orders q.sql')
+  await clock.settle()
+  expect(reply.text).toContain(SCANNED_LINE)
+  expect(prompts[0]).toContain('found by scanning its text')
+  expect(prompts[0]).not.toContain('exactly these')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: SCANNED_LINE })).toBeDefined()
+  await ui.unmount()
 })
 
 test('the pane is a table of status words, ordered with what needs the person first, and says what each table becomes and why', async ($, on) => {
